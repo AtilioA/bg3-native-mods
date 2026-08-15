@@ -1,0 +1,32 @@
+cmake_minimum_required(VERSION 3.21)
+
+project(IGMMDisabler VERSION 1.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+add_library(${PROJECT_NAME} SHARED src/main.cpp)
+
+target_link_libraries(${PROJECT_NAME} PRIVATE kernel32)
+
+if(MSVC)
+    target_compile_options(${PROJECT_NAME} PRIVATE
+        /MP /W0 /WX /permissive-
+        /Zc:preprocessor /Zc:__cplusplus /Zc:strictStrings /Zc:threadSafeInit
+        /wd4200
+    )
+endif()
+
+set_property(TARGET ${PROJECT_NAME} PROPERTY
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+set(GAME_BIN "C:/Program Files (x86)/Steam/steamapps/common/Baldurs Gate 3/bin")
+
+add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "$<TARGET_FILE:${PROJECT_NAME}>"
+        "${GAME_BIN}/NativeMods/${PROJECT_NAME}.dll"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "$<TARGET_FILE:${PROJECT_NAME}>"
+        "${GAME_BIN}/${PROJECT_NAME}.asi"
+)
