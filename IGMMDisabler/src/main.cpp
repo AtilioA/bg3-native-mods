@@ -92,6 +92,11 @@ static void ApplyPatches(HMODULE hExe) {
         patched, sizeof(kTargets) / sizeof(kTargets[0]), failed);
 }
 
+#ifdef IGMM_RE_LOGGER
+// Runtime RE extension (Relogger.cpp): single-shot int3 stack capture.
+void InstallRuntimeLogger();
+#endif
+
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hModule);
@@ -122,6 +127,10 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
 
         if (g_log) fclose(g_log);
         g_log = nullptr;
+
+#ifdef IGMM_RE_LOGGER
+        InstallRuntimeLogger();
+#endif
     }
     return TRUE;
 }

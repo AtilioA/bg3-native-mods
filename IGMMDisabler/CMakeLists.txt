@@ -7,6 +7,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_library(${PROJECT_NAME} SHARED src/main.cpp)
 
+option(IGMM_RE_LOGGER "Build the runtime RE stack-logger extension" OFF)
+if(IGMM_RE_LOGGER)
+    target_sources(${PROJECT_NAME} PRIVATE src/Relogger.cpp)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE IGMM_RE_LOGGER=1)
+endif()
+
 target_link_libraries(${PROJECT_NAME} PRIVATE kernel32)
 
 if(MSVC)
