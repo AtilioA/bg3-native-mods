@@ -79,6 +79,7 @@ declare(u, "UpdateWindow", w.BOOL, w.HWND)
 declare(u, "PeekMessageW", w.BOOL, c.POINTER(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT)
 declare(u, "DispatchMessageW", LRESULT, c.POINTER(w.MSG))
 declare(u, "EnumWindows", w.BOOL, ENUMPROC, w.LPARAM)
+declare(u, "ClientToScreen", w.BOOL, w.HWND, c.POINTER(w.POINT))
 declare(u, "IsWindowVisible", w.BOOL, w.HWND)
 declare(u, "GetWindowThreadProcessId", w.DWORD, w.HWND, c.POINTER(w.DWORD))
 declare(u, "GetLastInputInfo", w.BOOL, c.POINTER(LASTINPUT))
@@ -128,6 +129,14 @@ def game_window(exe="bg3_dx11.exe"):
 
     u.EnumWindows(ENUMPROC(each), 0)
     return max(found)[1] if found else None
+
+
+def client_area(window):
+    """[x, y, width, height] of what the window shows, in screen pixels."""
+    rect, corner = w.RECT(), w.POINT()
+    u.GetClientRect(window, c.byref(rect))
+    u.ClientToScreen(window, c.byref(corner))
+    return [corner.x, corner.y, rect.right, rect.bottom]
 
 
 class Curtain:
@@ -285,7 +294,7 @@ def record(label, variant, directory=OUT / "runs"):
     log.unlink(missing_ok=True)  # only ever this run's log
     curtain = Curtain()
     recorder = game = None
-    unix, ended = [], False
+    unix, ended, views = [], False, []  # views: [Unix time, client area] at every change
     try:
         recorder = Recorder(video)
         recorder.wait(curtain)
@@ -301,6 +310,9 @@ def record(label, variant, directory=OUT / "runs"):
                 window = game_window() or window
                 if window and u.IsWindowVisible(window):
                     curtain.behind(window)
+                    area = client_area(window)
+                    if not views or views[-1][1] != area:
+                        views.append([now(), area])
                 curtain.pump(0.05)
         curtain.top()
         curtain.pump(0.5)
@@ -326,6 +338,7 @@ def record(label, variant, directory=OUT / "runs"):
         "created": row.get("created"),
         "offset": offset,
         "flashes": {"unix": unix, "video": found},
+        "window": views,
         "row": row,
         "log": log.read_text(encoding="utf-8", errors="replace") if log.exists() else None,
         "discard": [reason] if reason else [],

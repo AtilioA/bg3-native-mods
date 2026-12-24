@@ -10,13 +10,17 @@ import pathlib
 import subprocess
 import sys
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 import summary
 
 WIDTH, HEIGHT, FPS = 1920, 1080, 60
-PICTURE = (928, 522)
-LEFT, RIGHT, TOP = 16, 976, 260
+PICTURE = (880, 660)  # 4:3, as the game's window
+LEFT, RIGHT, TOP = 60, 980, 200
+# Client pixels of a 1024x768 game window that show the account name: in the main menu, and along the way of the
+# sign-in popup, which slides up and down. The popup's times differ per run: "popup" in the run JSON, [from, to] in
+# seconds after process creation, found by looking at the recording.
+MENU_NAME, POPUP_NAME = (876, 684, 1000, 722), (892, 592, 984, 768)
 BACKGROUND, WHITE, DIM, ACCENT = (16, 18, 24), (240, 242, 246), (150, 156, 170), (80, 220, 128)
 FONTS = pathlib.Path(r"C:\Windows\Fonts")
 TITLE_SECONDS, RESULT_SECONDS, HOLD_SECONDS = 2.5, 5, 2
@@ -27,7 +31,7 @@ def font(name, size):
     return ImageFont.truetype(str(FONTS / name), size)
 
 
-CLOCK = font("consolab.ttf", 136)
+CLOCK = font("consolab.ttf", 124)
 
 
 def state(row, side, name, after=0.0):
@@ -43,6 +47,13 @@ class Run:
         self.data, self.row = data, data["row"]
         self.video = self.path.parent / data["video"]
         assert self.video.exists(), self.video
+        # The game's window: only its client area is shown, and nothing before it was there.
+        views = data.get("window") or []
+        # The extender's console counts as the game's window before and after it: the game's is held longest.
+        ends = [at for at, _ in views[1:]] + data["flashes"]["unix"][1:]
+        held = [(end - at, area) for (at, area), end in zip(views, ends)]
+        self.area = max(held)[1] if views else None
+        self.seen = next(at for at, area in views if area == self.area) - data["created"] + 0.3 if views else 0.0
 
     def video_time(self, at):
         """Video time of `at` seconds after process creation."""
@@ -67,9 +78,13 @@ class Run:
 class Footage:
     """Frame k is what was on screen k/60 s after video time `start`."""
 
-    def __init__(self, video, start, count):
+    def __init__(self, video, start, count, area=None):
         assert start >= 0, "the recording starts after the section"
-        chain = f"settb=AVTB,setpts=PTS-{start:.6f}/TB,fps={FPS}:start_time=0:round=up,scale={PICTURE[0]}:{PICTURE[1]}:flags=area"
+        chain = f"settb=AVTB,setpts=PTS-{start:.6f}/TB,fps={FPS}:start_time=0:round=up,"
+        if area:
+            x, y, width, height = area
+            chain += f"crop={width}:{height}:{x}:{y}:exact=1,"
+        chain += f"scale={PICTURE[0]}:{PICTURE[1]}:flags=area"
         command = ["ffmpeg", "-v", "error", "-i", str(video), "-vf", chain, "-fps_mode", "passthrough"]
         command += ["-frames:v", str(count), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
         self.process = subprocess.Popen(command, stdout=subprocess.PIPE)
@@ -85,6 +100,22 @@ class Footage:
     def close(self):
         # Not killed: an ffmpeg.exe on PATH can be a shim, and killing it leaves the real one behind.
         self.process.communicate()
+
+
+def masked(picture, run, at):
+    """Blur where the account name is `at` seconds after process creation."""
+    if not run.area:  # synthetic footage
+        return picture
+    assert run.area[2:] == [1024, 768], f"the account name positions are unknown for the window {run.area}"
+    start, end = run.data["popup"]
+    boxes = [POPUP_NAME] if start <= at <= end else []
+    if at >= run.row["menu"] + 1:  # the menu shows from about 1.6 s after its state
+        boxes.append(MENU_NAME)
+    picture = picture.copy()
+    for box in boxes:
+        scaled = tuple(round(value * PICTURE[0] / 1024) for value in box)
+        picture.paste(picture.crop(scaled).filter(ImageFilter.GaussianBlur(9)), scaled[:2])
+    return picture
 
 
 def card(test):
@@ -115,24 +146,27 @@ def section(name, heading, runs, write, test):
     parts = [run.sections()[name] for run in runs]
     values = [value for _, value, _ in parts]
     length = math.ceil(max(values) * FPS) + HOLD_SECONDS * FPS + 1
-    feeds = [Footage(run.video, run.video_time(start), length) for run, (start, _, _) in zip(runs, parts)]
+    feeds = [Footage(run.video, run.video_time(start), length, run.area) for run, (start, _, _) in zip(runs, parts)]
+    black = Image.new("RGB", PICTURE)
     pictures = [None, None]
     try:
         for k in range(length):
             t = k / FPS
             image, draw = card(test)
-            text(draw, WIDTH // 2, 90, heading, 64, bold=True)
+            text(draw, WIDTH // 2, 68, heading, 60, bold=True)
             for side, (x, feed, (start, value, limit)) in enumerate(zip((LEFT, RIGHT), feeds, parts)):
                 if pictures[side] is None or start + t <= limit:
                     pictures[side] = feed.read()
-                image.paste(pictures[side], (x, TOP))
+                run = runs[side]
+                shown_picture = pictures[side] if start + min(t, limit - start) >= run.seen else black
+                image.paste(masked(shown_picture, run, min(t, limit)) if name == "boot" else shown_picture, (x, TOP))
                 middle = x + PICTURE[0] // 2
-                text(draw, middle, 212, SIDES[side], 46, bold=True)
+                text(draw, middle, 158, SIDES[side], 46, bold=True)
                 shown, stopped = clock(t, value)
                 width = len(f"{max(values):.2f}")  # padded, so the digits do not move
-                draw.text((middle, 888), shown.rjust(width), font=CLOCK, fill=ACCENT if stopped else WHITE, anchor="mm")
+                draw.text((middle, 938), shown.rjust(width), font=CLOCK, fill=ACCENT if stopped else WHITE, anchor="mm")
             if t >= max(values):
-                text(draw, RIGHT + PICTURE[0] // 2, 1012, difference(*values), 68, ACCENT, bold=True)
+                text(draw, RIGHT + PICTURE[0] // 2, 1038, difference(*values), 56, ACCENT, bold=True)
             write(image)
     finally:
         for feed in feeds:
