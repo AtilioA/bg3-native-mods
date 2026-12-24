@@ -6,12 +6,12 @@ Measured on one PC with about 46 active mods and MinimalMainMenu, 3 runs each, m
 
 | | Without | With all switches |
 |---|---|---|
-| Start until the main menu | 20.9 s | 13.3 s, with the UISwitchCache from this branch |
-| Load a save from the menu | 29.6-31.9 s | 19.0 s |
+| Start until the main menu | 21.6 s | 14.4 s |
+| Load a save from the menu | 31.4 s | 16.9 s |
 
-The right column is without `skip_textures`, which had only one load so far: 16.9 s, against 21.4 s in the load right after it without the switch.
+Without `skip_textures`, loading took 20.8 s. The first load after a change of mods takes longer, because the story cache is empty: 22.4 s in one run.
 
-UISwitchCache 1.0.0 itself adds 1.2 s to the start, so with that version expect about 14.5 s.
+Both columns include UISwitchCache 1.0.0, which itself adds 1.2 s to the start. With the version from this branch the start took 13.3 s in an earlier session.
 
 ## Install
 

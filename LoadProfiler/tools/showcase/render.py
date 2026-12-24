@@ -23,7 +23,7 @@ LEFT, RIGHT, TOP = 60, 980, 200
 MENU_NAME, POPUP_NAME = (876, 684, 1000, 722), (892, 592, 984, 768)
 BACKGROUND, WHITE, DIM, ACCENT = (16, 18, 24), (240, 242, 246), (150, 156, 170), (80, 220, 128)
 FONTS = pathlib.Path(r"C:\Windows\Fonts")
-TITLE_SECONDS, RESULT_SECONDS, HOLD_SECONDS = 2.5, 5, 2
+TITLE_SECONDS, RESULT_SECONDS, HOLD_SECONDS = 2.5, 7, 4  # hold: the menu appears 1.6 s after its state
 SIDES = ("Without LoadSpeedup", "With LoadSpeedup")
 
 
@@ -159,6 +159,8 @@ def section(name, heading, runs, write, test):
                     pictures[side] = feed.read()
                 run = runs[side]
                 shown_picture = pictures[side] if start + min(t, limit - start) >= run.seen else black
+                if name == "load" and run.area and t < 0.15:  # the mods question, with a list of mods, on its way out
+                    shown_picture = black
                 image.paste(masked(shown_picture, run, min(t, limit)) if name == "boot" else shown_picture, (x, TOP))
                 middle = x + PICTURE[0] // 2
                 text(draw, middle, 158, SIDES[side], 46, bold=True)
@@ -198,7 +200,11 @@ def result(runs, write, test):
         text(draw, 1630, y + 48, f"{abs(a - b) / a:.0%} {'less' if b <= a else 'more'} time".replace("%", " %"), 40)
     number = f"{count} runs each" if count == other else f"{count} and {other} runs"
     note = f"Medians of {number} on one PC. The runs shown are the ones closest to the median."
-    text(draw, WIDTH // 2, 950, note, 32, DIM)
+    text(draw, WIDTH // 2, 920, note, 32, DIM)
+    note = "Clocks follow the game's own state; the picture appears 0.6 to 1.6 s later on both sides."
+    text(draw, WIDTH // 2, 970, note, 32, DIM)
+    note = "The first load after a change of mods takes longer, because the story cache is empty."
+    text(draw, WIDTH // 2, 1020, note, 32, DIM)
     for _ in range(RESULT_SECONDS * FPS):
         write(image)
 

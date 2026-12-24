@@ -109,3 +109,18 @@ Neither includes LSF parsing or object creation.
 ## Installed mods
 
 234 paks, 10.5 GB, 49,910 files in the 227 readable ones (7 use pak version 16, which the reader does not support). `modsettings.lsx` lists about 46 modules. MinimalMainMenu is not listed there but August's A/B showed it working, so unlisted paks appear to be mounted too. No readable pak adds files to the vanilla Flags folders. The startup speedhack is configured to 6x for 15 s.
+
+## Session F: recorded runs, `skip_textures`
+
+Screen recorded in every run, UISwitchCache 1.0.0 in all of them, 3 runs each, order reversed in round 2. Medians and ranges in seconds.
+
+| | Boot | Load |
+|---|---|---|
+| Mod removed | 21.61 (21.08-22.03) | 31.43 (30.80-32.55) |
+| All switches | 14.44 (13.99-14.96) | 16.92 (16.75-18.57) |
+| All but `skip_textures` | 14.67 (14.03-14.92) | 20.76 (18.91-22.51) |
+
+- `skip_textures` shortens the load by 3.8 s, and the ranges do not overlap. It makes no clear difference to the boot.
+- No extra blur in frames 0 to 5 s after `Running`, nor in the main menu. That is one outdoor save in a 1024x768 window; larger windows and other places are not checked.
+- The menu becomes visible 1.6 s after `Menu` and the world 0.6 s after `Running`, the same in all nine runs.
+- No errors or warnings in the Script Extender logs of the nine runs.
