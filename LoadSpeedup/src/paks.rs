@@ -2,9 +2,12 @@
 //! itself each time. This keeps one view of the whole pak, and the files it opened, instead.
 
 use core::{ffi::c_void, mem, ptr, slice};
-use std::sync::{
-    PoisonError, RwLock,
-    atomic::{AtomicU64, Ordering},
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::{
+        LazyLock, PoisonError, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use windows_sys::{
@@ -29,38 +32,42 @@ use windows_sys::{
 
 use crate::image::{self, Import};
 
-/// One file mapping of the game.
-struct Mapping {
-    handle: usize,
-    /// Start and size of our view, or `None` if the file is not a pak.
-    view: Option<(usize, usize)>,
-}
+/// What the game opens a pak with: path, share mode and flags.
+type Key = (Box<[u16]>, u32, u32);
 
 /// A pak the game opened for reading. Our handle stays open, and one user at a time gets it.
 struct File {
-    path: Box<[u16]>,
-    share: u32,
-    flags: u32,
-    handle: usize,
+    /// Its place in `State::idle`.
+    key: Key,
     /// Its file mapping, if the game made one. It stays open as well.
     mapping: Option<usize>,
     used: bool,
 }
 
+/// The game calls into this for every file and every handle it closes, so nothing here may take longer with more paks.
 #[derive(Default)]
 struct State {
-    files: Vec<File>,
-    /// Mappings whose handle is open.
-    open: Vec<Mapping>,
-    /// All views ever kept. They stay mapped, because the game may still read from them.
-    views: Vec<(usize, usize)>,
+    /// By handle. Files are never removed.
+    files: HashMap<usize, File>,
+    /// Handles nobody is using.
+    idle: HashMap<Key, Vec<usize>>,
+    /// The mappings of `files`.
+    kept: HashSet<usize>,
+    /// Mappings whose handle is open: start and size of our view, or `None` if the file is not a pak.
+    open: HashMap<usize, Option<(usize, usize)>>,
+    /// Size of all views ever kept, by start. They stay mapped, because the game may still read from them.
+    views: BTreeMap<usize, usize>,
 }
 
-static STATE: RwLock<State> = RwLock::new(State {
-    files: Vec::new(),
-    open: Vec::new(),
-    views: Vec::new(),
-});
+impl State {
+    /// Whether the address lies in a view.
+    fn in_view(&self, at: usize) -> bool {
+        let before = self.views.range(..=at).next_back();
+        before.is_some_and(|(&start, &size)| at.wrapping_sub(start) < size)
+    }
+}
+
+static STATE: LazyLock<RwLock<State>> = LazyLock::new(RwLock::default);
 static SERVED: AtomicU64 = AtomicU64::new(0);
 
 /// # Safety
@@ -118,30 +125,28 @@ unsafe extern "system" fn create(
     let Some(name) = (unsafe { pak_path(path) }).filter(|_| plain) else {
         return open();
     };
+    let key = (name.into(), share, flags);
     let mut state = STATE.write().unwrap_or_else(PoisonError::into_inner);
-    let idle = state
-        .files
-        .iter_mut()
-        .find(|file| !file.used && file.share == share && file.flags == flags && *file.path == *name);
-    if let Some(file) = idle {
+    if let Some(handle) = state.idle.get_mut(&key).and_then(Vec::pop) {
         // SAFETY: our own open file, which nobody else is using.
-        if unsafe { SetFilePointerEx(file.handle as HANDLE, 0, ptr::null_mut(), FILE_BEGIN) } != 0 {
-            file.used = true;
-            return file.handle as HANDLE;
+        if unsafe { SetFilePointerEx(handle as HANDLE, 0, ptr::null_mut(), FILE_BEGIN) } != 0 {
+            if let Some(file) = state.files.get_mut(&handle) {
+                file.used = true;
+            }
+            return handle as HANDLE;
         }
+        // Stays open, but is never used again.
     }
     drop(state);
     let handle = open();
     if handle != INVALID_HANDLE_VALUE {
-        let mut state = STATE.write().unwrap_or_else(PoisonError::into_inner);
-        state.files.push(File {
-            path: name.into(),
-            share,
-            flags,
-            handle: handle as usize,
+        let file = File {
+            key,
             mapping: None,
             used: true,
-        });
+        };
+        let mut state = STATE.write().unwrap_or_else(PoisonError::into_inner);
+        state.files.insert(handle as usize, file);
     }
     handle
 }
@@ -160,7 +165,7 @@ unsafe extern "system" fn create_mapping(
         return make();
     }
     let mut state = STATE.write().unwrap_or_else(PoisonError::into_inner);
-    let Some(kept) = state.files.iter_mut().find(|kept| kept.handle == file as usize) else {
+    let Some(kept) = state.files.get_mut(&(file as usize)) else {
         drop(state);
         return make();
     };
@@ -168,7 +173,10 @@ unsafe extern "system" fn create_mapping(
         return mapping as HANDLE;
     }
     let mapping = make();
-    kept.mapping = (!mapping.is_null()).then_some(mapping as usize);
+    if !mapping.is_null() {
+        kept.mapping = Some(mapping as usize);
+        state.kept.insert(mapping as usize);
+    }
     mapping
 }
 
@@ -205,14 +213,14 @@ fn part((start, size): (usize, usize), offset: usize, length: usize) -> Option<u
 unsafe extern "system" fn map(handle: HANDLE, access: u32, high: u32, low: u32, length: usize) -> *mut c_void {
     if access == FILE_MAP_READ {
         let key = handle as usize;
-        let find = |state: &State| state.open.iter().find(|m| m.handle == key).map(|m| m.view);
+        let find = |state: &State| state.open.get(&key).copied();
         let known = find(&STATE.read().unwrap_or_else(PoisonError::into_inner));
         let view = known.unwrap_or_else(|| {
             let mut state = STATE.write().unwrap_or_else(PoisonError::into_inner);
             find(&state).unwrap_or_else(|| {
                 // SAFETY: the game asks to map this handle for reading.
                 let view = unsafe { map_pak(handle) };
-                state.open.push(Mapping { handle: key, view });
+                state.open.insert(key, view);
                 state.views.extend(view);
                 view
             })
@@ -231,12 +239,8 @@ unsafe extern "system" fn map(handle: HANDLE, access: u32, high: u32, low: u32, 
 }
 
 unsafe extern "system" fn unmap(address: *const c_void) -> BOOL {
-    let at = address as usize;
     let state = STATE.read().unwrap_or_else(PoisonError::into_inner);
-    let kept = state
-        .views
-        .iter()
-        .any(|&(start, size)| at.checked_sub(start).is_some_and(|offset| offset < size));
+    let kept = state.in_view(address as usize);
     drop(state);
     if kept {
         return TRUE;
@@ -252,24 +256,29 @@ unsafe extern "system" fn unmap(address: *const c_void) -> BOOL {
 unsafe extern "system" fn close(handle: HANDLE) -> BOOL {
     let key = handle as usize;
     let state = STATE.read().unwrap_or_else(PoisonError::into_inner);
-    let file = state.files.iter().position(|file| file.handle == key);
-    if state.files.iter().any(|file| file.mapping == Some(key)) {
+    if state.kept.contains(&key) {
         return TRUE;
     }
-    let known = state.open.iter().any(|mapping| mapping.handle == key);
+    let ours = state.files.contains_key(&key);
+    let known = state.open.contains_key(&key);
     drop(state);
-    if let Some(index) = file {
-        // Files are never removed, so the index still fits.
+    if ours {
         let mut state = STATE.write().unwrap_or_else(PoisonError::into_inner);
-        if let Some(file) = state.files.get_mut(index) {
+        let state = &mut *state;
+        // Closed twice, it must not be given to two users.
+        if let Some(file) = state.files.get_mut(&key).filter(|file| file.used) {
             file.used = false;
+            match state.idle.get_mut(&file.key) {
+                Some(idle) => idle.push(key),
+                None => drop(state.idle.insert(file.key.clone(), vec![key])),
+            }
         }
         return TRUE;
     }
     if known {
         // Forget it before Windows can reuse the number.
         let mut state = STATE.write().unwrap_or_else(PoisonError::into_inner);
-        state.open.retain(|mapping| mapping.handle != key);
+        state.open.remove(&key);
     }
     // SAFETY: the original call.
     unsafe { CloseHandle(handle) }
@@ -331,7 +340,10 @@ mod tests {
         assert!(!mapping.is_null());
         // SAFETY: open handles, each closed as often as the game would.
         unsafe {
-            assert_eq!((close(mapping), close(a)), (TRUE, TRUE));
+            assert_eq!((close(mapping), close(a), close(a)), (TRUE, TRUE, TRUE));
+            let (one, two) = (open(&pak), open(&pak));
+            assert_ne!(one, two, "closed twice, given to one user");
+            assert_eq!((close(two), close(one)), (TRUE, TRUE));
             let again = open(&pak);
             assert_eq!(again, a, "reused");
             assert_eq!(first_bytes(again), *b"abcd", "from the start");
@@ -347,11 +359,21 @@ mod tests {
         let kept = |state: &State| {
             state
                 .files
-                .iter()
-                .filter(|file| file.path.ends_with(&[u16::from(b'k')]))
+                .values()
+                .filter(|file| file.key.0.ends_with(&[u16::from(b'k')]))
                 .count()
         };
         assert!(kept(&STATE.read().unwrap()) >= 2);
+    }
+
+    #[test]
+    fn finds_the_view_of_an_address() {
+        let state = State {
+            views: BTreeMap::from([(100, 10), (110, 5), (200, 1)]),
+            ..State::default()
+        };
+        let inside: Vec<usize> = (0..300).filter(|&at| state.in_view(at)).collect();
+        assert_eq!(inside, (100..115).chain([200]).collect::<Vec<_>>());
     }
 
     #[test]
@@ -403,7 +425,7 @@ mod tests {
                 );
                 assert_eq!(close(handle), TRUE);
                 let state = STATE.read().unwrap();
-                assert!(state.open.iter().all(|m| m.handle != mapping));
+                assert!(!state.open.contains_key(&mapping));
                 assert_eq!(state.views.len(), 1);
             }
         }

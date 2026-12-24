@@ -196,3 +196,14 @@ Not checked: visuals, sounds and materials (content) beyond playing; processors 
 - It does not explain the 25.28 s load of session I, where `LoadSession` took 7 s more. Here it took the normal 4.4-4.5 s.
 
 Idea, not built: `read_ahead`. Note the pak ranges read during one start and one load (`ReadFile`, `MapViewOfFile`; `paks.rs` knows the pak of each handle), keep them in `%LOCALAPPDATA%\BG3LoadSpeedup` with size and date of each pak, and next time fetch them with `PrefetchVirtualMemory`: the first list when the process starts, the second in the main menu. Skip if little memory is free. At best it makes a first load as fast as a repeated one, about 2.5 s.
+
+## `keep_paks` with many paks
+
+`keep_paks` searched plain lists of all open paks for every map, unmap and closed handle. It now looks them up directly. Benchmark outside the game, one thread, 3 passes of 50,000 files (open, map, unmap, close):
+
+| Paks | Lists | Direct |
+|---|---|---|
+| 234 | 1.49-1.56 us per file | 0.97-1.17 |
+| 1000 | 6.17-6.46 us per file | 1.04-1.14 |
+
+With 234 paks that is too little to see in the boot time. Not timed in the game.
