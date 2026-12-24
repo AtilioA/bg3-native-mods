@@ -17,6 +17,7 @@ from ctypes import wintypes as w
 
 TOOLS = pathlib.Path(__file__).parents[1]
 sys.path.insert(0, str(TOOLS))
+import ab
 import run
 
 OUT = run.OUT / "showcase"
@@ -49,7 +50,12 @@ class WNDCLASS(c.Structure):
 
 
 class PAINTSTRUCT(c.Structure):
-    _fields_ = [("hdc", w.HDC), ("erase", w.BOOL), ("rect", w.RECT), ("reserved", c.c_byte * 40)]
+    _fields_ = [
+        ("hdc", w.HDC),
+        ("erase", w.BOOL),
+        ("rect", w.RECT),
+        ("reserved", c.c_byte * 40),
+    ]
 
 
 class LASTINPUT(c.Structure):
@@ -63,7 +69,17 @@ def declare(dll, name, result, *arguments):
 
 declare(u, "DefWindowProcW", LRESULT, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
 declare(u, "RegisterClassW", w.ATOM, c.POINTER(WNDCLASS))
-declare(u, "CreateWindowExW", w.HWND, w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, *[c.c_int] * 4, *[c.c_void_p] * 4)
+declare(
+    u,
+    "CreateWindowExW",
+    w.HWND,
+    w.DWORD,
+    w.LPCWSTR,
+    w.LPCWSTR,
+    w.DWORD,
+    *[c.c_int] * 4,
+    *[c.c_void_p] * 4,
+)
 declare(u, "DestroyWindow", w.BOOL, w.HWND)
 declare(u, "ShowWindow", w.BOOL, w.HWND, c.c_int)
 declare(u, "SetWindowPos", w.BOOL, w.HWND, w.HWND, *[c.c_int] * 4, w.UINT)
@@ -86,7 +102,15 @@ declare(u, "GetLastInputInfo", w.BOOL, c.POINTER(LASTINPUT))
 declare(g, "GetStockObject", w.HGDIOBJ, c.c_int)
 declare(k, "OpenProcess", w.HANDLE, w.DWORD, w.BOOL, w.DWORD)
 declare(k, "CloseHandle", w.BOOL, w.HANDLE)
-declare(k, "QueryFullProcessImageNameW", w.BOOL, w.HANDLE, w.DWORD, w.LPWSTR, c.POINTER(w.DWORD))
+declare(
+    k,
+    "QueryFullProcessImageNameW",
+    w.BOOL,
+    w.HANDLE,
+    w.DWORD,
+    w.LPWSTR,
+    c.POINTER(w.DWORD),
+)
 declare(k, "GetModuleHandleW", w.HMODULE, w.LPCWSTR)
 declare(k, "GetSystemTimePreciseAsFileTime", None, c.POINTER(c.c_uint64))
 u.SetProcessDpiAwarenessContext(c.c_void_p(-4))  # real pixels, whatever the display scale
@@ -144,7 +168,12 @@ class Curtain:
 
     def __init__(self, rect=None):
         self.brush = g.GetStockObject(4)  # black
-        x, y, width, height = rect or (0, 0, u.GetSystemMetrics(0), u.GetSystemMetrics(1))
+        x, y, width, height = rect or (
+            0,
+            0,
+            u.GetSystemMetrics(0),
+            u.GetSystemMetrics(1),
+        )
         self.proc = WNDPROC(self.message)
         instance = k.GetModuleHandleW(None)
         name = f"showcase-curtain-{id(self)}"
@@ -152,7 +181,18 @@ class Curtain:
         assert u.RegisterClassW(c.byref(cls)), c.get_last_error()
         # topmost, tool window (not in the taskbar), never activated
         self.window = u.CreateWindowExW(
-            0x8 | 0x80 | 0x08000000, name, name, 0x80000000, x, y, width, height, None, None, instance, None
+            0x8 | 0x80 | 0x08000000,
+            name,
+            name,
+            0x80000000,
+            x,
+            y,
+            width,
+            height,
+            None,
+            None,
+            instance,
+            None,
         )
         assert self.window, c.get_last_error()
         u.ShowWindow(self.window, 4)  # show without activating
@@ -210,8 +250,27 @@ class Curtain:
 
 class Recorder:
     def __init__(self, video, source=SOURCE):
-        command = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-nostats", "-progress", "pipe:1"]
-        command += ["-stats_period", "0.1", "-f", "lavfi", "-i", source, "-c:v", "h264_nvenc", "-preset", "p4"]
+        command = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "warning",
+            "-nostats",
+            "-progress",
+            "pipe:1",
+        ]
+        command += [
+            "-stats_period",
+            "0.1",
+            "-f",
+            "lavfi",
+            "-i",
+            source,
+            "-c:v",
+            "h264_nvenc",
+            "-preset",
+            "p4",
+        ]
         command += ["-cq", "20", "-fps_mode", "vfr", "-y", str(video)]
         self.log = video.with_suffix(".ffmpeg.log").open("wb")
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log)
@@ -239,7 +298,11 @@ class Recorder:
             return self.process.wait(30) == 0
         except (OSError, subprocess.TimeoutExpired):
             # /t: an ffmpeg.exe on PATH can be a shim, with the real one as its child
-            subprocess.run(["taskkill", "/f", "/t", "/pid", str(self.process.pid)], check=False, capture_output=True)
+            subprocess.run(
+                ["taskkill", "/f", "/t", "/pid", str(self.process.pid)],
+                check=False,
+                capture_output=True,
+            )
             return False
         finally:
             self.log.close()
@@ -248,7 +311,20 @@ class Recorder:
 def flashes(video):
     """Video time of the start of every white period of about FLASH seconds, from the first frame as 0."""
     chain = "scale=64:36:flags=area,format=gray,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-"
-    command = ["ffmpeg", "-v", "error", "-i", str(video), "-vf", chain, "-fps_mode", "passthrough", "-f", "null", "-"]
+    command = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-i",
+        str(video),
+        "-vf",
+        chain,
+        "-fps_mode",
+        "passthrough",
+        "-f",
+        "null",
+        "-",
+    ]
     out = subprocess.run(command, check=True, capture_output=True, text=True).stdout
     found, start, at = [], None, 0.0
     for line in out.splitlines():
@@ -294,7 +370,12 @@ def record(label, variant, directory=OUT / "runs"):
     log.unlink(missing_ok=True)  # only ever this run's log
     curtain = Curtain()
     recorder = game = None
-    unix, ended, views = [], False, []  # views: [Unix time, client area] at every change
+    unix, ended, views, files = (
+        [],
+        False,
+        [],
+        None,
+    )  # files: what bin held while the game ran; views: [Unix time, client area] at every change
     try:
         recorder = Recorder(video)
         recorder.wait(curtain)
@@ -302,7 +383,15 @@ def record(label, variant, directory=OUT / "runs"):
         curtain.pump(0.5)
         unix.append(curtain.flash())
         curtain.pump(0.5)
-        command = [sys.executable, str(TOOLS / "run.py"), label, "--save", save, "--hold", str(HOLD)]
+        command = [
+            sys.executable,
+            str(TOOLS / "run.py"),
+            label,
+            "--save",
+            save,
+            "--hold",
+            str(HOLD),
+        ]
         with (directory / f"{label}.run.log").open("wb") as output:
             game = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT)
             window = None
@@ -310,6 +399,7 @@ def record(label, variant, directory=OUT / "runs"):
                 window = game_window() or window
                 if window and u.IsWindowVisible(window):
                     curtain.behind(window)
+                    files = files or {name: run.digest(run.BIN / name) for name, _ in ab.REPLACED.values()}
                     area = client_area(window)
                     if not views or views[-1][1] != area:
                         views.append([now(), area])
@@ -339,6 +429,7 @@ def record(label, variant, directory=OUT / "runs"):
         "offset": offset,
         "flashes": {"unix": unix, "video": found},
         "window": views,
+        "files": files,
         "row": row,
         "log": log.read_text(encoding="utf-8", errors="replace") if log.exists() else None,
         "discard": [reason] if reason else [],
@@ -357,5 +448,10 @@ if __name__ == "__main__":
     if len(sys.argv) != 3:
         sys.exit(__doc__)
     done = record(sys.argv[1], sys.argv[2])
-    print(sys.argv[1], done["row"].get("menu"), done["row"].get("load"), done["discard"] or "ok")
+    print(
+        sys.argv[1],
+        done["row"].get("menu"),
+        done["row"].get("load"),
+        done["discard"] or "ok",
+    )
     sys.exit(bool(done["discard"]))

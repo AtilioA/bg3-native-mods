@@ -21,10 +21,32 @@ LEFT, RIGHT, TOP = 60, 980, 200
 # sign-in popup, which slides up and down. The popup's times differ per run: "popup" in the run JSON, [from, to] in
 # seconds after process creation, found by looking at the recording.
 MENU_NAME, POPUP_NAME = (876, 684, 1000, 722), (892, 592, 984, 768)
-BACKGROUND, WHITE, DIM, ACCENT = (16, 18, 24), (240, 242, 246), (150, 156, 170), (80, 220, 128)
+BACKGROUND, WHITE, DIM, ACCENT = (
+    (16, 18, 24),
+    (240, 242, 246),
+    (150, 156, 170),
+    (80, 220, 128),
+)
 FONTS = pathlib.Path(r"C:\Windows\Fonts")
-TITLE_SECONDS, RESULT_SECONDS, HOLD_SECONDS = 2.5, 7, 4  # hold: the menu appears 1.6 s after its state
-SIDES = ("Without LoadSpeedup", "With LoadSpeedup")
+TITLE_SECONDS, RESULT_SECONDS, HOLD_SECONDS = (
+    2.5,
+    7,
+    4,
+)  # hold: the menu appears 1.6 s after its state
+# By the right side's variant: the headings of the two videos' sides and result columns, and more small print
+LABELS = {
+    "with": (
+        ("Without LoadSpeedup", "With LoadSpeedup"),
+        ("Without", "With LoadSpeedup"),
+        None,
+    ),
+    "everything": (
+        ("Before", "After"),
+        ("Before", "After"),
+        "After: LoadSpeedup, UISwitchCache 1.0.1 and a faster Script Extender start-up search.",
+    ),
+}
+LABELS["with_no_skip"] = LABELS["with"]
 
 
 def font(name, size):
@@ -71,7 +93,11 @@ class Run:
         end = self.data["flashes"]["unix"][1] - self.data["created"]
         return {
             "boot": (0.0, menu, leaving - 0.1),
-            "load": (start, row["load"], min(running + self.data["hold"] - 0.2, end - 0.1)),
+            "load": (
+                start,
+                row["load"],
+                min(running + self.data["hold"] - 0.2, end - 0.1),
+            ),
         }
 
 
@@ -85,8 +111,26 @@ class Footage:
             x, y, width, height = area
             chain += f"crop={width}:{height}:{x}:{y}:exact=1,"
         chain += f"scale={PICTURE[0]}:{PICTURE[1]}:flags=area"
-        command = ["ffmpeg", "-v", "error", "-i", str(video), "-vf", chain, "-fps_mode", "passthrough"]
-        command += ["-frames:v", str(count), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
+        command = [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(video),
+            "-vf",
+            chain,
+            "-fps_mode",
+            "passthrough",
+        ]
+        command += [
+            "-frames:v",
+            str(count),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ]
         self.process = subprocess.Popen(command, stdout=subprocess.PIPE)
         self.frame = None
 
@@ -123,13 +167,23 @@ def card(test):
     draw = ImageDraw.Draw(image)
     if test:
         draw.text(
-            (WIDTH - 24, 24), "TEST: synthetic footage", font=font("segoeuib.ttf", 34), fill=(255, 170, 0), anchor="rt"
+            (WIDTH - 24, 24),
+            "TEST: synthetic footage",
+            font=font("segoeuib.ttf", 34),
+            fill=(255, 170, 0),
+            anchor="rt",
         )
     return image, draw
 
 
 def text(draw, x, y, string, size, fill=WHITE, bold=False, anchor="mm"):
-    draw.text((x, y), string, font=font("segoeuib.ttf" if bold else "segoeui.ttf", size), fill=fill, anchor=anchor)
+    draw.text(
+        (x, y),
+        string,
+        font=font("segoeuib.ttf" if bold else "segoeui.ttf", size),
+        fill=fill,
+        anchor=anchor,
+    )
 
 
 def clock(t, value):
@@ -161,14 +215,38 @@ def section(name, heading, runs, write, test):
                 shown_picture = pictures[side] if start + min(t, limit - start) >= run.seen else black
                 if name == "load" and run.area and t < 0.15:  # the mods question, with a list of mods, on its way out
                     shown_picture = black
-                image.paste(masked(shown_picture, run, min(t, limit)) if name == "boot" else shown_picture, (x, TOP))
+                image.paste(
+                    masked(shown_picture, run, min(t, limit)) if name == "boot" else shown_picture,
+                    (x, TOP),
+                )
                 middle = x + PICTURE[0] // 2
-                text(draw, middle, 158, SIDES[side], 46, bold=True)
+                text(
+                    draw,
+                    middle,
+                    158,
+                    LABELS[runs[1].data["variant"]][0][side],
+                    46,
+                    bold=True,
+                )
                 shown, stopped = clock(t, value)
                 width = len(f"{max(values):.2f}")  # padded, so the digits do not move
-                draw.text((middle, 938), shown.rjust(width), font=CLOCK, fill=ACCENT if stopped else WHITE, anchor="mm")
+                draw.text(
+                    (middle, 938),
+                    shown.rjust(width),
+                    font=CLOCK,
+                    fill=ACCENT if stopped else WHITE,
+                    anchor="mm",
+                )
             if t >= max(values):
-                text(draw, RIGHT + PICTURE[0] // 2, 1038, difference(*values), 56, ACCENT, bold=True)
+                text(
+                    draw,
+                    RIGHT + PICTURE[0] // 2,
+                    1038,
+                    difference(*values),
+                    56,
+                    ACCENT,
+                    bold=True,
+                )
             write(image)
     finally:
         for feed in feeds:
@@ -185,26 +263,62 @@ def title(write, test):
 
 def result(runs, write, test):
     (count, without), (other, with_) = (summary.medians(run.path.parent, run.data["variant"]) for run in runs)
+    _, columns, extra = LABELS[runs[1].data["variant"]]
     image, draw = card(test)
     text(draw, WIDTH // 2, 150, "Result", 80, bold=True)
-    text(draw, 800, 330, "Without", 44, DIM, bold=True)
-    text(draw, 1180, 330, "With LoadSpeedup", 44, DIM, bold=True)
+    text(draw, 800, 330, columns[0], 44, DIM, bold=True)
+    text(draw, 1180, 330, columns[1], 44, DIM, bold=True)
     text(draw, 1630, 330, "Saved", 44, DIM, bold=True)
-    for y, key, name in ((500, "menu", "Start to main menu"), (710, "load", "Loading a save")):
+    for y, key, name in (
+        (500, "menu", "Start to main menu"),
+        (710, "load", "Loading a save"),
+    ):
         a, b = round(without[key], 2), round(with_[key], 2)  # so the card adds up
         draw.line((140, y - 105, WIDTH - 140, y - 105), fill=(52, 57, 70), width=2)
         text(draw, 140, y, name, 52, anchor="lm")
         for x, value, fill in ((800, a, WHITE), (1180, b, ACCENT)):
-            draw.text((x, y), f"{value:.2f} s", font=font("consolab.ttf", 76), fill=fill, anchor="mm")
-        text(draw, 1630, y - 30, f"{abs(a - b):.1f} s" if b <= a else difference(a, b), 68, ACCENT, bold=True)
-        text(draw, 1630, y + 48, f"{abs(a - b) / a:.0%} {'less' if b <= a else 'more'} time".replace("%", " %"), 40)
+            draw.text(
+                (x, y),
+                f"{value:.2f} s",
+                font=font("consolab.ttf", 76),
+                fill=fill,
+                anchor="mm",
+            )
+        if extra:
+            text(draw, 1630, y + 100, f"{a / b:.1f}x as fast", 40, ACCENT)
+        text(
+            draw,
+            1630,
+            y - 30,
+            f"{abs(a - b):.1f} s" if b <= a else difference(a, b),
+            68,
+            ACCENT,
+            bold=True,
+        )
+        text(
+            draw,
+            1630,
+            y + 48,
+            f"{abs(a - b) / a:.0%} {'less' if b <= a else 'more'} time".replace("%", " %"),
+            40,
+        )
     number = f"{count} runs each" if count == other else f"{count} and {other} runs"
-    note = f"Medians of {number} on one PC. The runs shown are the ones closest to the median."
-    text(draw, WIDTH // 2, 920, note, 32, DIM)
-    note = "Clocks follow the game's own state; the picture appears 0.6 to 1.6 s later on both sides."
-    text(draw, WIDTH // 2, 970, note, 32, DIM)
-    note = "The first load after a change of mods takes longer, because the story cache is empty."
-    text(draw, WIDTH // 2, 1020, note, 32, DIM)
+    notes = [
+        f"Medians of {number} on one PC. The runs shown are the ones closest to the median.",
+        "Clocks follow the game's own state; the picture appears 0.6 to 1.6 s later on both sides.",
+        "The first load after a change of mods takes longer, because the story cache is empty.",
+    ]
+    if extra:
+        notes.append(extra)
+    for row, note in enumerate(notes):
+        text(
+            draw,
+            WIDTH // 2,
+            (880 if extra else 920) + row * (46 if extra else 50),
+            note,
+            32 if not extra else 30,
+            DIM,
+        )
     for _ in range(RESULT_SECONDS * FPS):
         write(image)
 
@@ -214,8 +328,26 @@ def render(without, with_, out):
     test = any(run.data.get("test") for run in runs)
     out = pathlib.Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    command = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{WIDTH}x{HEIGHT}"]
-    command += ["-r", str(FPS), "-i", "pipe:0", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"]
+    command = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "-s",
+        f"{WIDTH}x{HEIGHT}",
+    ]
+    command += [
+        "-r",
+        str(FPS),
+        "-i",
+        "pipe:0",
+        "-vf",
+        "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+    ]
     command += [
         "-c:v",
         "libx264",
