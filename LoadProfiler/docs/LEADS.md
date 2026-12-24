@@ -4,6 +4,19 @@ Reorder by measured time after the first profiles. RVAs as in FINDINGS.md. "Code
 
 ## Boot
 
+Module loading is a state machine at `0x18b4e80`: queue jobs, wait until all are done, go to the next state. Checked in code: state 1 queues one job per resource manager (queued at `0x18b53d0`, body `0x18bc3e0`, which calls vtable slot 1). The rest of this table comes from an agent and was not rechecked.
+
+| State | Jobs |
+|---|---|
+| 0 | localization `0x18b6300` (english.loca, 30.8 MB), sound `0x18b6c90` |
+| 1 | one per resource manager, SpeakerGroups |
+| 2 | content `0x3bc79b0`, templates `0x18b7e70`, stats `0x18b7aa0`, effects `0x18b69b0`, two more |
+| 3 | serial post-load over the managers (`0x18b5e66`) |
+
+So **each state lasts as long as its longest job**. Merging or splitting Flags helps only down to the second-longest state 1 job. Assumed, not proven: the manager list is the Flags bank list (the call's arguments fit `0x590eb0`), and enough workers are free.
+
+**First measurement: duration per state, then per job (time the call at `0x18bc406` by vtable).**
+
 | # | Lead | Evidence | Test | Risk |
 |---|---|---|---|---|
 | B1 | Merge the 26,243 vanilla Flags files, through the parser's many-objects path | Code: serial loop `0x590eb0`, both paths in `0x5922a0` | Time per bank at `0x590eb0`; prototype on Flags only and compare the objects | Override order, patch paks |
@@ -11,6 +24,10 @@ Reorder by measured time after the first profiles. RVAs as in FINDINGS.md. "Code
 | B3 | Keep pak views mapped instead of map/unmap per file (`0x415bb00`, `0x4186930`) | Code. Offline 0.85 s against 0.07 s for 39,329 files | Time Map/Unmap | Code that unmaps by address |
 | B4 | Same as B1 for MultiEffectInfos, ApprovalRatings, Tags; check TimelineTemplates | Same base class for the first two | Time per bank | As B1 |
 | B5 | Unlisted paks: 234 installed, about 46 modules listed; every file open walks the paks in order | Pak walk seen in code; mounting unlisted paks inferred from MinimalMainMenu | Boot with a temporary clean Mods folder, restored after | None for the measurement |
+| B6 | Templates: each folder's files are parsed one by one while the caller blocks (`0x3f80440`, `0x3f7fbb0`, `0x411a870`), including 5,516 TimelineTemplates | Agent | Time `0x3f80440` per path | Override order, linking pass `0x3aed820` |
+| B7 | Stats text parsing is serial (`0xee0060`, `0xeda100`), 11.3 MB | Agent | Time `0xee0060` | High: inheritance depends on order |
+| B8 | Paks are mounted one at a time (`0x4109570`, `0x4140280`), 567,752 entries in Data | Agent | Time `0x4109570` | Priority order |
+| B9 | Module loaded twice at boot, for server and client? | Unknown | Count calls to `0x18b7e70` | - |
 
 B1 also removes most of B2 and B3 for those files, so their gains do not add up.
 

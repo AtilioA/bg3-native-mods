@@ -20,7 +20,7 @@ Offline work, 2026-12-24. Nothing here has been measured in the running game yet
 | `0x5e43f0` | Server thread loop, limited by `0x4122c60` / `0x4122d10` (Sleep/SwitchToThread). |
 | `0x5e4020` | Its constructor: rate = u16 at global switches (`*0x604c1f0`) `+0x798`, probably BG3SE's `ServerFrameCap`. 0 = no limit. A constructor at `0xef3320` writes a default of 30. |
 
-Still unknown: who calls `0x590eb0` (only virtual calls), and whether banks load in parallel with each other.
+`0x590eb0` is called from job `0x18bc3e0`, one job per bank, queued by the module loader `0x18b4e80`. Files inside a bank are serial; banks can run in parallel.
 
 ## Offline numbers
 
