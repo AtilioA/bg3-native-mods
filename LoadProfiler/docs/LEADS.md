@@ -15,7 +15,12 @@ Module loading is a state machine at `0x18b4e80`: queue jobs, wait until all are
 
 So **each state lasts as long as its longest job**. Merging or splitting Flags helps only down to the second-longest state 1 job. Assumed, not proven: the manager list is the Flags bank list (the call's arguments fit `0x590eb0`), and enough workers are free.
 
-**First measurement: duration per state, then per job (time the call at `0x18bc406` by vtable).**
+**Order of measurements**
+
+1. Boot and one save load with `python LoadProfiler/tools/timeline.py out.json SECONDS`, started before the game. It gives start, duration and thread of every job in the table, banks by folder. Tested without the game only (`test_timeline.py`).
+2. The same with `--files`, for the time in opens, loose checks and views. The hooks slow these calls down, so use other runs for totals.
+3. X1, B2 and B3 with the `LoadSpeedup` prototype: one switch at a time, against runs with the DLL installed and all switches off. No Frida in these runs.
+4. Then the largest remaining job.
 
 | # | Lead | Evidence | Test | Risk |
 |---|---|---|---|---|

@@ -1,0 +1,144 @@
+//! Baldur's Gate 3 native mod: loading experiments. Each has a switch in `LoadSpeedup.ini`, off by default.
+
+mod files;
+mod image;
+mod paks;
+
+use core::{ffi::c_void, ptr};
+use std::{
+    ffi::OsString,
+    fmt,
+    fs::{self, File},
+    io::Write,
+    os::windows::ffi::OsStringExt,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock, PoisonError},
+};
+
+use windows_sys::{
+    Win32::{
+        Foundation::{HMODULE, TRUE},
+        System::{
+            LibraryLoader::{DisableThreadLibraryCalls, GetModuleFileNameW, GetModuleHandleW},
+            SystemServices::DLL_PROCESS_ATTACH,
+        },
+    },
+    core::BOOL,
+};
+
+static LOG: OnceLock<Mutex<File>> = OnceLock::new();
+
+/// Writes one line to `LoadSpeedup.log`.
+fn log(text: fmt::Arguments<'_>) {
+    if let Some(file) = LOG.get() {
+        let mut file = file.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = writeln!(file, "{text}");
+    }
+}
+
+/// The experiments that are on.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Config {
+    /// Upper limit for each worker pool; the game uses 6.
+    workers: Option<u8>,
+    /// Remember folders that do not exist, instead of asking Windows for every file in them.
+    missing_folders: bool,
+    /// Keep paks mapped, instead of mapping and unmapping every file in them.
+    keep_paks: bool,
+}
+
+impl Config {
+    fn parse(text: &str) -> Self {
+        let mut config = Self::default();
+        for (name, value) in text.lines().filter_map(|line| line.split_once('=')) {
+            let value = value.trim();
+            match name.trim() {
+                "workers" => config.workers = value.parse().ok().filter(|count| (1..=24).contains(count)),
+                "missing_folders" => config.missing_folders = value == "1",
+                "keep_paks" => config.keep_paks = value == "1",
+                _ => {}
+            }
+        }
+        config
+    }
+}
+
+/// Called by Windows when a loader loads the mod.
+///
+/// # Safety
+/// Only for the Windows loader.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_void) -> BOOL {
+    if reason == DLL_PROCESS_ATTACH {
+        // SAFETY: our own module handle; the game's code has not started.
+        unsafe {
+            DisableThreadLibraryCalls(module);
+            if let Some(path) = module_path(module) {
+                start(&path);
+            }
+        }
+    }
+    TRUE
+}
+
+/// # Safety
+/// Must run before the game's code starts.
+unsafe fn start(dll: &Path) {
+    // SAFETY: null asks for the executable, which stays loaded.
+    let base = unsafe { GetModuleHandleW(ptr::null()) } as usize;
+    // SAFETY: a loaded executable starts with its headers.
+    if !unsafe { image::supported(base) } {
+        return;
+    }
+    if let Ok(file) = File::create(dll.with_extension("log")) {
+        let _ = LOG.set(Mutex::new(file));
+    }
+    let config = Config::parse(&fs::read_to_string(dll.with_extension("ini")).unwrap_or_default());
+    log(format_args!("{config:?}"));
+    // SAFETY: the supported executable, before its code runs (caller).
+    unsafe {
+        if let Some(count) = config.workers {
+            log(format_args!("workers: {}", image::set_workers(base, count)));
+        }
+        if config.missing_folders {
+            log(format_args!("missing_folders: {}", files::install(base)));
+        }
+        if config.keep_paks {
+            log(format_args!("keep_paks: {}", paks::install(base)));
+        }
+    }
+}
+
+/// # Safety
+/// `module` must be a loaded module.
+unsafe fn module_path(module: HMODULE) -> Option<PathBuf> {
+    let mut buffer = vec![0_u16; 0x8000];
+    let capacity = u32::try_from(buffer.len()).ok()?;
+    // SAFETY: the buffer has the capacity given.
+    let length = unsafe { GetModuleFileNameW(module, buffer.as_mut_ptr(), capacity) };
+    let path = buffer.get(..length as usize).filter(|path| !path.is_empty())?;
+    Some(OsString::from_wide(path).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_switches() {
+        assert_eq!(Config::parse(""), Config::default());
+        assert_eq!(
+            Config::parse("workers=0\r\nworkers = 99\nkeep_paks=yes"),
+            Config::default()
+        );
+        let all = Config {
+            workers: Some(12),
+            missing_folders: true,
+            keep_paks: true,
+        };
+        assert_eq!(
+            Config::parse("workers = 12\r\nmissing_folders=1\r\nkeep_paks=1\r\n"),
+            all
+        );
+    }
+}
