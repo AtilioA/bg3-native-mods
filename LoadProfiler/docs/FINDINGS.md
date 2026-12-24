@@ -1,6 +1,60 @@
 # Boot and save-load time: findings
 
-Offline work, 2026-12-24. Nothing here has been measured in the running game yet. RVAs are for `bg3_dx11.exe`, link time `0x6afdb17e` (the build UISwitchCache calls 4.78.54.485).
+2026-12-24. Measured in the game unless a section says offline. RVAs are for `bg3_dx11.exe`, link time `0x6afdb17e` (the build UISwitchCache calls 4.78.54.485).
+
+## Measured in the game
+
+Medians of 3 runs, all values in brackets. "Six" is every switch except `pak_lookup`; "UI fix" is the UISwitchCache from this branch.
+
+| Session | Setting | Boot, s | Load, s |
+|---|---|---|---|
+| A | off | 21.00 [20.98, 21.00, 21.48] | 29.56 [29.41, 29.56, 30.09] |
+| A | six (still with the slow memory search) | 17.75 [17.64, 17.75, 17.76] | 19.54 [19.13, 19.54, 20.17] |
+| B | off | 20.94 [20.88, 20.94, 21.04] | |
+| B | six | 16.92 [16.86, 16.92, 16.92] | |
+| B | six + UI fix | 15.70 [15.66, 15.70, 15.72] | |
+| C | off | 20.85 [20.81, 20.85, 21.02] | 31.86 [29.78, 31.86, 32.13] |
+| C | six + UI fix | 15.68 [15.60, 15.68, 15.75] | 18.12 [18.01, 18.12, 18.97] |
+| D | six + UI fix | 15.96 [15.64, 15.96, 16.14] | 19.20 [18.28, 19.20, 19.98] |
+| D | all + UI fix | **14.80** [14.56, 14.80, 14.92] | **18.77** [18.43, 18.77, 19.88] |
+
+Loading the same save again from the running game: 24.3 s off, 16.7 s with six + UI fix (1 run each). Single switches were not timed with 3 runs each, only in these groups.
+
+Conditions: `tools/ab.py`, runs alternating, startup speedhack at normal speed, files already in the Windows cache, a 1024x768 window, save `benchmark-save`. "Boot" is process start to client state Menu, "load" is StartServer to Running.
+
+### Where boot time goes (without the mod, about 21 s)
+
+| Part | Time | What |
+|---|---|---|
+| Before the first game state | 6 s | 1.2 s UISwitchCache 1.0.0 (see below), 1.4 s BG3SE looking for code patterns, 2-2.5 s NVIDIA NGX (DLSS) start, the rest DLLs and the renderer |
+| Server, client and UI start | 2 s | |
+| Resource banks | 3.7 s | Flags alone takes 3.2 s; the next longest takes 0.6 s and runs beside it |
+| Content, templates, stats | 4.3 s | In parallel; stats is the longest, templates 2.5 s |
+| Rest of the module | 2 s | |
+| Main menu | 2.6 s | Mostly waiting for ticks at 30 per second, and 0.6 s UI |
+
+### Where load time goes (about 29.6 s)
+
+| Part | Time | What |
+|---|---|---|
+| Unload, module, session start | 2.5 s | Mostly waiting for ticks |
+| Story | 6 s | Compile and save 4 s, load 0.5 s, merge the saved state 1 s |
+| Rest of the session | 2.5 s | |
+| Level | 7.5 s | One server thread at 98 %, spread over hundreds of functions. **Not improved** |
+| Sync and first ticks | 10 s | Mostly waiting for ticks |
+
+### What the changes rest on
+
+- **Tick limit.** `0x4122c60` is called by the server loop at `0x5e4ed7` and the client loop at `0x3f775c9`. The period is an `i64` in microseconds at limiter `+0x18`. The server loop compares the time with the period again after the limiter, so a period that is only changed during the call hangs the load. After a load and after a reload both loops ran 30 ticks in a second again.
+- **Story.** `0x3822bc0` compiles `Temp\Story` sources to a `.osi`. Two runs gave the same source byte for byte, and results that differ only in 3 bytes of clock time in the header. With a kept result, the merged story files were identical to the original ones.
+- **Stats.** `0x3c71690` splits a line into 32 slots of 4 KB, clears all of them first, and is called again for every pattern (`0x3c71a10`). All 15 callers read the slots only as text. The game's own function gave the same result for all 198,767 lines of the vanilla stats files with and without the change.
+- **Pak lookup.** `0x4141060` asks every pak, and `0x4183730` walks its tree by folder name. With `pak_lookup=check`, 8 million answers in a boot and a load matched the game's, for two saves.
+- **Mods.** The extender log, without times and addresses, has the same lines with and without LoadSpeedup in 3 loads each.
+
+### Outside this mod
+
+- **UISwitchCache 1.0.0 costs 1.2 s at every start.** `VirtualQuery` returns the page asked about, not the start of the region, so its search for free memory went through the executable page by page. Fixed on this branch (`UISwitchCache/src/patch.rs`), not released.
+- **BG3SE** compares one byte position at a time when it looks for its 70 patterns. A version that tests 16 positions at once finds the same matches in the game's code in 0.36 s instead of 1.16 s (standalone test). Not built as a full DLL and not tried in the game.
 
 ## Limitations of the August measurements
 
@@ -33,13 +87,9 @@ Vanilla paks: 26,243 files in the two Gustav Flags folders (exactly August's map
 
 Neither includes LSF parsing or object creation.
 
-## Experiments, in order
-
-1. Profile boot and one save load with `load-profiler`. Break at `0x590eb0` to get its caller, thread and time per bank.
-2. If banks dominate: (a) feed merged data through the engine's many-objects path, from a cache built at first start and keyed on paks and mods; (b) keep pak views mapped; (c) parse on worker threads and insert in the original order. Must keep override order between modules, patch paks replacing single files, and loose files.
-3. Save load and everything else: see LEADS.md.
-
 ## Tools
+
+`tools/ab.py` compares settings, `tools/profile.py` records one run (`timeline.py`), `tools/run.py` times one. The sampler:
 
 `cargo build --release`, then `load-profiler bg3_dx11.exe 60 out/boot.txt` before starting the game, and `python tools/report.py out/boot.txt <copy of the exe> --ghz <base clock>`. `tools/static/xref.py` expects the exe copied beside it as `cur.exe`.
 

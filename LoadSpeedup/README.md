@@ -6,10 +6,10 @@ Measured on one PC with about 46 active mods and MinimalMainMenu, 3 runs each, m
 
 | | Without | With all switches |
 |---|---|---|
-| Start until the main menu | 20.9 s | 16.9 s |
-| Load a save from the menu | 29.6 s | 19.5 s |
+| Start until the main menu | 20.9 s | 14.8 s, with the UISwitchCache from this branch |
+| Load a save from the menu | 29.6-31.9 s | 18.8 s |
 
-With the UISwitchCache from this branch the start takes 15.7 s: its previous version lost 1.2 s there.
+UISwitchCache 1.0.0 itself adds 1.2 s to the start, so with that version expect about 16 s.
 
 ## Install
 

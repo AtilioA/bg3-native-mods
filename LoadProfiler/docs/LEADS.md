@@ -1,6 +1,19 @@
 # Leads
 
-Reorder by measured time after the first profiles. RVAs as in FINDINGS.md. "Code" = seen in the disassembly. None has been timed in the game.
+RVAs as in FINDINGS.md, which has the measurements. The tables below were written before measuring.
+
+## Status after measuring (2026-12-24)
+
+| Lead | Result |
+|---|---|
+| X1, B2, B3, S1 | Built: `workers`, `missing_folders`, `keep_paks`, `uncap` |
+| New | Built: `story_cache`, `stats_clear`, `pak_lookup` |
+| B1 Merge Flags files | **Best next step for boot.** With the switches Flags still takes about 1.9 s and the next bank 0.6 s, so at most about 1.3 s is left. Higher risk: override order |
+| B7 Stats | Still 2.7 s with the switches, templates 1.7 s, so about 1 s is left |
+| Skip or delay NGX (DLSS) start | 2-2.5 s, inside NVIDIA's code. It loads `nvngx_dlssg.dll` and `nvngx_dlssd.dll`, which are in `bin` on this PC, for part of that. Not tried |
+| Story merge | 1 s per load, not looked into |
+| Level load | 7.5 s of flat, serial work. No single cause found |
+| S2 Fade | Not tried, 0.5 s at most |
 
 ## Boot
 

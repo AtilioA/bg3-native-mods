@@ -5,8 +5,9 @@ use core::{ffi::c_void, mem, slice};
 use std::{
     cell::RefCell,
     sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-    time::{Duration, Instant},
 };
+
+use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 
 use crate::patch::{self, Redirect};
 
@@ -19,8 +20,8 @@ const FIND_FILE: usize = 0x418_01b0;
 const FIND_NODE: usize = 0x418_3730;
 /// The call for one pak, inside the function that opens a file from it.
 const CALL: usize = 0x414_10ac;
-/// How long an answer counts. Paks are only added or removed while the game starts or changes its mods.
-const VALID: Duration = Duration::from_secs(1);
+/// Milliseconds an answer counts. Paks are only added or removed while the game starts or changes its mods.
+const VALID: u64 = 1000;
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 /// Ask the game anyway and compare.
@@ -46,7 +47,11 @@ struct Path {
 /// The paks without the folder of the last file, in the order the game asks them.
 struct Absent {
     folder: Vec<u8>,
-    since: Instant,
+    since: u64,
+    /// Whether this is at least the second file in the folder. For a single file, remembering is not worth it.
+    again: bool,
+    /// The pak that was asked first.
+    first: usize,
     trees: Vec<usize>,
     /// Where the next pak is expected in `trees`.
     next: usize,
@@ -58,6 +63,7 @@ thread_local! {
 
 impl Absent {
     fn has(&mut self, tree: usize) -> bool {
+        self.again |= tree == self.first;
         let found = if self.trees.get(self.next) == Some(&tree) {
             Some(self.next)
         } else {
@@ -68,6 +74,12 @@ impl Absent {
         }
         found.is_some()
     }
+}
+
+/// Cheap, and precise enough: this runs for every pak and every file.
+fn now() -> u64 {
+    // SAFETY: only reads the time.
+    unsafe { GetTickCount64() }
 }
 
 /// # Safety
@@ -138,10 +150,10 @@ unsafe fn find_with(
     let known = ABSENT.with_borrow_mut(|absent| {
         absent
             .as_mut()
-            .filter(|absent| absent.folder == folder && absent.since.elapsed() < VALID)
-            .map(|absent| absent.has(tree as usize))
+            .filter(|absent| absent.folder == folder && now().wrapping_sub(absent.since) < VALID)
+            .map(|absent| (absent.has(tree as usize), absent.again))
     });
-    if known == Some(true) {
+    if let Some((true, _)) = known {
         ANSWERED.fetch_add(1, Ordering::Relaxed);
         if CHECK.load(Ordering::Relaxed) {
             let found = ask();
@@ -162,13 +174,16 @@ unsafe fn find_with(
         length,
     };
     // SAFETY: the same tree with a shorter path.
-    let missing = found.is_null() && unsafe { node(tree, &raw const parent) }.is_null();
+    let missing =
+        found.is_null() && matches!(known, Some((_, true))) && unsafe { node(tree, &raw const parent) }.is_null();
     if missing || known.is_none() {
         ABSENT.with_borrow_mut(|absent| {
             if known.is_none() {
                 *absent = Some(Absent {
                     folder: folder.to_vec(),
-                    since: Instant::now(),
+                    since: now(),
+                    again: false,
+                    first: tree as usize,
                     trees: Vec::new(),
                     next: 0,
                 });
@@ -185,7 +200,7 @@ unsafe fn find_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::Cell, collections::HashSet, ptr, thread};
+    use std::{cell::Cell, collections::HashSet, ptr, thread, time::Duration};
 
     type Tree = HashSet<&'static str>;
 
@@ -270,7 +285,7 @@ mod tests {
                 }
             }
         }
-        // Every pak is asked once per folder that it does not have.
+        // The first file only marks the folder, and the second one finds the paks without it.
         WALKS.set(0);
         for name in ["n/n/1", "n/n/2", "n/n/3", "n/n/4"] {
             let path = Path {
@@ -282,7 +297,7 @@ mod tests {
                 assert!(unsafe { find_with(pak, &raw const path, 1, 0, file, node) }.is_null());
             }
         }
-        assert_eq!(WALKS.get(), 64);
+        assert_eq!(WALKS.get(), 128);
     }
 
     #[test]
@@ -302,9 +317,10 @@ mod tests {
             unsafe { !find_with(&raw const index, &raw const path, 1, 0, file, node).is_null() }
         };
         assert!(!ask(&tree));
+        assert!(!ask(&tree));
         tree.insert("new/1");
         assert!(!ask(&tree), "remembered");
-        thread::sleep(VALID);
+        thread::sleep(Duration::from_millis(VALID.wrapping_add(50)));
         assert!(ask(&tree));
     }
 }
