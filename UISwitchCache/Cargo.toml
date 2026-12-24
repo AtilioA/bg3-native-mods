@@ -1,0 +1,50 @@
+[package]
+name = "ui-switch-cache"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.94"
+description = "Baldur's Gate 3 native mod: faster switching between the keyboard and gamepad UI"
+license = "MIT"
+publish = false
+
+[lib]
+name = "UISwitchCache"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+quick-xml = { version = "0.38", default-features = false }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Threading",
+] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "deny"
+unreachable_pub = "deny"
+unused = { level = "deny", priority = -1 }
+# The DLL is named after the mod, like the others in this repository.
+non_snake_case = "allow"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "allow"
+# A panic inside a hook would take the game down.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
