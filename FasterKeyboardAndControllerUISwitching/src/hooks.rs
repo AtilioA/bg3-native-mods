@@ -7,7 +7,7 @@
 //! It also closes a race in the vanilla game that quick switching can hit, see [`tooltips_init`].
 
 use core::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ffi::{c_char, c_void},
     ptr,
 };
@@ -21,7 +21,8 @@ use std::{
 
 use crate::{
     cache::{GAMEPAD, Key, StyleCache},
-    game::{self, Build, game_ui, settings, tooltips},
+    doc::{CachedDoc, Checkout, DocCache, DocStorage},
+    game::{self, Build, game_ui, settings, tooltips, xaml_doc},
     log,
     patch::{self, Redirect},
     scan::{InlineUri, RecordedDependency, ScanCache, uri_key},
@@ -44,10 +45,20 @@ struct Game {
 static GAME: OnceLock<Game> = OnceLock::new();
 static CACHE: Mutex<StyleCache<Styles>> = Mutex::new(StyleCache::new());
 static SCANS: Mutex<ScanCache> = Mutex::new(ScanCache::new());
+static DOCS: Mutex<DocCache<CachedDoc>> = Mutex::new(DocCache::new());
 static PAGES_QUICK: AtomicU32 = AtomicU32::new(0);
 static PAGES_FULL: AtomicU32 = AtomicU32::new(0);
 static SCANS_REPLAYED: AtomicU32 = AtomicU32::new(0);
 static RESTYLES_SKIPPED: AtomicU32 = AtomicU32::new(0);
+static DOCS_REUSED: AtomicU32 = AtomicU32::new(0);
+static DOCS_PARSED: AtomicU32 = AtomicU32::new(0);
+
+/// Pending cached document handoff from `parse_xaml_text` to `build_xaml_objects` for one `LoadXaml` frame.
+struct ActiveDoc {
+    stack_parser: *mut c_void,
+    doc: CachedDoc,
+    key: Box<[u8]>,
+}
 
 thread_local! {
     /// What the current rebuild loads styles for.
@@ -58,6 +69,10 @@ thread_local! {
     static SKIP_SCAN: Cell<bool> = const { Cell::new(false) };
     /// The current rebuild has not created the new view yet, so the old view does not need restyling.
     static SKIP_RESTYLE: Cell<bool> = const { Cell::new(false) };
+    /// Currently inside `restoreState`, where page and nested dictionary documents may be cached.
+    static RESTORING: Cell<bool> = const { Cell::new(false) };
+    /// Stack of active `LoadXaml` calls currently holding a checked-out cached document.
+    static ACTIVE_DOCS: RefCell<Vec<ActiveDoc>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Redirects the game's calls to this module.
@@ -71,7 +86,12 @@ pub(crate) unsafe fn install(build: &'static Build, base: usize) -> Result<(), S
     if bytes != build.set_styles_bytes {
         return Err(format!("unexpected code at {:#x}", build.set_styles));
     }
-    for site in [build.tooltips_reset, build.unsubscribe_styles] {
+    for site in [
+        build.tooltips_reset,
+        build.unsubscribe_styles,
+        build.parser_ctor,
+        build.parser_dtor,
+    ] {
         let at = game.address(site.at);
         // SAFETY: inside the mapped executable, whose size was checked.
         let code = unsafe { ptr::read_unaligned(at as *const [u8; 5]) };
@@ -79,7 +99,7 @@ pub(crate) unsafe fn install(build: &'static Build, base: usize) -> Result<(), S
             return Err(format!("unexpected code at {:#x}", site.at));
         }
     }
-    let groups: [(&[game::CallSite], usize); 11] = [
+    let groups: [(&[game::CallSite], usize); 14] = [
         (&build.rebuild, rebuild as game::Rebuild as usize),
         (&[build.load_styles], load_styles as game::LoadStyles as usize),
         (&build.load_sub_styles, load_sub_styles as game::LoadSubStyles as usize),
@@ -93,6 +113,15 @@ pub(crate) unsafe fn install(build: &'static Build, base: usize) -> Result<(), S
             dependency_scan as game::DependencyScan as usize,
         ),
         (&[build.restyle_view], restyle_view as game::RestyleView as usize),
+        (&[build.restore_state], restore_state as game::RestoreState as usize),
+        (
+            &[build.parse_xaml_text],
+            parse_xaml_text as game::ParseXamlText as usize,
+        ),
+        (
+            &[build.build_xaml_objects],
+            build_xaml_objects as game::BuildXamlObjects as usize,
+        ),
         (&[build.tooltips_init], tooltips_init as game::Tooltips as usize),
     ];
     let calls: Vec<Redirect> = groups
@@ -210,6 +239,23 @@ fn update_cache(change: impl FnOnce(&mut StyleCache<Styles>) -> Vec<Styles>) {
     }
 }
 
+/// Destroys a cached `XamlParser` and frees its heap storage outside any lock.
+fn destroy_doc(game: Game, doc: CachedDoc) {
+    // SAFETY: `doc` was constructed by `parser_ctor`, is no longer referenced, and runs on the UI thread.
+    unsafe {
+        let dtor: game::ParserDtor = game.function(game.build.parser_dtor.target);
+        dtor(doc.as_ptr());
+        DocStorage::deallocate(doc.storage());
+    }
+}
+
+fn clear_docs(game: Game) {
+    let dropped = DOCS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    for doc in dropped {
+        destroy_doc(game, doc);
+    }
+}
+
 fn interface(mode: i32) -> &'static str {
     if mode == GAMEPAD { "gamepad" } else { "keyboard" }
 }
@@ -227,6 +273,7 @@ unsafe extern "system" fn rebuild(ui: *mut c_void) {
     let switching = flags & game_ui::RELOAD_MODE_SWITCH != 0 && flags & game_ui::RELOAD_EVERYTHING == 0;
     if !switching {
         SCANS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        clear_docs(*game);
     }
     update_cache(|cache| match key {
         Some(key) if switching => cache.drop_other_settings(key),
@@ -244,11 +291,10 @@ unsafe extern "system" fn rebuild(ui: *mut c_void) {
     let Some(key) = key else { return };
     let styles = if REUSING.replace(false) { "reused" } else { "loaded" };
     log::line(format_args!(
-        "{} styles {styles}, UI rebuilt in {} ms; restyles skipped: {}; scans replayed: {}; mod pages checked: {} quick, {} in full",
+        "{} styles {styles}, UI rebuilt in {} ms; restyles skipped: {}; mod pages checked: {} quick, {} in full",
         interface(key.mode),
         start.elapsed().as_millis(),
         RESTYLES_SKIPPED.swap(0, Ordering::Relaxed),
-        SCANS_REPLAYED.swap(0, Ordering::Relaxed),
         PAGES_QUICK.swap(0, Ordering::Relaxed),
         PAGES_FULL.swap(0, Ordering::Relaxed),
     ));
@@ -320,6 +366,7 @@ unsafe extern "system" fn mod_styles_live(ui: *mut c_void, collection: *mut c_vo
     // SAFETY: the function this call site was verified to call.
     let original: game::ModStyles = unsafe { game.function(game.build.mod_styles_live.target) };
     SCANS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    clear_docs(*game);
     update_cache(|cache| cache.drop_except(game.live_styles()));
     // SAFETY: same call the game made.
     unsafe { original(ui, collection) };
@@ -425,6 +472,150 @@ unsafe extern "system" fn restyle_view(host: *mut c_void, styles: *mut c_void, a
     let original: game::RestyleView = unsafe { game.function(game.build.restyle_view.target) };
     // SAFETY: same call the game made.
     unsafe { original(host, styles, args) };
+}
+
+/// Enables XAML document caching for pages and nested dictionaries loaded during `restoreState`.
+unsafe extern "system" fn restore_state(machine: *mut c_void, snapshot: *mut c_void) {
+    let Some(game) = GAME.get() else {
+        return;
+    };
+    // SAFETY: the function this call site was verified to call.
+    let original: game::RestoreState = unsafe { game.function(game.build.restore_state.target) };
+    let start = Instant::now();
+    let previous = RESTORING.replace(true);
+    // SAFETY: same call the game made.
+    unsafe { original(machine, snapshot) };
+    RESTORING.set(previous);
+    if !previous {
+        log::line(format_args!(
+            "pages restored in {} ms; docs: {} reused, {} parsed; scans replayed: {}",
+            start.elapsed().as_millis(),
+            DOCS_REUSED.swap(0, Ordering::Relaxed),
+            DOCS_PARSED.swap(0, Ordering::Relaxed),
+            SCANS_REPLAYED.swap(0, Ordering::Relaxed),
+        ));
+    }
+}
+
+/// Reuses or records a heap-backed parsed XAML document during `restoreState`.
+unsafe extern "system" fn parse_xaml_text(stack_parser: *mut c_void, stream: *mut c_void) {
+    let Some(game) = GAME.get() else {
+        return;
+    };
+    // SAFETY: the function this call site was verified to call.
+    let original: game::ParseXamlText = unsafe { game.function(game.build.parse_xaml_text.target) };
+    if !RESTORING.get() {
+        // SAFETY: same call the game made.
+        return unsafe { original(stack_parser, stream) };
+    }
+    // SAFETY: `parser_ctor` stored the caller's live `Uri*` at `+0`.
+    let uri = unsafe { read::<*const c_void>(stack_parser, xaml_doc::URI_PTR) };
+    // SAFETY: `uri` is a live Noesis `Uri`.
+    let Some(key) = (unsafe { uri_key(uri) }) else {
+        // SAFETY: same call the game made.
+        return unsafe { original(stack_parser, stream) };
+    };
+    match DOCS.lock().unwrap_or_else(PoisonError::into_inner).checkout(&key) {
+        Checkout::Hit(doc) => {
+            DOCS_REUSED.fetch_add(1, Ordering::Relaxed);
+            ACTIVE_DOCS.with_borrow_mut(|stack| stack.push(ActiveDoc { stack_parser, doc, key }));
+            return;
+        }
+        Checkout::Busy => {
+            // Re-entrant parse of a document already in use: parse into the game's own stack parser.
+            // SAFETY: same call the game made.
+            return unsafe { original(stack_parser, stream) };
+        }
+        Checkout::Miss => {}
+    }
+    // Parse into heap storage so the AST survives after `LoadXaml` destroys its empty stack parser.
+    let storage = DocStorage::allocate();
+    let doc = CachedDoc::new(storage);
+    // SAFETY: `storage` is 16-byte aligned and sized for `XamlParser`; `uri` and `stream` are live.
+    let root = unsafe {
+        let ctor: game::ParserCtor = game.function(game.build.parser_ctor.target);
+        ctor(doc.as_ptr(), uri, 1);
+        original(doc.as_ptr(), stream);
+        let root = read::<*const c_void>(doc.as_ptr(), xaml_doc::ROOT);
+        ptr::write(doc.as_ptr().byte_add(xaml_doc::URI_PTR).cast(), ptr::null::<c_void>());
+        root
+    };
+    if root.is_null() {
+        destroy_doc(*game, doc);
+        return;
+    }
+    let replaced = DOCS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert_checked_out(key.clone(), doc);
+    if let Some(old) = replaced {
+        destroy_doc(*game, old);
+    }
+    DOCS_PARSED.fetch_add(1, Ordering::Relaxed);
+    ACTIVE_DOCS.with_borrow_mut(|stack| stack.push(ActiveDoc { stack_parser, doc, key }));
+}
+
+/// Checks a cached document back in and nulls transient pointers even on early exit.
+struct DocCheckinGuard {
+    game: Game,
+    active: ActiveDoc,
+}
+
+impl Drop for DocCheckinGuard {
+    fn drop(&mut self) {
+        // SAFETY: `doc` is checked out exclusively to this frame; clear the caller `Uri*` and reader cursor.
+        unsafe {
+            ptr::write(
+                self.active.doc.as_ptr().byte_add(xaml_doc::URI_PTR).cast(),
+                ptr::null::<c_void>(),
+            );
+            ptr::write(
+                self.active.doc.as_ptr().byte_add(xaml_doc::CURSOR).cast(),
+                ptr::null_mut::<c_void>(),
+            );
+        }
+        let evicted = DOCS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .checkin(&self.active.key, self.active.doc);
+        if let Some(doc) = evicted {
+            destroy_doc(self.game, doc);
+        }
+    }
+}
+
+/// Feeds the checked-out cached document to `build_objects` instead of the empty stack parser.
+unsafe extern "system" fn build_xaml_objects(
+    out: *mut *mut c_void,
+    stack_parser: *mut c_void,
+    component: *mut c_void,
+    uri: *const c_void,
+    flag: u8,
+) -> *mut *mut c_void {
+    let Some(game) = GAME.get() else {
+        return out;
+    };
+    // SAFETY: the function this call site was verified to call.
+    let original: game::BuildXamlObjects = unsafe { game.function(game.build.build_xaml_objects.target) };
+    let active = ACTIVE_DOCS.with_borrow_mut(|stack| {
+        if stack.last().is_some_and(|top| top.stack_parser == stack_parser) {
+            stack.pop()
+        } else {
+            None
+        }
+    });
+    let Some(active) = active else {
+        // SAFETY: same call the game made.
+        return unsafe { original(out, stack_parser, component, uri, flag) };
+    };
+    let doc_ptr = active.doc.as_ptr();
+    let _guard = DocCheckinGuard { game: *game, active };
+    // SAFETY: `uri` is live for the duration of `original`; `doc_ptr` is an intact, checked-out `XamlParser`.
+    unsafe {
+        ptr::write(doc_ptr.byte_add(xaml_doc::URI_PTR).cast(), uri);
+        ptr::write(doc_ptr.byte_add(xaml_doc::CURSOR).cast(), ptr::null_mut::<c_void>());
+        original(out, doc_ptr, component, uri, flag)
+    }
 }
 
 /// Guards the game against its own crash when switches follow each other quickly.

@@ -38,7 +38,7 @@ and one line per switch, with `reused` once both interfaces have been used. `dro
 
 - Game version **4.78.54.485**, DirectX 11 (`bg3_dx11.exe`) and Vulkan (`bg3.exe`). On any other version the mod does nothing and says so in the log.
 - UI mods work as before. If the mod list, UI scale or colour-blind setting changes, the styles are read again.
-- It redirects 15 calls in the game's memory and leaves the called functions alone, so other native mods can still hook those. Game files are not changed.
+- It redirects 19 calls in the game's memory and leaves the called functions alone, so other native mods can still hook those. Game files are not changed.
 
 ## Build from source
 

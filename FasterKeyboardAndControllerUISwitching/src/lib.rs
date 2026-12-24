@@ -1,6 +1,7 @@
 //! Baldur's Gate 3 native mod that makes switching between the keyboard and the gamepad UI faster.
 
 pub mod cache;
+pub mod doc;
 pub mod game;
 mod hooks;
 mod log;

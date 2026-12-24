@@ -45,6 +45,16 @@ pub struct Build {
     pub restyle_view: CallSite,
     /// Unsubscribes a view from a style dictionary's change event (not redirected, called by `restyle_view`).
     pub unsubscribe_styles: CallSite,
+    /// Restores active UI pages after a rebuild.
+    pub restore_state: CallSite,
+    /// Parses a XAML text stream into a parser/document object inside `LoadXaml`.
+    pub parse_xaml_text: CallSite,
+    /// Builds Noesis objects from a parsed XAML document inside `LoadXaml`.
+    pub build_xaml_objects: CallSite,
+    /// Constructs a `XamlParser` object (not redirected, called on document cache miss).
+    pub parser_ctor: CallSite,
+    /// Destroys a `XamlParser` object (not redirected, called on document cache eviction).
+    pub parser_dtor: CallSite,
     /// Connects the tooltip manager to the current UI, on the first frame after a rebuild.
     pub tooltips_init: CallSite,
     /// Function that disconnects the tooltip manager from the previous UI.
@@ -94,6 +104,11 @@ pub const BUILDS: [Build; 2] = [
         dependency_scan: call(0x213_3520, 0x45c_3b80),
         restyle_view: call(0x470_6101, 0x470_6120),
         unsubscribe_styles: call(0x470_60c9, 0x470_62e0),
+        restore_state: call(0x121_1be4, 0x20c_53d0),
+        parse_xaml_text: call(0x476_b462, 0x476_bd80),
+        build_xaml_objects: call(0x476_b481, 0x476_b4c0),
+        parser_ctor: call(0x476_b454, 0x476_b8d0),
+        parser_dtor: call(0x476_b48c, 0x476_b7a0),
         tooltips_init: call(0x139_5ed3, 0x139_5390),
         tooltips_reset: call(0x139_5eb6, 0x139_5690),
         unsubscribe: 0x78_4720,
@@ -126,6 +141,11 @@ pub const BUILDS: [Build; 2] = [
         dependency_scan: call(0x213_3450, 0x45d_dfa0),
         restyle_view: call(0x472_0521, 0x472_0540),
         unsubscribe_styles: call(0x472_04e9, 0x472_0700),
+        restore_state: call(0x121_2c54, 0x20c_62c0),
+        parse_xaml_text: call(0x478_5882, 0x478_61a0),
+        build_xaml_objects: call(0x478_58a1, 0x478_58e0),
+        parser_ctor: call(0x478_5874, 0x478_5cf0),
+        parser_dtor: call(0x478_58ac, 0x478_5bc0),
         tooltips_init: call(0x139_6f23, 0x139_63e0),
         tooltips_reset: call(0x139_6f06, 0x139_66e0),
         unsubscribe: 0x78_57c0,
@@ -193,6 +213,18 @@ pub mod uri {
     pub const MAX_INLINE_TEXT: usize = 0x200;
 }
 
+/// Layout of a Noesis `XamlParser` / parsed document (identical in both builds).
+pub mod xaml_doc {
+    /// Storage size allocated on the heap (`XamlParser` is `0x130` bytes).
+    pub const STORAGE_SIZE: usize = 0x140;
+    /// Pointer to the caller's `Uri` (only valid during `parse_text` / `build_objects`).
+    pub const URI_PTR: usize = 0x0;
+    /// Root node pointer produced by `parse_text`; null if parsing failed.
+    pub const ROOT: usize = 0x8;
+    /// Cursor pointer updated while `build_objects` traverses the document.
+    pub const CURSOR: usize = 0x10;
+}
+
 /// `void (GameUI*)`
 pub type Rebuild = unsafe extern "system" fn(*mut c_void);
 /// `void (const char* uri)`
@@ -216,6 +248,17 @@ pub type DependencyScan =
 pub type RestyleView = unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void);
 /// `void (View*, ResourceDictionary*)`
 pub type UnsubscribeStyles = unsafe extern "system" fn(*mut c_void, *mut c_void);
+/// `void (StateMachine*, Snapshot*)`
+pub type RestoreState = unsafe extern "system" fn(*mut c_void, *mut c_void);
+/// `void (XamlParser*, Stream*)`
+pub type ParseXamlText = unsafe extern "system" fn(*mut c_void, *mut c_void);
+/// `Ptr<BaseComponent> (XamlParser*, BaseComponent*, const Uri&, bool)`
+pub type BuildXamlObjects =
+    unsafe extern "system" fn(*mut *mut c_void, *mut c_void, *mut c_void, *const c_void, u8) -> *mut *mut c_void;
+/// `XamlParser* (XamlParser*, const Uri*, bool)`
+pub type ParserCtor = unsafe extern "system" fn(*mut c_void, *const c_void, u8) -> *mut c_void;
+/// `void (XamlParser*)`
+pub type ParserDtor = unsafe extern "system" fn(*mut c_void);
 /// `void (TooltipManager*)`
 pub type Tooltips = unsafe extern "system" fn(*mut c_void);
 /// `void (ResourceDictionary*)`
@@ -245,6 +288,9 @@ impl Build {
                 self.page_check,
                 self.dependency_scan,
                 self.restyle_view,
+                self.restore_state,
+                self.parse_xaml_text,
+                self.build_xaml_objects,
                 self.tooltips_init,
             ],
         ]

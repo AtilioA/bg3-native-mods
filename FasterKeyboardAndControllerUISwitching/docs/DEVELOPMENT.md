@@ -14,7 +14,9 @@ RVAs for `bg3_dx11.exe` 4.78.54.485. `src/game.rs` has both executables.
 | load styles, sub styles (3), add sub styles (3), mod styles | If styles are kept for this mode, make them the application's styles and skip the loading. |
 | first step after the styles | Takes a reference to newly loaded styles and keeps them. |
 | mod styles, outside a rebuild | The mod list changed: drops the styles of the other mode. |
-| dependency scan | Skipped during a rebuild and a page check. |
+| dependency scan | Skipped during a rebuild and a page check; recorded on first open and replayed on later opens for restored pages. |
+| restyle view | Skipped for the doomed old view during a rebuild (before `styles_ready`), and unsubscribed from the new dictionary's change event. |
+| restore state, parse XAML text, build XAML objects | Caches parsed XAML documents (`0x476bd80` output) per URI during `restoreState` so later switches skip re-parsing XML while still building fresh widget trees. |
 | page check | Reads the file and checks the XML (`src/xaml.rs`). Missing, broken or unusual pages go to the original function. |
 | tooltip manager init | Drops a subscription to a canvas that is gone and runs the reset that was skipped, see below. |
 
