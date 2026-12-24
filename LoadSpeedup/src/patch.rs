@@ -150,7 +150,7 @@ unsafe fn write_code(at: usize, operand: i32) -> bool {
 /// Writable memory below `origin`, near enough for a `call rel32` anywhere in the executable.
 fn allocate_near(origin: usize, size: usize) -> Option<usize> {
     let lowest = origin.saturating_sub(0x4000_0000);
-    let mut at = origin;
+    let mut at = origin.checked_sub(origin.checked_rem(GRANULARITY)?)?;
     while at > lowest {
         let mut region = MEMORY_BASIC_INFORMATION::default();
         // SAFETY: only queries; `region` is a valid out-pointer of the size given.
@@ -158,27 +158,21 @@ fn allocate_near(origin: usize, size: usize) -> Option<usize> {
         if known == 0 {
             return None;
         }
-        let start = region.BaseAddress as usize;
         if region.State == MEM_FREE {
-            let end = start.checked_add(region.RegionSize)?;
-            let last = end.checked_sub(size)?;
-            let candidate = last.checked_sub(last.checked_rem(GRANULARITY)?)?;
-            if candidate >= start && candidate > lowest {
+            if region.RegionSize >= size {
                 // SAFETY: asks for new memory at a free address; null if that fails.
-                let memory = unsafe {
-                    VirtualAlloc(
-                        candidate as *const c_void,
-                        size,
-                        MEM_RESERVE | MEM_COMMIT,
-                        PAGE_READWRITE,
-                    )
-                };
+                let memory =
+                    unsafe { VirtualAlloc(at as *const c_void, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
                 if !memory.is_null() {
                     return Some(memory as usize);
                 }
             }
+        } else {
+            // Skips all of it at once. `BaseAddress` is only the page of `at`, and asking for every page of the
+            // executable takes about a second.
+            at = region.AllocationBase as usize;
         }
-        at = start.checked_sub(1)?;
+        at = at.checked_sub(GRANULARITY)?;
     }
     None
 }
@@ -196,6 +190,15 @@ mod tests {
         }
         assert_eq!(call_target(0x1000, [0xe9, 0, 0, 0, 0]), None);
         assert_eq!(call_offset(0x1000, 0x1_0000_0000), None);
+    }
+
+    #[test]
+    fn finds_near_memory_quickly() {
+        let origin = finds_near_memory_quickly as *const () as usize;
+        let started = std::time::Instant::now();
+        let memory = allocate_near(origin, PAGE).unwrap();
+        assert!(started.elapsed().as_millis() < 50, "{:?}", started.elapsed());
+        assert!(call_offset(origin, memory).is_some());
     }
 
     #[test]
