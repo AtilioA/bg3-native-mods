@@ -5,6 +5,7 @@ pub mod game;
 mod hooks;
 mod log;
 pub mod patch;
+pub mod scan;
 pub mod xaml;
 
 use core::{ffi::c_void, ptr};

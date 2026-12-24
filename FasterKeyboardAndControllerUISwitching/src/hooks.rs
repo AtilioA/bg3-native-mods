@@ -24,6 +24,7 @@ use crate::{
     game::{self, Build, game_ui, settings, tooltips},
     log,
     patch::{self, Redirect},
+    scan::{InlineUri, RecordedDependency, ScanCache, uri_key},
     xaml,
 };
 
@@ -42,8 +43,11 @@ struct Game {
 
 static GAME: OnceLock<Game> = OnceLock::new();
 static CACHE: Mutex<StyleCache<Styles>> = Mutex::new(StyleCache::new());
+static SCANS: Mutex<ScanCache> = Mutex::new(ScanCache::new());
 static PAGES_QUICK: AtomicU32 = AtomicU32::new(0);
 static PAGES_FULL: AtomicU32 = AtomicU32::new(0);
+static SCANS_REPLAYED: AtomicU32 = AtomicU32::new(0);
+static RESTYLES_SKIPPED: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
     /// What the current rebuild loads styles for.
@@ -52,6 +56,8 @@ thread_local! {
     static REUSING: Cell<bool> = const { Cell::new(false) };
     /// Files opened now do not need the extra parse.
     static SKIP_SCAN: Cell<bool> = const { Cell::new(false) };
+    /// The current rebuild has not created the new view yet, so the old view does not need restyling.
+    static SKIP_RESTYLE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Redirects the game's calls to this module.
@@ -65,7 +71,15 @@ pub(crate) unsafe fn install(build: &'static Build, base: usize) -> Result<(), S
     if bytes != build.set_styles_bytes {
         return Err(format!("unexpected code at {:#x}", build.set_styles));
     }
-    let groups: [(&[game::CallSite], usize); 10] = [
+    for site in [build.tooltips_reset, build.unsubscribe_styles] {
+        let at = game.address(site.at);
+        // SAFETY: inside the mapped executable, whose size was checked.
+        let code = unsafe { ptr::read_unaligned(at as *const [u8; 5]) };
+        if patch::call_target(at, code) != Some(game.address(site.target)) {
+            return Err(format!("unexpected code at {:#x}", site.at));
+        }
+    }
+    let groups: [(&[game::CallSite], usize); 11] = [
         (&build.rebuild, rebuild as game::Rebuild as usize),
         (&[build.load_styles], load_styles as game::LoadStyles as usize),
         (&build.load_sub_styles, load_sub_styles as game::LoadSubStyles as usize),
@@ -78,6 +92,7 @@ pub(crate) unsafe fn install(build: &'static Build, base: usize) -> Result<(), S
             &[build.dependency_scan],
             dependency_scan as game::DependencyScan as usize,
         ),
+        (&[build.restyle_view], restyle_view as game::RestyleView as usize),
         (&[build.tooltips_init], tooltips_init as game::Tooltips as usize),
     ];
     let calls: Vec<Redirect> = groups
@@ -114,8 +129,9 @@ impl Game {
     /// # Safety
     /// `F` must be a function pointer type that matches the function.
     unsafe fn function<F: Copy>(&self, rva: game::Rva) -> F {
+        const { assert!(size_of::<F>() == size_of::<usize>()) };
         let address = self.address(rva);
-        // SAFETY: `F` is a function pointer (caller), so it has the size of an address.
+        // SAFETY: `F` is a function pointer (caller) of pointer size.
         unsafe { core::mem::transmute_copy(&address) }
     }
 
@@ -155,6 +171,7 @@ unsafe fn read<T: Copy>(object: *mut c_void, offset: usize) -> T {
 /// # Safety
 /// `object` must be a C++ object with that virtual function, and `F` a function pointer of its type.
 unsafe fn virtual_function<F: Copy>(object: *mut c_void, offset: usize) -> F {
+    const { assert!(size_of::<F>() == size_of::<usize>()) };
     // SAFETY: caller.
     unsafe {
         let vtable = ptr::read(object.cast::<*mut c_void>());
@@ -208,6 +225,9 @@ unsafe extern "system" fn rebuild(ui: *mut c_void) {
     let (key, flags) = unsafe { (game.key(ui), read::<u8>(ui, game_ui::RELOAD_FLAGS)) };
     // Only a switch may reuse styles. Any other rebuild is there to read them again.
     let switching = flags & game_ui::RELOAD_MODE_SWITCH != 0 && flags & game_ui::RELOAD_EVERYTHING == 0;
+    if !switching {
+        SCANS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
     update_cache(|cache| match key {
         Some(key) if switching => cache.drop_other_settings(key),
         _ => cache.drop_except(None),
@@ -215,16 +235,20 @@ unsafe extern "system" fn rebuild(ui: *mut c_void) {
     REBUILD.set(key);
     REUSING.set(false);
     SKIP_SCAN.set(true);
+    SKIP_RESTYLE.set(true);
     // SAFETY: same call the game made.
     unsafe { original(ui) };
+    SKIP_RESTYLE.set(false);
     SKIP_SCAN.set(false);
     REBUILD.set(None);
     let Some(key) = key else { return };
     let styles = if REUSING.replace(false) { "reused" } else { "loaded" };
     log::line(format_args!(
-        "{} styles {styles}, UI rebuilt in {} ms; mod pages checked: {} quick, {} in full",
+        "{} styles {styles}, UI rebuilt in {} ms; restyles skipped: {}; scans replayed: {}; mod pages checked: {} quick, {} in full",
         interface(key.mode),
         start.elapsed().as_millis(),
+        RESTYLES_SKIPPED.swap(0, Ordering::Relaxed),
+        SCANS_REPLAYED.swap(0, Ordering::Relaxed),
         PAGES_QUICK.swap(0, Ordering::Relaxed),
         PAGES_FULL.swap(0, Ordering::Relaxed),
     ));
@@ -295,12 +319,15 @@ unsafe extern "system" fn mod_styles_live(ui: *mut c_void, collection: *mut c_vo
     };
     // SAFETY: the function this call site was verified to call.
     let original: game::ModStyles = unsafe { game.function(game.build.mod_styles_live.target) };
+    SCANS.lock().unwrap_or_else(PoisonError::into_inner).clear();
     update_cache(|cache| cache.drop_except(game.live_styles()));
     // SAFETY: same call the game made.
     unsafe { original(ui, collection) };
 }
 
 unsafe extern "system" fn styles_ready(canvas: *mut c_void) -> u8 {
+    // The new view is created inside `original`, so re-enable restyling before it exists.
+    SKIP_RESTYLE.set(false);
     let Some(game) = GAME.get() else {
         return 0;
     };
@@ -314,21 +341,90 @@ unsafe extern "system" fn styles_ready(canvas: *mut c_void) -> u8 {
     unsafe { original(canvas) }
 }
 
+/// Captures each dependency emitted by `GetXamlDependencies` while forwarding to the game's callback.
+struct ScanRecorder {
+    context: *mut c_void,
+    callback: game::DependencyCallback,
+    deps: Vec<RecordedDependency>,
+    recordable: bool,
+}
+
+unsafe extern "system" fn record_dependency(recorder: *mut c_void, uri: *const c_void, kind: i32) {
+    // SAFETY: `dependency_scan` passes a live stack-allocated `ScanRecorder` as context.
+    let recorder = unsafe { &mut *recorder.cast::<ScanRecorder>() };
+    // SAFETY: forwards the exact arguments Noesis passed to the game's callback.
+    unsafe { (recorder.callback)(recorder.context, uri, kind) };
+    if recorder.recordable {
+        // SAFETY: Noesis passes a valid `Uri` to the dependency callback.
+        if let Some(uri) = unsafe { InlineUri::copy_from(uri) } {
+            recorder.deps.push(RecordedDependency { uri, kind });
+        } else {
+            recorder.recordable = false;
+        }
+    }
+}
+
 unsafe extern "system" fn dependency_scan(
     stream: *mut c_void,
     uri: *const c_void,
     context: *mut c_void,
-    callback: *const c_void,
+    callback: Option<game::DependencyCallback>,
 ) {
     if SKIP_SCAN.get() {
         return;
     }
-    if let Some(game) = GAME.get() {
-        // SAFETY: the function this call site was verified to call.
-        let original: game::DependencyScan = unsafe { game.function(game.build.dependency_scan.target) };
+    let Some(game) = GAME.get() else {
+        return;
+    };
+    // SAFETY: the function this call site was verified to call.
+    let original: game::DependencyScan = unsafe { game.function(game.build.dependency_scan.target) };
+    // SAFETY: the game passes a valid `Uri` to `GetXamlDependencies`.
+    let (Some(callback), Some(key)) = (callback, unsafe { uri_key(uri) }) else {
         // SAFETY: same call the game made.
-        unsafe { original(stream, uri, context, callback) };
+        return unsafe { original(stream, uri, context, callback) };
+    };
+    let cached = SCANS.lock().unwrap_or_else(PoisonError::into_inner).get(&key);
+    if let Some(deps) = cached {
+        SCANS_REPLAYED.fetch_add(1, Ordering::Relaxed);
+        for dep in deps {
+            // SAFETY: replays inline `Uri` copies recorded from this build into the caller's callback.
+            unsafe { callback(context, dep.uri.as_ptr(), dep.kind) };
+        }
+        return;
     }
+    let mut recorder = ScanRecorder {
+        context,
+        callback,
+        deps: Vec::new(),
+        recordable: true,
+    };
+    // SAFETY: passes our stack recorder as context and forwards every callback invocation to `callback`.
+    unsafe { original(stream, uri, (&raw mut recorder).cast(), Some(record_dependency)) };
+    if recorder.recordable {
+        SCANS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, recorder.deps);
+    }
+}
+
+/// Skips restyling the doomed old view during a rebuild and unsubscribes it from the new dictionary.
+unsafe extern "system" fn restyle_view(host: *mut c_void, styles: *mut c_void, args: *const c_void) {
+    let Some(game) = GAME.get() else {
+        return;
+    };
+    if SKIP_RESTYLE.get() {
+        RESTYLES_SKIPPED.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: `host` is the live old view and `styles` is the new dictionary it just subscribed to.
+        let unsubscribe: game::UnsubscribeStyles = unsafe { game.function(game.build.unsubscribe_styles.target) };
+        // SAFETY: removes the old view from `styles`'s change delegate; later duplicate removal in `~View` is a no-op.
+        unsafe { unsubscribe(host, styles) };
+        return;
+    }
+    // SAFETY: the function this call site was verified to call.
+    let original: game::RestyleView = unsafe { game.function(game.build.restyle_view.target) };
+    // SAFETY: same call the game made.
+    unsafe { original(host, styles, args) };
 }
 
 /// Guards the game against its own crash when switches follow each other quickly.

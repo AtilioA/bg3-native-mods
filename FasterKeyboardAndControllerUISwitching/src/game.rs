@@ -41,6 +41,10 @@ pub struct Build {
     pub page_check: CallSite,
     /// Extra parse on every file open that only announces images and fonts.
     pub dependency_scan: CallSite,
+    /// Walks a live view's tree when application resources change.
+    pub restyle_view: CallSite,
+    /// Unsubscribes a view from a style dictionary's change event (not redirected, called by `restyle_view`).
+    pub unsubscribe_styles: CallSite,
     /// Connects the tooltip manager to the current UI, on the first frame after a rebuild.
     pub tooltips_init: CallSite,
     /// Function that disconnects the tooltip manager from the previous UI.
@@ -88,6 +92,8 @@ pub const BUILDS: [Build; 2] = [
         styles_ready: call(0x121_308e, 0x20c_2780),
         page_check: call(0x20c_d256, 0x20c_ebf0),
         dependency_scan: call(0x213_3520, 0x45c_3b80),
+        restyle_view: call(0x470_6101, 0x470_6120),
+        unsubscribe_styles: call(0x470_60c9, 0x470_62e0),
         tooltips_init: call(0x139_5ed3, 0x139_5390),
         tooltips_reset: call(0x139_5eb6, 0x139_5690),
         unsubscribe: 0x78_4720,
@@ -118,6 +124,8 @@ pub const BUILDS: [Build; 2] = [
         styles_ready: call(0x121_40ee, 0x20c_3670),
         page_check: call(0x20c_e146, 0x20c_fae0),
         dependency_scan: call(0x213_3450, 0x45d_dfa0),
+        restyle_view: call(0x472_0521, 0x472_0540),
+        unsubscribe_styles: call(0x472_04e9, 0x472_0700),
         tooltips_init: call(0x139_6f23, 0x139_63e0),
         tooltips_reset: call(0x139_6f06, 0x139_66e0),
         unsubscribe: 0x78_57c0,
@@ -173,6 +181,18 @@ pub mod settings {
     pub const COLOUR_BLIND: usize = 0x780;
 }
 
+/// Layout of a Noesis `Uri` (`FixedString<512>` plus assembly split index, identical in both builds).
+pub mod uri {
+    /// Total byte size of a `Uri`.
+    pub const SIZE: usize = 0x210;
+    /// Non-zero when the string is stored inline at `TEXT`; zero when `TEXT` holds a heap pointer.
+    pub const INLINE_FLAG: usize = 7;
+    /// Inline character buffer (or heap pointer when `INLINE_FLAG` is zero).
+    pub const TEXT: usize = 8;
+    /// Inline buffer capacity including the terminating NUL.
+    pub const MAX_INLINE_TEXT: usize = 0x200;
+}
+
 /// `void (GameUI*)`
 pub type Rebuild = unsafe extern "system" fn(*mut c_void);
 /// `void (const char* uri)`
@@ -187,8 +207,15 @@ pub type ModStyles = unsafe extern "system" fn(*mut c_void, *mut c_void);
 pub type StylesReady = unsafe extern "system" fn(*mut c_void) -> u8;
 /// `Ptr<FrameworkElement> (const Uri&)`, returned through the first argument
 pub type PageCheck = unsafe extern "system" fn(*mut *const c_void, *const c_void) -> *mut *const c_void;
+/// `void (void* context, const Uri&, XamlDependencyType)`
+pub type DependencyCallback = unsafe extern "system" fn(*mut c_void, *const c_void, i32);
 /// `void (Stream*, const Uri&, void* context, callback)`
-pub type DependencyScan = unsafe extern "system" fn(*mut c_void, *const c_void, *mut c_void, *const c_void);
+pub type DependencyScan =
+    unsafe extern "system" fn(*mut c_void, *const c_void, *mut c_void, Option<DependencyCallback>);
+/// `void (View*, ResourceDictionary*, const NotifyDictionaryChangedEventArgs&)`
+pub type RestyleView = unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void);
+/// `void (View*, ResourceDictionary*)`
+pub type UnsubscribeStyles = unsafe extern "system" fn(*mut c_void, *mut c_void);
 /// `void (TooltipManager*)`
 pub type Tooltips = unsafe extern "system" fn(*mut c_void);
 /// `void (ResourceDictionary*)`
@@ -217,6 +244,7 @@ impl Build {
                 self.styles_ready,
                 self.page_check,
                 self.dependency_scan,
+                self.restyle_view,
                 self.tooltips_init,
             ],
         ]

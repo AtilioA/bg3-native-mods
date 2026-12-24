@@ -30,10 +30,13 @@ fn check(name: &str) {
     };
 
     let sites = build.call_sites();
-    assert_eq!(sites.len(), 15);
-    assert_eq!(sites.iter().map(|site| site.at).collect::<BTreeSet<_>>().len(), 15);
+    assert_eq!(sites.len(), 16);
+    assert_eq!(sites.iter().map(|site| site.at).collect::<BTreeSet<_>>().len(), 16);
     // Not redirected, but called by the mod.
-    for site in sites.into_iter().chain([build.tooltips_reset]) {
+    for site in sites
+        .into_iter()
+        .chain([build.tooltips_reset, build.unsubscribe_styles])
+    {
         let bytes = code(site.at, 5).try_into().unwrap();
         assert_eq!(
             call_target(site.at as usize, bytes),
