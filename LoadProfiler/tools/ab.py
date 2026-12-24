@@ -2,8 +2,8 @@
 
 A variant is `off` or switches joined by commas, such as `workers=12` or `missing_folders=1,keep_paks=1`. The DLL is
 installed for every variant, so `off` measures the DLL doing nothing. Variants alternate and their order flips each
-round. `new_ui=1` also replaces the installed UISwitchCache with the one built from this branch. The startup speedhack is
-set to normal speed for all runs. Every file is put back at the end, also after errors;
+round. `new_ui=1` and `new_se=1` also replace the installed UISwitchCache and Script Extender with the builds in
+REPLACED. The startup speedhack is set to normal speed for all runs. Every file is put back at the end, also after errors;
 --restore does the same after a crash of this script.
 """
 
@@ -22,8 +22,14 @@ TARGET = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", pathlib.Path(__file__).
 DLL = TARGET / "x86_64-pc-windows-msvc/release/LoadSpeedup.dll"
 BACKUP = run.OUT / "backup"
 HACK = "speedhack_config.json"
-UI = "UISwitchCache.asi"
-CHANGED = (HACK, UI)
+REPLACED = {  # switch: file in the game folder, and our build of it
+    "new_ui=1": ("UISwitchCache.asi", DLL.with_name("UISwitchCache.dll")),
+    "new_se=1": (
+        "BG3ScriptExtender.dll",
+        run.OUT / "BG3ScriptExtender.dll",
+    ),
+}
+CHANGED = (HACK, *(name for name, _ in REPLACED.values()))
 OURS = ("LoadSpeedup.asi", "LoadSpeedup.ini", "LoadSpeedup.log")
 
 
@@ -74,8 +80,9 @@ def install(target=run.BIN):
 
 
 def select(variant):
-    if (BACKUP / UI).exists():
-        replace(DLL.with_name("UISwitchCache.dll") if "new_ui=1" in variant else BACKUP / UI, run.BIN / UI)
+    for switch, (name, build) in REPLACED.items():
+        if (BACKUP / name).exists():
+            replace(build if switch in variant else BACKUP / name, run.BIN / name)
     (run.BIN / OURS[1]).write_text("" if variant == "off" else variant.replace(",", "\n"), encoding="ascii")
 
 

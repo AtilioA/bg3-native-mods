@@ -95,3 +95,33 @@ Mark test output clearly as a test and delete it before part B. Then commit the 
 ## Report
 
 Video path, a table with medians and ranges for the three variants, which variant is in the video and why, runs thrown away with reasons, what the frames showed for `skip_textures`, the menu and world offsets from the trial run, state of the game folder, and everything that did not work or was not checked.
+
+## Part C: second recording, everything together
+
+Same method, rules and checks as part B, with these differences. Everything not named here stays.
+
+**What is compared**
+
+| Name | Setting |
+|---|---|
+| `without` | As before: the installed files, no LoadSpeedup |
+| `with` | As the `with` of part B. This is what the first video showed |
+| `everything` | `with` plus `one_script_setup=1,script_cleanup=1,new_ui=1,new_se=1` |
+
+- `new_ui=1` and `new_se=1` make `ab.py` swap in UISwitchCache 1.0.1 and a Script Extender with a faster start-up search, and put the installed files back. They are not LoadSpeedup switches, so they do not appear in its log. Check instead, during the run, that the SHA-256 of both files in `bin` is that of the builds in `ab.REPLACED`, and that of the installed files for the other two variants.
+- Note the SHA-256 of all three files in `ab.CHANGED` before the first run and compare after the last one.
+- `ab.prepare`-like code in `session.py` must delete the mod for `without` only, as now.
+- Loading screens fade as in the original game. There is no switch for that.
+
+**Steps**
+
+1. Offline: teach `session.py` the variants, `render.py` other headings and an output directory. Keep the runs of the first recording and its video. New runs go in `out/showcase/runs2/`, so `summary.py` does not mix them.
+2. Gate, trial run with `everything`, then three rounds, order reversed in round 2.
+3. **Someone may be using the PC.** Before every run, wait until there was no keyboard or mouse input for 30 s (`GetLastInputInfo`). Give up after 60 minutes without that and report. The game must not open while someone is typing. A run with input during it is thrown away, and may be repeated up to 3 times in total.
+4. The runs of `with` are for the table in the report only. The video compares `without` and `everything`.
+5. Video: left "Before", right "After". Title card: "Same PC, same mods, same save". Result card as before, and for each row also how many times as fast (for example "1.8x as fast"). Small print, besides the three lines there are now: "After: LoadSpeedup, UISwitchCache 1.0.1 and a faster Script Extender start-up search."
+6. Blur the account name as before. The popup times have to be found again for the two runs shown, by looking at the frames.
+7. Output: `out/showcase/loadspeedup-comparison-2.mp4`. Do not overwrite the first video.
+8. Look at full-size frames of the world 0, 1, 2 and 5 s after `Running` in `without` and `everything`: same characters, same portraits, same hotbar, nothing missing. Compare the Script Extender logs of one run each: new errors, warnings or missing lines.
+
+Report as in part B, with a table of medians and ranges for all three variants, seconds saved, percent less time and times as fast.

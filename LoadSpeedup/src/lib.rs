@@ -6,6 +6,7 @@ mod image;
 mod lookup;
 mod paks;
 mod patch;
+mod scripts;
 mod state;
 mod stats;
 mod story;
@@ -73,6 +74,10 @@ struct Config {
     skip_textures: bool,
     /// Clear only what is needed when a stats line is split.
     stats_clear: bool,
+    /// Set the server's scripts up once per session, not twice.
+    one_script_setup: bool,
+    /// Collect script garbage at the normal rate while the tick limit is lifted.
+    script_cleanup: bool,
 }
 
 impl Config {
@@ -92,6 +97,8 @@ impl Config {
                 "strings" => config.strings = value == "1",
                 "skip_textures" => config.skip_textures = value == "1",
                 "stats_clear" => config.stats_clear = value == "1",
+                "one_script_setup" => config.one_script_setup = value == "1",
+                "script_cleanup" => config.script_cleanup = value == "1",
                 "story_cache" => config.story_cache = value == "1",
                 "uncap" => {
                     config.uncap = Loops {
@@ -174,6 +181,12 @@ unsafe fn start(dll: &Path) {
         if config.stats_clear {
             log(format_args!("stats_clear: {:?}", stats::install(base)));
         }
+        if config.one_script_setup {
+            log(format_args!("one_script_setup: {:?}", scripts::install_setup(base)));
+        }
+        if config.script_cleanup {
+            log(format_args!("script_cleanup: {:?}", scripts::install_cleanup(base)));
+        }
     }
 }
 
@@ -214,10 +227,12 @@ mod tests {
             strings: true,
             skip_textures: true,
             stats_clear: true,
+            one_script_setup: true,
+            script_cleanup: true,
         };
         assert_eq!(
             Config::parse(
-                "workers = 12\r\nmissing_folders=1\r\nkeep_paks=1\r\nuncap=1\nstory_cache=1\nstats_clear=1\npak_lookup=1\ndlss_thread=1\nstrings=1\nskip_textures=1"
+                "workers = 12\r\nmissing_folders=1\r\nkeep_paks=1\r\nuncap=1\nstory_cache=1\nstats_clear=1\npak_lookup=1\ndlss_thread=1\nstrings=1\nskip_textures=1\none_script_setup=1\nscript_cleanup=1"
             ),
             all
         );
