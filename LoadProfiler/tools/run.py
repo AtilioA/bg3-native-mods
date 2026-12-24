@@ -1,4 +1,4 @@
-"""Time one boot and, optionally, one save load, from outside the game. Usage: run.py LABEL [--save FOLDER] [--hold S]
+"""Time one boot and, optionally, one save load, from outside the game. Usage: run.py LABEL [--save FOLDER] [--reload] [--hold S]
 
 Reads the client and server game state from memory every 5 ms; nothing is injected. Appends one line of JSON to
 out/runs.jsonl. Starts the game itself and closes only that instance. Refuses to run if a game is already open.
@@ -140,11 +140,11 @@ class Game:
                         self.log.append([round(time.time() - self.created, 3), side, state])
             time.sleep(0.005)
 
-    def wait(self, side, state, timeout):
+    def wait(self, side, state, timeout, after=0):
         limit = time.time() + timeout
         while time.time() < limit:
             for row in list(self.log):
-                if row[1:] == [side, state]:
+                if row[1:] == [side, state] and row[0] > after:
                     return row[0]
             assert any(pid == self.pid for _, pid in games()), "the game closed"
             time.sleep(0.25)
@@ -159,6 +159,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("label")
     ap.add_argument("--save")
+    ap.add_argument("--reload", action="store_true", help="load the save again from the running game")
     ap.add_argument("--hold", type=float, default=3, help="seconds to stay in each reached state")
     args = ap.parse_args()
     assert not games(), "a game is already running; it is not ours"
@@ -185,7 +186,16 @@ def main():
             time.sleep(args.hold)
             row["loaded"] = trigger.load(pid, args.save.split("__")[-1])
             start = game.wait("client", "StartServer", 20)
-            row["load"] = round(game.wait("client", "Running", 90) - start, 3)
+            running = game.wait("client", "Running", 90)
+            row["load"] = round(running - start, 3)
+            if args.reload:
+                time.sleep(args.hold)
+                row["periods"] = [trigger.periods(pid)]
+                row["loaded again"] = trigger.load(pid, args.save.split("__")[-1])
+                left = game.wait("client", "StartLoading", 30, running)
+                row["reload"] = round(game.wait("client", "Running", 90, left) - left, 3)
+                time.sleep(args.hold)
+                row["periods"].append(trigger.periods(pid))
         time.sleep(args.hold)
     except Exception as error:  # noqa: BLE001 - recorded, and the game is still closed
         row["error"] = repr(error)

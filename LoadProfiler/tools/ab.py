@@ -2,7 +2,8 @@
 
 A variant is `off` or switches joined by commas, such as `workers=12` or `missing_folders=1,keep_paks=1`. The DLL is
 installed for every variant, so `off` measures the DLL doing nothing. Variants alternate and their order flips each
-round. The startup speedhack is set to normal speed for all runs. Every file is put back at the end, also after errors;
+round. `new_ui=1` also replaces the installed UISwitchCache with the one built from this branch. The startup speedhack is
+set to normal speed for all runs. Every file is put back at the end, also after errors;
 --restore does the same after a crash of this script.
 """
 
@@ -21,38 +22,61 @@ TARGET = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", pathlib.Path(__file__).
 DLL = TARGET / "x86_64-pc-windows-msvc/release/LoadSpeedup.dll"
 BACKUP = run.OUT / "backup"
 HACK = "speedhack_config.json"
+UI = "UISwitchCache.asi"
+CHANGED = (HACK, UI)
 OURS = ("LoadSpeedup.asi", "LoadSpeedup.ini", "LoadSpeedup.log")
 
 
 def restore(target=run.BIN):
-    saved = BACKUP / HACK
-    if not saved.exists():
+    saved = [BACKUP / name for name in CHANGED if (BACKUP / name).exists()]
+    if not saved:
         return
     for attempt in range(20):  # Windows can keep a DLL locked for a moment after the game is gone
         try:
             for name in OURS:
                 (target / name).unlink(missing_ok=True)
+            for file in saved:
+                shutil.copy2(file, target / file.name)
             break
         except PermissionError:
             if attempt == 19:
                 raise
             time.sleep(0.5)
-    shutil.copy2(saved, target / HACK)
-    assert (target / HACK).read_bytes() == saved.read_bytes()
-    saved.unlink()
+    for file in saved:
+        assert (target / file.name).read_bytes() == file.read_bytes()
+    for file in saved:
+        file.unlink()
+
+
+def replace(source, target):
+    for attempt in range(20):  # as in restore
+        try:
+            return shutil.copy2(source, target)
+        except PermissionError:
+            if attempt == 19:
+                raise
+            time.sleep(0.5)
 
 
 def install(target=run.BIN):
-    assert not (BACKUP / HACK).exists(), "a backup is left over; run --restore first"
+    assert not any((BACKUP / name).exists() for name in CHANGED), "a backup is left over; run --restore first"
     assert not any((target / name).exists() for name in OURS), "LoadSpeedup is already installed; not ours to replace"
     BACKUP.mkdir(parents=True, exist_ok=True)
     partial = BACKUP / "partial"
-    shutil.copy2(target / HACK, partial)
-    partial.replace(BACKUP / HACK)
+    for name in CHANGED:
+        if (target / name).exists():
+            shutil.copy2(target / name, partial)
+            partial.replace(BACKUP / name)
     config = json.loads((target / HACK).read_text(encoding="utf-8"))
     config["startup_state"]["speed"] = 1.0
     (target / HACK).write_text(json.dumps(config, indent=2), encoding="utf-8")
     shutil.copy2(DLL, target / OURS[0])
+
+
+def select(variant):
+    if (BACKUP / UI).exists():
+        replace(DLL.with_name("UISwitchCache.dll") if "new_ui=1" in variant else BACKUP / UI, run.BIN / UI)
+    (run.BIN / OURS[1]).write_text("" if variant == "off" else variant.replace(",", "\n"), encoding="ascii")
 
 
 def main():
@@ -67,8 +91,7 @@ def main():
         for number in range(rounds):
             for variant in variants if number % 2 == 0 else variants[::-1]:
                 assert not run.games(), "someone else started the game"
-                text = "" if variant == "off" else variant.replace(",", "\n")
-                (run.BIN / OURS[1]).write_text(text, encoding="ascii")
+                select(variant)
                 here = pathlib.Path(__file__).parent
                 command = [sys.executable, str(here / "run.py"), variant, "--hold", "2"]
                 if save != "-":

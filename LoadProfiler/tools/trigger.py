@@ -34,13 +34,31 @@ Interceptor.attach(at(0x17eeb40), { onEnter() {  // client state update, on the 
 """
 
 
+PERIODS = r"""
+const found = {};  // by limiter: the server loop has one, the client loop another
+Interceptor.attach(Process.getModuleByName('bg3_dx11.exe').base.add(0x4122c60), { onEnter(args) {
+  (found[args[0]] ??= []).push(args[0].add(0x18).readS64().toNumber());
+} });
+setTimeout(() => send({ loading: Object.values(found).map(v => ({ ticks: v.length, periods: [...new Set(v)] })) }), 1000);
+"""
+
+
+def periods(pid):
+    """Ticks in one second, and microseconds per tick, for every loop with a limit."""
+    return ask(pid, PERIODS, 20)["loading"]
+
+
 def load(pid, wanted, timeout=20):
+    return ask(pid, JS.replace("WANTED", json.dumps(wanted)), timeout)
+
+
+def ask(pid, source, timeout):
     session = frida.attach(pid)
-    script = session.create_script(JS.replace("WANTED", json.dumps(wanted)))
+    script = session.create_script(source)
     got, ready = [], threading.Event()
     script.on("message", lambda message, _: (got.append(message), ready.set()))
     script.load()
     ready.wait(timeout)
     session.detach()
-    assert got and got[0].get("payload", {}).get("loading"), f"the save was not loaded: {got}"
+    assert got and got[0].get("payload", {}).get("loading"), f"no useful answer: {got}"
     return got[0]["payload"]
