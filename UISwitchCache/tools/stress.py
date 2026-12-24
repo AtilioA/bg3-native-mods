@@ -24,8 +24,13 @@ def main():
     pid, folder, prefix = int(sys.argv[1]), sys.argv[2], sys.argv[3]
     faults = []
     session = frida.attach(pid)
-    script = session.create_script(bench.JS)
-    script.on("message", lambda m, _: faults.append(m.get("payload") or m))
+    script = session.create_script(bench.JS + bench.WATCH)
+
+    def message(m, _):
+        faults.append(m.get("payload") or m)
+        print(faults[-1], flush=True)
+
+    script.on("message", message)
     script.load()
     x = script.exports_sync
     time.sleep(0.5)

@@ -27,6 +27,16 @@ rpc.exports = { state: () => ui && ({mode: ui.add(0x2d88).readS32(), reload: ui.
 """
 
 
+# Says why the game ended, also when it leaves no crash dump.
+WATCH = r"""
+const where = (context, thread) => Thread.backtrace(context, Backtracer.FUZZY).slice(0, 30).map(a => { const o = Process.findModuleByAddress(a); return o ? o.name + '+' + a.sub(o.base) : a.toString(); });
+Process.setExceptionHandler(e => { if (e.type !== 'breakpoint') { send({fault: e.type + ' ' + (e.memory ? e.memory.operation + ' ' + e.memory.address : ''), at: DebugSymbol.fromAddress(e.address).toString(), stack: where(e.context)}); Thread.sleep(0.3); } return false; });
+for (const f of ['TerminateProcess', 'ExitProcess', 'RaiseFailFastException']) {
+  Interceptor.attach(Process.getModuleByName('kernel32.dll').getExportByName(f), { onEnter(a) { send({ended: f, code: a[0].toString() + ' ' + a[1].toString(), stack: where(this.context)}); Thread.sleep(0.3); } });
+}
+"""
+
+
 def main():
     pid, count = int(sys.argv[1]), int(sys.argv[2])
     prefix = sys.argv[3] if len(sys.argv) > 3 else None

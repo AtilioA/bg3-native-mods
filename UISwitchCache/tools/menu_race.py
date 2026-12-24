@@ -12,6 +12,7 @@ import shot
 
 JS = (
     bench.JS
+    + bench.WATCH
     + r"""
 let on = false, wait = 0, switches = 0, busy = false, escs = 0;
 const post = new NativeFunction(Module.getGlobalExportByName('PostMessageW'), 'int', ['pointer', 'uint', 'ulong', 'ulong']);
