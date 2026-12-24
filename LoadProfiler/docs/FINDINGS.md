@@ -37,7 +37,7 @@ Neither includes LSF parsing or object creation.
 
 1. Profile boot and one save load with `load-profiler`. Break at `0x590eb0` to get its caller, thread and time per bank.
 2. If banks dominate: (a) feed merged data through the engine's many-objects path, from a cache built at first start and keyed on paks and mods; (b) keep pak views mapped; (c) parse on worker threads and insert in the original order. Must keep override order between modules, patch paks replacing single files, and loose files.
-3. Save load: compare the server tick cap at 30, 120 and 0 while loading, restoring it before play. The server thread copies the cap into its limiter when created, so changing the setting later may do nothing: check `limiter+0x18` (microseconds) at server worker `+0x78+0x18`.
+3. Save load and everything else: see LEADS.md.
 
 ## Tools
 

@@ -1,0 +1,39 @@
+# Leads
+
+Reorder by measured time after the first profiles. RVAs as in FINDINGS.md. "Code" = seen in the disassembly. None has been timed in the game.
+
+## Boot
+
+| # | Lead | Evidence | Test | Risk |
+|---|---|---|---|---|
+| B1 | Merge the 26,243 vanilla Flags files, through the parser's many-objects path | Code: serial loop `0x590eb0`, both paths in `0x5922a0` | Time per bank at `0x590eb0`; prototype on Flags only and compare the objects | Override order, patch paks |
+| B2 | Skip the loose-file check before every pak open (`0x416a860` GetFileAttributesW, from `0x415b440`) | Code. Offline: 26,243 misses take 0.62-0.85 s in Python; no loose Flags files exist | Count and time calls; answer from a directory listing made once at boot | Loose files added while running (mod development, LooseOverPak) |
+| B3 | Keep pak views mapped instead of map/unmap per file (`0x415bb00`, `0x4186930`) | Code. Offline 0.85 s against 0.07 s for 39,329 files | Time Map/Unmap | Code that unmaps by address |
+| B4 | Same as B1 for MultiEffectInfos, ApprovalRatings, Tags; check TimelineTemplates | Same base class for the first two | Time per bank | As B1 |
+| B5 | Unlisted paks: 234 installed, about 46 modules listed; every file open walks the paks in order | Pak walk seen in code; mounting unlisted paks inferred from MinimalMainMenu | Boot with a temporary clean Mods folder, restored after | None for the measurement |
+
+B1 also removes most of B2 and B3 for those files, so their gains do not add up.
+
+## Save load
+
+A load with the same mod list does not reload the module, but always reloads the session (code, `0x2f9dd20`).
+
+| # | Lead | Evidence | Test | Risk |
+|---|---|---|---|---|
+| S1 | Lift the server's 30 per second cap in every load state | Code, checked: LoadLevel already sets it to 0 (`0x30116ee`) and restores it on exit (`0x3011847`) through worker vtable slot `+0x18`. The other states keep it | Ticks and time per state at `0x2a37e90`, then use the same setter from the start of the load until Running | Steps that count ticks; must always be restored |
+| S2 | Shorten the client's 0.5 s fade | Code: 0.5f at global switches `+0x6BC` (`0xef36c6`), read in `0x17eeb40` | Set to 0.01, not 0 | Cosmetic |
+| S3 | Session reload | Always happens | Measure only, then see what is inside | High if skipped |
+| S4 | Story loaded or patched more than once (`0x2b1eed0`; `0x2aafc90`, `0x2aaf8f0`) | Branch seen; one load is at least 0.4-0.8 s offline | Log which path runs | High if forced |
+
+## Both
+
+| # | Lead | Evidence | Test | Risk |
+|---|---|---|---|---|
+| X1 | More worker threads: capped at 6 + 6 | Code, checked: `mov eax, 6` at `0x4107265` (operand at `0x4107266`) | Patch to 8-12 before the pools start | 64-slot thread table; does not help serial code |
+| X2 | Allocator: one lock per size class, one global above 0x800 bytes | Reported by an agent, not rechecked | Measure contention first | High |
+
+## Ruled out or weak
+
+- Reading and decompressing the save: 0.16-0.20 s.
+- Millisecond sleeps on the normal load path: none found, apart from the server cap.
+- String reference counting: lock-free.
