@@ -33,7 +33,7 @@ pub unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_vo
         unsafe {
             DisableThreadLibraryCalls(module);
             if let Some(path) = module_path(module) {
-                log::open(&path.with_file_name("UISwitchCache.log"));
+                log::open(&path.with_file_name("FasterKeyboardAndControllerUISwitching.log"));
             }
             start();
         }

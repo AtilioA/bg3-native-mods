@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use UISwitchCache::xaml::is_intact_page;
+use FasterKeyboardAndControllerUISwitching::xaml::is_intact_page;
 
 fn collect(folder: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
     for entry in fs::read_dir(folder)? {

@@ -1,4 +1,4 @@
-# UISwitchCache
+# Faster Keyboard and Controller UI Switching
 
 Makes the game stutter far less when you switch between keyboard/mouse and gamepad.
 
@@ -20,16 +20,16 @@ It also fixes a crash of the unmodified game: switching again while the previous
 ## Install
 
 1. Install [Native Mod Loader](https://www.nexusmods.com/baldursgate3/mods/944).
-2. Install the zip with your mod manager, or extract it into the game folder. The mod ends up at `bin\NativeMods\UISwitchCache.dll`.
+2. Install the zip with your mod manager, or extract it into the game folder. The mod ends up at `bin\NativeMods\FasterKeyboardAndControllerUISwitching.dll`.
 
 To uninstall, delete that file.
 
 ## Verify
 
-`UISwitchCache.log` next to the DLL shows this after starting the game:
+`FasterKeyboardAndControllerUISwitching.log` next to the DLL shows this after starting the game:
 
 ```
-[UISwitchCache] active for bg3_dx11.exe 4.78.54.485
+[FasterKeyboardAndControllerUISwitching] active for bg3_dx11.exe 4.78.54.485
 ```
 
 and one line per switch, with `reused` once both interfaces have been used. `dropped a tooltip subscription to a UI that is gone` means the crash fix was needed.

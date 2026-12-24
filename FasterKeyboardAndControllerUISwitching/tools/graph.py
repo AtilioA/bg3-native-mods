@@ -79,7 +79,7 @@ def main():
     figure.text(0.045, 0.925, title, color=TEXT, fontsize=21, weight="bold")
     subtitle = "Time the game stutters per switch, in-world. Shorter is better."
     figure.text(0.045, 0.878, subtitle, color=MUTED, fontsize=14)
-    for x, color, name in ((0.045, OLD, "Vanilla"), (0.145, NEW, "With UISwitchCache")):
+    for x, color, name in ((0.045, OLD, "Vanilla"), (0.145, NEW, "With the mod")):
         figure.patches.append(plt.Rectangle((x, 0.818), 0.016, 0.02, transform=figure.transFigure, color=color))
         figure.text(x + 0.023, 0.82, name, color=TEXT, fontsize=13)
     note = (

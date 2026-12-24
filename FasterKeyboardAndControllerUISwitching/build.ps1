@@ -29,15 +29,18 @@ try {
     Invoke-Cargo build --release --locked --config "target.x86_64-pc-windows-msvc.rustflags=['--remap-path-prefix=$cargoHome=cargo']"
     $target = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).target_directory
     New-Item dist -ItemType Directory -Force | Out-Null
-    Copy-Item "$target\x86_64-pc-windows-msvc\release\UISwitchCache.dll" dist\
-    Write-Output "Built $PSScriptRoot\dist\UISwitchCache.dll"
+    Copy-Item "$target\x86_64-pc-windows-msvc\release\FasterKeyboardAndControllerUISwitching.dll" dist\
+    Write-Output "Built $PSScriptRoot\dist\FasterKeyboardAndControllerUISwitching.dll"
     if ($Install) {
+        if (Test-Path "$GameBin\NativeMods\UISwitchCache.dll") {
+            throw "Remove $GameBin\NativeMods\UISwitchCache.dll first, or the mod can load twice"
+        }
         if (Test-Path "$GameBin\UISwitchCache.asi") {
             throw "Remove $GameBin\UISwitchCache.asi first, or the mod can load twice"
         }
         New-Item "$GameBin\NativeMods" -ItemType Directory -Force | Out-Null
-        Copy-Item dist\UISwitchCache.dll "$GameBin\NativeMods\"
-        Write-Output "Installed as $GameBin\NativeMods\UISwitchCache.dll"
+        Copy-Item dist\FasterKeyboardAndControllerUISwitching.dll "$GameBin\NativeMods\"
+        Write-Output "Installed as $GameBin\NativeMods\FasterKeyboardAndControllerUISwitching.dll"
     }
 }
 finally {

@@ -1,5 +1,5 @@
 [package]
-name = "ui-switch-cache"
+name = "faster-keyboard-and-controller-ui-switching"
 version = "1.0.0"
 edition = "2024"
 rust-version = "1.94"
@@ -8,7 +8,7 @@ license = "MIT"
 publish = false
 
 [lib]
-name = "UISwitchCache"
+name = "FasterKeyboardAndControllerUISwitching"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]

@@ -6,7 +6,7 @@
 
 use std::{collections::BTreeSet, fs, path::PathBuf};
 
-use UISwitchCache::{game::Build, patch::call_target};
+use FasterKeyboardAndControllerUISwitching::{game::Build, patch::call_target};
 
 fn u32_at(file: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(file[at..at + 4].try_into().unwrap())

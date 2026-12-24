@@ -1,4 +1,4 @@
-//! `UISwitchCache.log` next to the DLL.
+//! `FasterKeyboardAndControllerUISwitching.log` next to the DLL.
 
 use std::{
     fmt,
@@ -21,6 +21,6 @@ pub(crate) fn open(path: &Path) {
 pub(crate) fn line(text: fmt::Arguments<'_>) {
     if let Some(file) = FILE.get() {
         let mut file = file.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = writeln!(file, "[UISwitchCache] {text}");
+        let _ = writeln!(file, "[FasterKeyboardAndControllerUISwitching] {text}");
     }
 }

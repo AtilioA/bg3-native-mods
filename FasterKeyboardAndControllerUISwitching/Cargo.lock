@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ui-switch-cache"
+name = "faster-keyboard-and-controller-ui-switching"
 version = "1.0.0"
 dependencies = [
  "quick-xml",

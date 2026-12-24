@@ -1,4 +1,4 @@
-# UISwitchCache internals
+# Faster Keyboard and Controller UI Switching internals
 
 ## The switch in the game
 
