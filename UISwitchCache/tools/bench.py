@@ -1,6 +1,6 @@
 """Measure real switches with or without the mod. Usage: bench.py PID COUNT [SHOT_PREFIX]
 
-Only times GameUI::Update and asks for switches; bg3_dx11.exe 4.78.54.485. Needs `frida`; screenshots need Pillow.
+Only times GameUI::Update and asks for switches; both executables of 4.78.54.485. Needs `frida`; screenshots need Pillow.
 """
 
 import json
@@ -12,17 +12,18 @@ import time
 import frida
 
 JS = r"""
-const m = Process.getModuleByName('bg3_dx11.exe'), at = r => m.base.add(r);
-const setMode = new NativeFunction(at(0x1211f20), 'void', ['pointer', 'int16']);
+const m = Process.mainModule, at = r => m.base.add(r);
+const [SET_MODE, UPDATE] = {'bg3_dx11.exe': [0x1211f20, 0x1210280], 'bg3.exe': [0x1212f90, 0x12112f0]}[m.name.toLowerCase()];
+const setMode = new NativeFunction(at(SET_MODE), 'void', ['pointer', 'int16']);
 let ui = null, last = 0, sw = null, quiet = 0;
 const now = () => performance_now(); const F = new NativeFunction(Module.getGlobalExportByName('QueryPerformanceFrequency'),'int',['pointer']);
 const C = new NativeFunction(Module.getGlobalExportByName('QueryPerformanceCounter'),'int',['pointer']); const q = Memory.alloc(8); F(q); const hz = q.readS64().toNumber();
 function performance_now() { C(q); return q.readS64().toNumber() * 1000 / hz; }
-Interceptor.attach(at(0x1210280), { onEnter(a) { ui = a[0]; const n = now(), d = n - last; last = n; if (!sw) return;
+Interceptor.attach(at(UPDATE), { onEnter(a) { ui = a[0]; const n = now(), d = n - last; last = n; if (!sw) return;
   const s = ui.add(0x2db4).readU8(); if (s) { sw.seen = true; quiet = 0; } else if (sw.seen) quiet++;
   sw.frames.push(+d.toFixed(1)); if (quiet > 30) { const o = sw; sw = null; send(o); } } });
 Process.setExceptionHandler(e => { if (e.type === 'access-violation') send({fault: e.address.sub(m.base).toString()}); return false; });
-rpc.exports = { state: () => ui && ({mode: ui.add(0x2d88).readS32(), reload: ui.add(0x2db4).readU8()}), go(dev) { quiet = 0; sw = {to: dev ? 'gamepad' : 'keyboard', frames: []}; setMode(ui, dev); } };
+rpc.exports = { state: () => ui && ({mode: ui.add(0x2d88).readS32(), reload: ui.add(0x2db4).readU8()}), press(dev) { setMode(ui, dev); }, go(dev) { quiet = 0; sw = {to: dev ? 'gamepad' : 'keyboard', frames: []}; setMode(ui, dev); } };
 """
 
 
@@ -77,4 +78,5 @@ def main():
     print(json.dumps(rows))
 
 
-main()
+if __name__ == "__main__":
+    main()
