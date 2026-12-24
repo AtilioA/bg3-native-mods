@@ -35,7 +35,7 @@ OURS = ("LoadSpeedup.asi", "LoadSpeedup.ini", "LoadSpeedup.log")
 
 
 def restore(target=run.BIN):
-    saved = [BACKUP / name for name in CHANGED if (BACKUP / name).exists()]
+    saved = [BACKUP / name for name in (*CHANGED, *OURS) if (BACKUP / name).exists()]
     if not saved:
         return
     for attempt in range(20):  # Windows can keep a DLL locked for a moment after the game is gone
@@ -66,11 +66,11 @@ def replace(source, target):
 
 
 def install(target=run.BIN):
-    assert not any((BACKUP / name).exists() for name in CHANGED), "a backup is left over; run --restore first"
-    assert not any((target / name).exists() for name in OURS), "LoadSpeedup is already installed; not ours to replace"
+    everything = (*CHANGED, *OURS)  # LoadSpeedup may be installed for normal use
+    assert not any((BACKUP / name).exists() for name in everything), "a backup is left over; run --restore first"
     BACKUP.mkdir(parents=True, exist_ok=True)
     partial = BACKUP / "partial"
-    for name in CHANGED:
+    for name in everything:
         if (target / name).exists():
             shutil.copy2(target / name, partial)
             partial.replace(BACKUP / name)

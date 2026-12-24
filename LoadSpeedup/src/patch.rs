@@ -44,6 +44,8 @@ pub(crate) enum Error {
     NoMemoryNearby,
     /// Windows refused to make code writable.
     Protected(usize),
+    /// The processor runs too few threads at once for this change.
+    TooFewCpus,
 }
 
 impl fmt::Display for Error {
@@ -52,6 +54,7 @@ impl fmt::Display for Error {
             Self::UnexpectedCode(at) => write!(f, "unexpected code at {at:#x}"),
             Self::NoMemoryNearby => f.write_str("no free memory near the game code"),
             Self::Protected(at) => write!(f, "could not write at {at:#x}"),
+            Self::TooFewCpus => f.write_str("too few processor threads"),
         }
     }
 }

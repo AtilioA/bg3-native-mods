@@ -134,6 +134,7 @@ mod tests {
                 crate::scripts::install_cleanup,
                 crate::stats::install_search,
                 crate::removal::install,
+                |base| crate::module::install(base, crate::module::Order::Overlap),
             ] {
                 install(base).unwrap();
                 install(base).unwrap_err();

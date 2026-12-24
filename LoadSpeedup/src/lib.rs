@@ -5,6 +5,7 @@ mod dlss;
 mod files;
 mod image;
 mod lookup;
+mod module;
 mod paks;
 mod patch;
 mod removal;
@@ -38,6 +39,7 @@ use windows_sys::{
     core::BOOL,
 };
 
+use module::Order;
 use ticks::Loops;
 
 static LOG: OnceLock<Mutex<File>> = OnceLock::new();
@@ -82,6 +84,8 @@ struct Config {
     stats_search: bool,
     /// Search faster for objects that go away.
     removal_search: bool,
+    /// Load localization, data banks, stats, templates and content at the same time.
+    module_overlap: Order,
     /// Set the server's scripts up once per session, not twice.
     one_script_setup: bool,
     /// Collect script garbage at the normal rate while the tick limit is lifted.
@@ -108,6 +112,13 @@ impl Config {
                 "stats_clear" => config.stats_clear = value == "1",
                 "stats_search" => config.stats_search = value == "1",
                 "removal_search" => config.removal_search = value == "1",
+                "module_overlap" => {
+                    config.module_overlap = match value {
+                        "1" => Order::Overlap,
+                        "late" => Order::Late,
+                        _ => Order::Normal,
+                    };
+                }
                 "one_script_setup" => config.one_script_setup = value == "1",
                 "script_cleanup" => config.script_cleanup = value == "1",
                 "story_cache" => config.story_cache = value == "1",
@@ -201,6 +212,12 @@ unsafe fn start(dll: &Path) {
         if config.removal_search {
             log(format_args!("removal_search: {:?}", removal::install(base)));
         }
+        if config.module_overlap != Order::Normal {
+            log(format_args!(
+                "module_overlap: {:?}",
+                module::install(base, config.module_overlap)
+            ));
+        }
         if config.one_script_setup {
             log(format_args!("one_script_setup: {:?}", scripts::install_setup(base)));
         }
@@ -250,12 +267,13 @@ mod tests {
             stats_clear: true,
             stats_search: true,
             removal_search: true,
+            module_overlap: Order::Overlap,
             one_script_setup: true,
             script_cleanup: true,
         };
         assert_eq!(
             Config::parse(
-                "workers = 12\r\nmissing_folders=1\r\nkeep_paks=1\r\nuncap=1\nstory_cache=1\nstats_clear=1\nstats_search=1\nremoval_search=1\npak_lookup=1\ndlss_thread=1\nstrings=1\nskip_textures=1\nshort_menu_wait=1\none_script_setup=1\nscript_cleanup=1"
+                "workers = 12\r\nmissing_folders=1\r\nkeep_paks=1\r\nuncap=1\nstory_cache=1\nstats_clear=1\nstats_search=1\nremoval_search=1\npak_lookup=1\ndlss_thread=1\nstrings=1\nskip_textures=1\nshort_menu_wait=1\nmodule_overlap=1\none_script_setup=1\nscript_cleanup=1"
             ),
             all
         );

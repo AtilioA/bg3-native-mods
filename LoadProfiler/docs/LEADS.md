@@ -19,6 +19,8 @@ RVAs as in FINDINGS.md, which has the measurements. The tables below were writte
 | Level load | One long server tick of about 7 serial jobs: `0x755700` 1.6 s, scripts `0x5df420` 1.2, `0x2397190` 0.9, `0x238c7a0` 0.74, `0x2394860` 0.70, `0x402ff80` 0.4. One hot loop so far, `0x3f17d00`, 0.33 s: `removal_search`, no gain measured beyond the spread |
 | End of the load | Streaming with all cores busy, not waiting |
 | Menu shown late | The menu state `0x1849b30` waits at least 0.5 s after everything is ready: `short_menu_wait` |
+| Steps of module loading wait for each other | Built: `module_overlap`, 0.9 s. Left in the last step: shaders `0x3cc54b0` about 0.6 s, client thread about 0.4 s |
+| First start or load after a while | Not in the Windows file cache: one load took 25.3 instead of 15.2-15.8 s, one start 29 s. Reading ahead could help. Open |
 | Before module loading | Menu XAML on the UI thread about 0.8 s, job `0x17d1d70` 0.29 s, first 2 s of the process. Not looked into |
 | Allocator (X2) | About 5% of the time. Ruled out |
 | S2 Fade | Stays at the game's 0.5 s, by choice |

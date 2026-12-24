@@ -31,6 +31,7 @@ dlss_thread=1
 strings=1
 skip_textures=1
 short_menu_wait=1
+module_overlap=1
 one_script_setup=1
 script_cleanup=1
 ```
@@ -53,6 +54,7 @@ Everything is off without the ini. To turn one off, delete its line. To uninstal
 | `strings` | The game keeps about 1.5 million names in 65535 chains. This remembers up to 16 entries of each chain, so a search starts near its target. Those names are never freed |
 | `skip_textures` | Loading screens wait until nothing has streamed in for 7 steps in a row, virtual textures included, and those stream all the time. This leaves them out, as the game itself does for teleports. Surfaces may be blurry for a moment |
 | `short_menu_wait` | The main menu stays hidden for at least 0.5 s after it is ready. This makes it 0.1 s; the 7 quiet steps still count |
+| `module_overlap` | The game loads its data in steps and waits for each to finish. This runs localization, data banks, content, templates and stats at the same time, and waits only where one needs another. Off with fewer than 8 logical processors |
 | `one_script_setup` | When a session starts, the game sets up the server's scripts (about 1.1 s), then throws the result away and does it again when the first scripted object appears. This skips the first one. Script counts and memory were the same after a load and a reload |
 | `script_cleanup` | The game collects some script garbage in every tick. `uncap` makes many more ticks, so this keeps the collection at its normal rate |
 | `stats_clear` | For every stats line, and every pattern it compares the line with, the game clears 130 KB and uses a fraction of it. This clears only what is read |

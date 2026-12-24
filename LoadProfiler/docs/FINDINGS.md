@@ -156,3 +156,27 @@ Same method as session G, 3 runs each, alternating. Old is the last build of ses
 - `short_menu_wait` takes 0.43 s off `LoadMenu`. The boot as a whole gained only 0.22 s, because `LoadModule` was slower in two of the new runs. Neither switch should affect that step; cause unknown.
 - `removal_search`: no gain beyond the spread. The profile put the loop at 0.33 s per load.
 - Not checked: how the menu looks in the first moment with `short_menu_wait`.
+
+## Session I: `module_overlap`
+
+Same method, 3 runs each, alternating, everything else on in both. Medians, all values in brackets.
+
+| | Off | On |
+|---|---|---|
+| Boot | 11.14 (10.99, 11.14, 11.19) | 10.14 (10.05, 10.14, 10.42) |
+| of which `LoadModule` | 4.95 (4.81-4.95) | 4.03 (3.86-4.16) |
+| Load | 15.82 (15.23, 15.82, 25.28) | 15.14 (15.02, 15.14, 15.59) |
+
+- The switch does nothing while a save loads, so the difference in the load row is spread.
+- The load of 25.28 s was the first after a pause. The server's `LoadSession` took 11.2 s there against 4.3-4.6 s, `Sync` 5.6 s against 2.7-3.2 s. Probably files that were no longer in the Windows cache; not proven.
+
+What needs what, found by comparing dumps:
+
+- Formulas in stats look up action resources and difficulty classes in the data banks. Without the wait, 205 stats lost their action resource.
+- Scripts of mods change data banks and templates after the stats (`StatsLoaded`). Without the wait, those changes were lost.
+- Triggers among the templates look up their tags in the `Tags/` bank. Without the wait, one trigger lost a tag.
+- The shader step needs materials from the content and stays last.
+
+Check: `module_overlap=late` forces the worst order (banks and localization only start when the others already wait for them). Dumps of all stats, static data, treasure and equipment tables and templates (117,000 entries, Lua on the client in the main menu) are compared with a normal start. Both modes gave the same entries. What differs also differs between two normal starts: random UUIDs, addresses, and fields the game leaves uninitialised. Number of voice descriptions: the same.
+
+Not checked: visuals, sounds and materials (content) beyond playing; processors with fewer cores.
