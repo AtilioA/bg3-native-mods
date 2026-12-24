@@ -22,6 +22,7 @@ keep_paks=1
 uncap=1
 story_cache=1
 stats_clear=1
+pak_lookup=1
 ```
 
 Everything is off without the ini. To turn one off, delete its line. To uninstall, delete both files and `%LOCALAPPDATA%\BG3LoadSpeedup`. `LoadSpeedup.log` shows which switches took effect.
@@ -35,6 +36,7 @@ Everything is off without the ini. To turn one off, delete its line. To uninstal
 | `keep_paks` | Keeps one view of each pak, instead of one map and unmap per file. The views stay until the game exits |
 | `uncap` | The game runs 30 ticks per second, also while a loading step only waits for ticks. This allows up to 500 during those steps, then goes back to the previous limit. `server` or `client` lifts only one |
 | `story_cache` | The game compiles the story scripts again on every load (about 4 s), although the result depends only on the scripts. This keeps the last 3 results, 32 MB each, in `%LOCALAPPDATA%\BG3LoadSpeedup` |
+| `pak_lookup` | To open a file the game asks each pak and walks its folder tree from the top. This remembers for 1 second which paks do not have the folder of the previous file. `check` asks the game anyway and logs any difference |
 | `stats_clear` | For every stats line, and every pattern it compares the line with, the game clears 130 KB and uses a fraction of it. This clears only what is read |
 
 `story_cache` compares the whole script source, the game version and Osiris.dll. After any change to the mod list the first load compiles as usual. A damaged file is ignored.

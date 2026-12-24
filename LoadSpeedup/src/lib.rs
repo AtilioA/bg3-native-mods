@@ -2,6 +2,7 @@
 
 mod files;
 mod image;
+mod lookup;
 mod paks;
 mod patch;
 mod stats;
@@ -56,6 +57,10 @@ struct Config {
     uncap: Loops,
     /// Keep compiled stories.
     story_cache: bool,
+    /// Remember which paks lack the folder of the last file.
+    pak_lookup: bool,
+    /// Check every remembered answer with the game.
+    pak_lookup_check: bool,
     /// Clear only what is needed when a stats line is split.
     stats_clear: bool,
 }
@@ -69,6 +74,10 @@ impl Config {
                 "workers" => config.workers = value.parse().ok().filter(|count| (1..=24).contains(count)),
                 "missing_folders" => config.missing_folders = value == "1",
                 "keep_paks" => config.keep_paks = value == "1",
+                "pak_lookup" => {
+                    config.pak_lookup = matches!(value, "1" | "check");
+                    config.pak_lookup_check = value == "check";
+                }
                 "stats_clear" => config.stats_clear = value == "1",
                 "story_cache" => config.story_cache = value == "1",
                 "uncap" => {
@@ -133,6 +142,12 @@ unsafe fn start(dll: &Path) {
         if config.story_cache {
             log(format_args!("story_cache: {:?}", story::install(base)));
         }
+        if config.pak_lookup {
+            log(format_args!(
+                "pak_lookup: {:?}",
+                lookup::install(base, config.pak_lookup_check)
+            ));
+        }
         if config.stats_clear {
             log(format_args!("stats_clear: {:?}", stats::install(base)));
         }
@@ -170,10 +185,14 @@ mod tests {
                 client: true,
             },
             story_cache: true,
+            pak_lookup: true,
+            pak_lookup_check: false,
             stats_clear: true,
         };
         assert_eq!(
-            Config::parse("workers = 12\r\nmissing_folders=1\r\nkeep_paks=1\r\nuncap=1\nstory_cache=1\nstats_clear=1"),
+            Config::parse(
+                "workers = 12\r\nmissing_folders=1\r\nkeep_paks=1\r\nuncap=1\nstory_cache=1\nstats_clear=1\npak_lookup=1"
+            ),
             all
         );
     }
