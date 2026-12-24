@@ -114,6 +114,14 @@ mod tests {
         unsafe {
             let base = LoadLibraryExW(path.as_ptr(), ptr::null_mut(), DONT_RESOLVE_DLL_REFERENCES) as usize;
             assert!(supported(base));
+            crate::story::install(base).unwrap();
+            crate::story::install(base).unwrap_err();
+            let loops = crate::ticks::Loops {
+                server: true,
+                client: true,
+            };
+            crate::ticks::install(base, loops).unwrap();
+            crate::ticks::install(base, loops).unwrap_err();
             assert!(set_workers(base, 12));
             assert_eq!(ptr::read((base + WORKER_LIMIT + 1) as *const u8), 12);
             assert!(!set_workers(base, 12), "only the original code is accepted");

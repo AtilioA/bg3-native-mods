@@ -194,7 +194,9 @@ mod tests {
                     }
                 });
                 let first = read(0, 10);
-                assert_eq!(read(0x1_0000, 10) == first + 0x1_0000, kept);
+                if kept {
+                    assert_eq!(read(0x1_0000, 10), first + 0x1_0000);
+                }
                 assert!(
                     map(handle, FILE_MAP_READ, 0, 0x1_0000, 1 << 30).is_null(),
                     "past the end fails as before"

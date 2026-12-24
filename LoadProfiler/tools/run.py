@@ -15,12 +15,14 @@ import sys
 import threading
 import time
 
+import trigger
+
 OUT = pathlib.Path(__file__).parents[1] / "out"
 BIN = pathlib.Path(r"C:\Program Files (x86)\Steam\steamapps\common\Baldurs Gate 3\bin")
 SAVES = pathlib.Path.home() / "AppData/Local/Larian Studios/Baldur's Gate 3/PlayerProfiles/Public/Savegames/Story"
 LINK_TIME = 0x6AFDB17E
-# global pointer, offset of the state machine
-SIDES = {"client": (0x5FDB270, 0x90), "server": (0x5FF13F0, 0xA0)}
+# global pointer, offset of the state machine, offset of its state
+SIDES = {"client": (0x5FDB270, 0x90, 0x08), "server": (0x5FF13F0, 0xA0, 0x10)}
 NAMES = {
     "client": [
         "Unknown",
@@ -118,10 +120,10 @@ class Game:
         return True
 
     def state(self, side):
-        at, offset = SIDES[side]
+        at, offset, field = SIDES[side]
         owner = self.read(self.base + at, 8)
         machine = owner and any(owner) and self.read(int.from_bytes(owner, "little") + offset, 8)
-        value = machine and any(machine) and self.read(int.from_bytes(machine, "little") + 0x10, 4)
+        value = machine and any(machine) and self.read(int.from_bytes(machine, "little") + field, 4)
         if not value:
             return None
         number = int.from_bytes(value, "little")
@@ -138,10 +140,10 @@ class Game:
                         self.log.append([round(time.time() - self.created, 3), side, state])
             time.sleep(0.005)
 
-    def wait(self, side, state, timeout, after=0):
+    def wait(self, side, state, timeout):
         limit = time.time() + timeout
         while time.time() < limit:
-            for row in self.log[after:]:
+            for row in list(self.log):
                 if row[1:] == [side, state]:
                     return row[0]
             assert any(pid == self.pid for _, pid in games()), "the game closed"
@@ -160,7 +162,11 @@ def main():
     ap.add_argument("--hold", type=float, default=3, help="seconds to stay in each reached state")
     args = ap.parse_args()
     assert not games(), "a game is already running; it is not ours"
-    start = "([wmiclass]'Win32_Process').Create('explorer.exe steam://rungameid/1086940') | Out-Null"
+    command = f'"{BIN / "bg3_dx11.exe"}" --skip-launcher -modded 1 -stats 0'
+    if args.save:
+        assert (SAVES / args.save).is_dir(), "no such save"
+    # Started by WMI so the game is not a child of this script.
+    start = f"([wmiclass]'Win32_Process').Create('{command}', '{BIN}') | Out-Null"
     subprocess.run(["powershell", "-NoProfile", "-c", start], check=True)
     limit = time.time() + 90
     while not (found := games()):
@@ -174,26 +180,21 @@ def main():
         row[file] = digest(BIN / file)
     threading.Thread(target=game.watch, daemon=True).start()
     try:
-        row["menu"] = game.wait("client", "Menu", 240)
-        time.sleep(args.hold)
+        row["menu"] = game.wait("client", "Menu", 90)
         if args.save:
-            import game as play
-
-            limit = time.time() + 90
-            while play.client_state() != "Menu":
-                assert time.time() < limit, "the console did not connect"
-                time.sleep(1)
-            mark = len(game.log)
-            row["outcome"] = play.load(SAVES, args.save, None, 240)["outcome"]
-            running = game.wait("client", "Running", 60, mark)
-            row["load"] = round(running - game.log[mark][0], 3)
             time.sleep(args.hold)
+            row["loaded"] = trigger.load(pid, args.save.split("__")[-1])
+            start = game.wait("client", "StartServer", 20)
+            row["load"] = round(game.wait("client", "Running", 90) - start, 3)
+        time.sleep(args.hold)
     except Exception as error:  # noqa: BLE001 - recorded, and the game is still closed
         row["error"] = repr(error)
     finally:
         game.done = True
         row["states"] = game.log
         subprocess.run(["taskkill", "/f", "/pid", str(pid)], check=False, capture_output=True)
+        while any(found == pid for _, found in games()):
+            time.sleep(0.2)
         OUT.mkdir(exist_ok=True)
         with (OUT / "runs.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(row) + "\n")

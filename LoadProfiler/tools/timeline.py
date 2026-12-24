@@ -33,6 +33,25 @@ JOBS = {
     "story from save": (0x2AABA50, "48895c24", ""),
     "story from module a": (0x2AAFC90, "48895c24", ""),
     "story from module b": (0x2AAF8F0, "48895c24", ""),
+    "story generate": (0x2AAC6E0, "48895c24", ""),
+    "story merge": (0x2AAC030, "48895c24", ""),
+    "story compile+save": (0x3822BC0, "48895c24", ""),
+    "story saved state": (0x3821070, "48895c24", ""),
+    "story reset": (0x3821490, "48895c24", ""),
+    "story types": (0x2AA7B10, "48895c24", ""),
+    "story events": (0x2AA8900, "48895c24", ""),
+    "story header": (0x2AA9710, "48895c24", ""),
+}
+# Osiris.dll exports: name, start of the mangled name
+OSIRIS = {
+    "osiris compile": "?Compile@COsiris@@",
+    "osiris load": "?Load@COsiris@@",
+    "osiris save": "?Save@COsiris@@",
+    "osiris prepare merge": "?PrepareMerge@COsiris@@",
+    "osiris merge": "?Merge@COsiris@@",
+    "osiris patch": "?ApplyPatchFile@COsiris@@",
+    "osiris init": "?InitGame@COsiris@@",
+    "osiris delete all": "?DeleteAllData@COsiris@@",
 }
 # Called very often: only counted and summed, in native code.
 CALLS = {"server wait": (0x4122C60, "40534883")}
@@ -44,7 +63,7 @@ FILES = {
 }
 
 JS = r"""
-const [moduleName, jobs, calls] = CONFIG;
+const [moduleName, jobs, calls, osiris] = CONFIG;
 const m = Process.getModuleByName(moduleName), at = r => m.base.add(r);
 for (const [name, [rva, bytes]] of [...Object.entries(jobs), ...Object.entries(calls)]) {
   const got = Array.from(new Uint8Array(at(rva).readByteArray(4))).map(b => b.toString(16).padStart(2, '0')).join('');
@@ -65,6 +84,14 @@ for (const [name, [rva, , how]] of Object.entries(jobs)) {
   Interceptor.attach(at(rva), {
     onEnter(a) { this.what = how ? describe[how](a) : ''; this.t = now(); },
     onLeave() { send([name, this.what, this.threadId, this.t, now()]); },
+  });
+}
+const dll = Process.findModuleByName('Osiris.dll');
+if (dll) for (const [name, start] of Object.entries(osiris)) {
+  const found = dll.enumerateExports().find(e => e.name.startsWith(start));
+  Interceptor.attach(found.address, {
+    onEnter() { this.t = now(); },
+    onLeave(result) { send([name, 'returned ' + (result.toInt32() & 255), this.threadId, this.t, now()]); },
   });
 }
 const table = Memory.alloc(16 * 64);
@@ -109,7 +136,7 @@ def main():
     session = frida.attach(pid)
     events, errors, ended = [], [], []
     session.on("detached", lambda *reason: ended.append(str(reason[0])))
-    script = session.create_script(JS.replace("CONFIG", json.dumps([args.module, JOBS, calls])))
+    script = session.create_script(JS.replace("CONFIG", json.dumps([args.module, JOBS, calls, OSIRIS])))
     script.on("message", lambda m, _: events.append(m["payload"]) if m["type"] == "send" else errors.append(m))
     script.load()
     x = script.exports_sync
@@ -122,9 +149,11 @@ def main():
             totals.append([x.now() - zero, x.totals()])
         except frida.InvalidOperationError:
             break
-    if not ended:
+    try:
         x.stop()
         session.detach()
+    except (frida.InvalidOperationError, frida.TransportError):
+        pass  # the game closed first
     rows = sorted(([n, w, t, a - zero, b - zero] for n, w, t, a, b in events), key=lambda r: r[3])
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump({"jobs": rows, "totals": totals, "errors": errors, "ended": ended}, f)

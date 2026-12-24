@@ -1,0 +1,277 @@
+//! With mods that contain Osiris goals, the game compiles the complete story again on every load, saves the result to
+//! a file, and deletes everything else from that step. The same source always gives the same file, so this keeps it.
+
+use core::{ffi::c_void, mem, ptr, slice};
+use std::{
+    env,
+    ffi::OsString,
+    fs, io,
+    os::windows::ffi::OsStringExt,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
+    time::{Instant, SystemTime},
+};
+
+use windows_sys::Win32::System::{
+    Diagnostics::Debug::IMAGE_NT_HEADERS64, LibraryLoader::GetModuleHandleW, SystemServices::IMAGE_DOS_HEADER,
+};
+
+use crate::patch::{self, Redirect};
+
+/// `void (Story*, const std::wstring& source, const std::wstring& log)`: compiles, and writes `source` + `.osi`.
+type Compile = unsafe extern "system" fn(*const c_void, *const c_void, *const c_void);
+
+const COMPILE: usize = 0x382_2bc0;
+const CALL: usize = 0x2aa_d862;
+/// Offset of the `COsiris` pointer in the first argument. Without one, the game does nothing.
+const OSIRIS: usize = 0x10;
+/// Compiled stories to keep, about 32 MB each: one for every set of mods in use.
+const KEEP: usize = 3;
+/// Changes when the format of the cache changes.
+const VERSION: &[u8] = b"LoadSpeedup story 1";
+
+static BASE: AtomicUsize = AtomicUsize::new(0);
+
+/// # Safety
+/// `base` must be the supported executable, and its code must not have started.
+pub(crate) unsafe fn install(base: usize) -> Result<(), patch::Error> {
+    BASE.store(base, Ordering::Relaxed);
+    // SAFETY: same signature (caller for the rest).
+    unsafe {
+        patch::redirect(&[Redirect {
+            at: base.wrapping_add(CALL),
+            expected: base.wrapping_add(COMPILE),
+            replacement: compile as *const () as usize,
+        }])
+    }
+}
+
+/// Reads the game's `std::wstring`: 8 units inline or a pointer, then length and capacity as `u32`.
+///
+/// # Safety
+/// `string` must point at one.
+unsafe fn read_path(string: *const c_void) -> PathBuf {
+    // SAFETY: as described above.
+    let units = unsafe {
+        let length = ptr::read(string.byte_add(0x10).cast::<u32>());
+        let capacity = ptr::read(string.byte_add(0x14).cast::<u32>());
+        let start = if capacity > 7 {
+            ptr::read(string.cast::<*const u16>())
+        } else {
+            string.cast()
+        };
+        slice::from_raw_parts(start, length as usize)
+    };
+    OsString::from_wide(units).into()
+}
+
+/// Link time and size of the loaded Osiris.dll.
+fn osiris_build() -> Option<[u32; 2]> {
+    let name: Vec<u16> = "Osiris.dll\0".encode_utf16().collect();
+    // SAFETY: a loaded module starts with its headers, and the game never unloads this one.
+    unsafe {
+        let base = GetModuleHandleW(name.as_ptr()).cast_const();
+        if base.is_null() {
+            return None;
+        }
+        let dos = ptr::read(base.cast::<IMAGE_DOS_HEADER>());
+        let headers = base.byte_add(usize::try_from(dos.e_lfanew).ok()?);
+        let headers = ptr::read_unaligned(headers.cast::<IMAGE_NT_HEADERS64>());
+        Some([headers.FileHeader.TimeDateStamp, headers.OptionalHeader.SizeOfImage])
+    }
+}
+
+/// Identifies the compiler and its input.
+fn key(source: &Path, compiler: [u32; 2]) -> io::Result<blake3::Hash> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(VERSION);
+    for part in compiler {
+        hasher.update(&part.to_le_bytes());
+    }
+    hasher.update(&fs::read(source)?);
+    Ok(hasher.finalize())
+}
+
+fn output(source: &Path) -> PathBuf {
+    let mut path = source.as_os_str().to_owned();
+    path.push(".osi");
+    path.into()
+}
+
+/// Puts a kept story where the game expects it. False if there is none, or it is damaged.
+fn restore(folder: &Path, key: &blake3::Hash, target: &Path) -> io::Result<bool> {
+    let path = folder.join(format!("{key}.osi"));
+    let kept = match fs::read(&path) {
+        Ok(kept) => kept,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    // The last 32 bytes are the hash of the rest.
+    let Some((story, hash)) = kept.split_last_chunk::<32>() else {
+        return Ok(false);
+    };
+    if blake3::hash(story) != *hash {
+        return Ok(false);
+    }
+    fs::write(target, story)?;
+    // Marks it as recently used.
+    let _ = fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_modified(SystemTime::now()));
+    Ok(true)
+}
+
+fn keep(folder: &Path, key: &blake3::Hash, compiled: &Path) -> io::Result<()> {
+    let mut story = fs::read(compiled)?;
+    if !story.starts_with(b"\0Osiris save file") {
+        return Err(io::Error::other("not a compiled story"));
+    }
+    let hash = blake3::hash(&story);
+    story.extend_from_slice(hash.as_bytes());
+    fs::create_dir_all(folder)?;
+    let partial = folder.join("partial");
+    fs::write(&partial, story)?;
+    fs::rename(partial, folder.join(format!("{key}.osi")))?;
+    let mut kept: Vec<_> = fs::read_dir(folder)?
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let ours = Path::new(&entry.file_name()).extension()? == "osi";
+            ours.then_some((entry.metadata().ok()?.modified().ok()?, entry.path()))
+        })
+        .collect();
+    kept.sort_unstable_by(|a, b| b.cmp(a));
+    for (_, path) in kept.into_iter().skip(KEEP) {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).ok()?.modified().ok()
+}
+
+/// Runs `original` only if there is no kept story for this source.
+fn cached(folder: &Path, source: &Path, compiler: [u32; 2], original: impl FnOnce()) {
+    let started = Instant::now();
+    let target = output(source);
+    let before = match key(source, compiler) {
+        Ok(key) => key,
+        Err(error) => {
+            crate::log(format_args!("story: cannot read the source: {error}"));
+            return original();
+        }
+    };
+    match restore(folder, &before, &target) {
+        Ok(true) => {
+            crate::log(format_args!("story: reused in {} ms", started.elapsed().as_millis()));
+            return;
+        }
+        Ok(false) => {}
+        Err(error) => crate::log(format_args!("story: cannot use the kept one: {error}")),
+    }
+    let old = modified(&target);
+    original();
+    // Keep it only if the compiler wrote a new file, and nothing edited the source while it ran.
+    if modified(&target) == old || key(source, compiler).ok() != Some(before) {
+        crate::log(format_args!("story: compiled, not kept"));
+        return;
+    }
+    let result = keep(folder, &before, &target);
+    crate::log(format_args!(
+        "story: compiled in {} ms, kept: {result:?}",
+        started.elapsed().as_millis()
+    ));
+}
+
+unsafe extern "system" fn compile(story: *const c_void, source: *const c_void, log: *const c_void) {
+    let function = BASE.load(Ordering::Relaxed).wrapping_add(COMPILE);
+    // SAFETY: the unmodified function of the supported build, with the game's arguments.
+    let original = || unsafe { mem::transmute::<usize, Compile>(function)(story, source, log) };
+    // SAFETY: the first argument is a story, the second a string.
+    let (osiris, source) = unsafe { (ptr::read(story.byte_add(OSIRIS).cast::<usize>()), read_path(source)) };
+    // The same function also builds stories for mod authors. There the result stays in use, so leave it alone.
+    let for_loading = source.components().any(|part| part.as_os_str() == "Temp");
+    match (osiris, for_loading, osiris_build(), env::var_os("LOCALAPPDATA")) {
+        (1.., true, Some(compiler), Some(root)) => {
+            cached(&Path::new(&root).join("BG3LoadSpeedup"), &source, compiler, original);
+        }
+        _ => original(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, process, thread, time::Duration};
+
+    #[test]
+    fn compiles_once_per_source() {
+        let root = env::temp_dir().join(format!("load-speedup-story-{}", process::id()));
+        let (folder, source) = (root.join("cache"), root.join("story.div"));
+        fs::create_dir_all(&root).unwrap();
+        let runs = Cell::new(0);
+        let story = |text: &str| [b"\0Osiris save file ", text.as_bytes()].concat();
+        let load = |text: &str, compiler: u32, writes: bool, edits: bool| {
+            fs::write(&source, text).unwrap();
+            let before = runs.get();
+            cached(&folder, &source, [compiler, 0], || {
+                runs.set(runs.get() + 1);
+                thread::sleep(Duration::from_millis(20));
+                if edits {
+                    fs::write(&source, format!("{text} edited")).unwrap();
+                }
+                if writes {
+                    fs::write(output(&source), story(text)).unwrap();
+                }
+            });
+            if writes {
+                assert_eq!(fs::read(output(&source)).unwrap(), story(text));
+            }
+            runs.get() > before
+        };
+        assert!(load("a", 1, true, false));
+        assert!(!load("a", 1, true, false), "reused");
+        assert!(load("b", 1, true, false), "other source");
+        assert!(!load("a", 1, true, false), "and back");
+        assert!(load("a", 2, true, false), "other compiler");
+        assert!(load("fails", 1, false, false));
+        assert!(load("fails", 1, false, false), "a failed compile is not kept");
+        assert!(load("edited", 1, true, true));
+        assert!(load("edited", 1, true, true), "an edited source is not kept");
+        for text in ["c", "d", "e"] {
+            assert!(load(text, 1, true, false));
+        }
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), KEEP);
+        assert!(!load("e", 1, true, false));
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            let mut bytes = fs::read(&path).unwrap();
+            bytes[3] ^= 1;
+            fs::write(path, bytes).unwrap();
+        }
+        assert!(load("e", 1, true, false), "a damaged file is not used");
+        assert!(!load("e", 1, true, false));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reads_game_strings() {
+        let long: Vec<u16> = r"C:\Temp\Story\s.div".encode_utf16().collect();
+        let mut string = [0_u8; 24];
+        string[..8].copy_from_slice(&(long.as_ptr() as usize).to_le_bytes());
+        string[16] = u8::try_from(long.len()).unwrap();
+        string[20] = 23;
+        // SAFETY: built as the game lays them out.
+        let path = unsafe { read_path(string.as_ptr().cast()) };
+        assert_eq!(path, Path::new(r"C:\Temp\Story\s.div"));
+        let mut string = [0_u8; 24];
+        string[0] = b'a';
+        string[2] = b'b';
+        string[16] = 2;
+        string[20] = 7;
+        // SAFETY: as above.
+        let path = unsafe { read_path(string.as_ptr().cast()) };
+        assert_eq!(path, Path::new("ab"));
+    }
+}

@@ -1,4 +1,4 @@
-"""Compare LoadSpeedup settings in the real game. Usage: ab.py ROUNDS SAVE_FOLDER VARIANT... | ab.py --restore
+"""Compare LoadSpeedup settings in the real game. Usage: ab.py ROUNDS SAVE_FOLDER|- VARIANT... | ab.py --restore
 
 A variant is `off` or switches joined by commas, such as `workers=12` or `missing_folders=1,keep_paks=1`. The DLL is
 installed for every variant, so `off` measures the DLL doing nothing. Variants alternate and their order flips each
@@ -13,6 +13,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import time
 
 import run
 
@@ -27,8 +28,15 @@ def restore(target=run.BIN):
     saved = BACKUP / HACK
     if not saved.exists():
         return
-    for name in OURS:
-        (target / name).unlink(missing_ok=True)
+    for attempt in range(20):  # Windows can keep a DLL locked for a moment after the game is gone
+        try:
+            for name in OURS:
+                (target / name).unlink(missing_ok=True)
+            break
+        except PermissionError:
+            if attempt == 19:
+                raise
+            time.sleep(0.5)
     shutil.copy2(saved, target / HACK)
     assert (target / HACK).read_bytes() == saved.read_bytes()
     saved.unlink()
@@ -62,7 +70,9 @@ def main():
                 text = "" if variant == "off" else variant.replace(",", "\n")
                 (run.BIN / OURS[1]).write_text(text, encoding="ascii")
                 here = pathlib.Path(__file__).parent
-                command = [sys.executable, str(here / "run.py"), variant, "--save", save]
+                command = [sys.executable, str(here / "run.py"), variant, "--hold", "2"]
+                if save != "-":
+                    command += ["--save", save]
                 failed = subprocess.run(command, check=False, stdout=subprocess.DEVNULL).returncode
                 row = json.loads((run.OUT / "runs.jsonl").read_text(encoding="utf-8").splitlines()[-1])
                 log = run.BIN / OURS[2]
@@ -76,7 +86,7 @@ def main():
         for variant in variants:
             mine = [row for row in rows if row["label"] == variant]
             for key in ("menu", "load"):
-                values = sorted(row[key] for row in mine)
+                values = sorted(row[key] for row in mine if key in row)
                 if values:
                     print(f"{variant:32} {key}: median {statistics.median(values):.2f} s, all {values}")
 

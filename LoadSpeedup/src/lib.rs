@@ -3,6 +3,10 @@
 mod files;
 mod image;
 mod paks;
+mod patch;
+mod stats;
+mod story;
+mod ticks;
 
 use core::{ffi::c_void, ptr};
 use std::{
@@ -26,6 +30,8 @@ use windows_sys::{
     core::BOOL,
 };
 
+use ticks::Loops;
+
 static LOG: OnceLock<Mutex<File>> = OnceLock::new();
 
 /// Writes one line to `LoadSpeedup.log`.
@@ -38,6 +44,7 @@ fn log(text: fmt::Arguments<'_>) {
 
 /// The experiments that are on.
 #[derive(Debug, Default, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "independent switches")]
 struct Config {
     /// Upper limit for each worker pool; the game uses 6.
     workers: Option<u8>,
@@ -45,6 +52,12 @@ struct Config {
     missing_folders: bool,
     /// Keep paks mapped, instead of mapping and unmapping every file in them.
     keep_paks: bool,
+    /// Lift the limit of ticks per second while a loading step waits.
+    uncap: Loops,
+    /// Keep compiled stories.
+    story_cache: bool,
+    /// Clear only what is needed when a stats line is split.
+    stats_clear: bool,
 }
 
 impl Config {
@@ -56,6 +69,14 @@ impl Config {
                 "workers" => config.workers = value.parse().ok().filter(|count| (1..=24).contains(count)),
                 "missing_folders" => config.missing_folders = value == "1",
                 "keep_paks" => config.keep_paks = value == "1",
+                "stats_clear" => config.stats_clear = value == "1",
+                "story_cache" => config.story_cache = value == "1",
+                "uncap" => {
+                    config.uncap = Loops {
+                        server: matches!(value, "1" | "server"),
+                        client: matches!(value, "1" | "client"),
+                    };
+                }
                 _ => {}
             }
         }
@@ -106,6 +127,15 @@ unsafe fn start(dll: &Path) {
         if config.keep_paks {
             log(format_args!("keep_paks: {}", paks::install(base)));
         }
+        if config.uncap != Loops::default() {
+            log(format_args!("uncap: {:?}", ticks::install(base, config.uncap)));
+        }
+        if config.story_cache {
+            log(format_args!("story_cache: {:?}", story::install(base)));
+        }
+        if config.stats_clear {
+            log(format_args!("stats_clear: {:?}", stats::install(base)));
+        }
     }
 }
 
@@ -135,9 +165,15 @@ mod tests {
             workers: Some(12),
             missing_folders: true,
             keep_paks: true,
+            uncap: Loops {
+                server: true,
+                client: true,
+            },
+            story_cache: true,
+            stats_clear: true,
         };
         assert_eq!(
-            Config::parse("workers = 12\r\nmissing_folders=1\r\nkeep_paks=1\r\n"),
+            Config::parse("workers = 12\r\nmissing_folders=1\r\nkeep_paks=1\r\nuncap=1\nstory_cache=1\nstats_clear=1"),
             all
         );
     }
