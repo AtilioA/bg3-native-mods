@@ -6,10 +6,12 @@ Measured on one PC with about 46 active mods and MinimalMainMenu, 3 runs each, m
 
 | | Without | With all switches |
 |---|---|---|
-| Start until the main menu | 20.9 s | 14.8 s, with the UISwitchCache from this branch |
-| Load a save from the menu | 29.6-31.9 s | 18.8 s |
+| Start until the main menu | 20.9 s | 13.3 s, with the UISwitchCache from this branch |
+| Load a save from the menu | 29.6-31.9 s | 19.0 s |
 
-UISwitchCache 1.0.0 itself adds 1.2 s to the start, so with that version expect about 16 s.
+The right column is without `skip_textures`, which had only one load so far: 16.9 s, against 21.4 s in the load right after it without the switch.
+
+UISwitchCache 1.0.0 itself adds 1.2 s to the start, so with that version expect about 14.5 s.
 
 ## Install
 
@@ -23,6 +25,9 @@ uncap=1
 story_cache=1
 stats_clear=1
 pak_lookup=1
+dlss_thread=1
+strings=1
+skip_textures=1
 ```
 
 Everything is off without the ini. To turn one off, delete its line. To uninstall, delete both files and `%LOCALAPPDATA%\BG3LoadSpeedup`. `LoadSpeedup.log` shows which switches took effect.
@@ -37,6 +42,9 @@ Everything is off without the ini. To turn one off, delete its line. To uninstal
 | `uncap` | The game runs 30 ticks per second, also while a loading step only waits for ticks. This allows up to 500 during those steps, then goes back to the previous limit. `server` or `client` lifts only one |
 | `story_cache` | The game compiles the story scripts again on every load (about 4 s), although the result depends only on the scripts. This keeps the last 3 results, 32 MB each, in `%LOCALAPPDATA%\BG3LoadSpeedup` |
 | `pak_lookup` | To open a file the game asks each pak and walks its folder tree from the top. This remembers for 1 second which paks do not have the folder of the previous file. `check` asks the game anyway and logs any difference |
+| `dlss_thread` | Starts NVIDIA DLSS (about 2.2 s) on another thread. Whatever needs it waits until it is ready |
+| `strings` | The game keeps about 1.5 million names in 65535 chains. This remembers up to 16 entries of each chain, so a search starts near its target. Those names are never freed |
+| `skip_textures` | Loading screens wait until nothing has streamed in for 7 steps in a row, virtual textures included, and those stream all the time. This leaves them out, as the game itself does for teleports. Surfaces may be blurry for a moment |
 | `stats_clear` | For every stats line, and every pattern it compares the line with, the game clears 130 KB and uses a fraction of it. This clears only what is read |
 
 `story_cache` compares the whole script source, the game version and Osiris.dll. After any change to the mod list the first load compiles as usual. A damaged file is ignored.

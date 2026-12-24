@@ -122,6 +122,10 @@ mod tests {
             };
             crate::ticks::install(base, loops).unwrap();
             crate::ticks::install(base, loops).unwrap_err();
+            for install in [crate::strings::install, crate::streaming::install, crate::dlss::install] {
+                install(base).unwrap();
+                install(base).unwrap_err();
+            }
             assert!(set_workers(base, 12));
             assert_eq!(ptr::read((base + WORKER_LIMIT + 1) as *const u8), 12);
             assert!(!set_workers(base, 12), "only the original code is accepted");

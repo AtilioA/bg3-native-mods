@@ -17,6 +17,11 @@ Medians of 3 runs, all values in brackets. "Six" is every switch except `pak_loo
 | C | six + UI fix | 15.68 [15.60, 15.68, 15.75] | 18.12 [18.01, 18.12, 18.97] |
 | D | six + UI fix | 15.96 [15.64, 15.96, 16.14] | 19.20 [18.28, 19.20, 19.98] |
 | D | all + UI fix | **14.80** [14.56, 14.80, 14.92] | **18.77** [18.43, 18.77, 19.88] |
+| E | all of D + UI fix | 15.79 [15.56, 15.79, 16.08] | 19.29 [18.90, 19.29, 20.40] |
+| E | and `dlss_thread`, `strings` | **13.31** [12.96, 13.31, 13.64] | 18.97 [18.79, 18.97, 19.83] |
+| E | and `lua_gc` (removed) | 12.88 [12.60, 12.88, 13.57] | 18.45 [18.15, 18.45, 19.64] |
+
+In session E only the boot gain of `dlss_thread` + `strings` is larger than the spread; the two were not timed apart. `skip_textures` had one load only: 16.93 s, and 21.45 s in the next run without it. The wait from client PrepareRunning to server Running was 1.31 s and 3.99 s.
 
 Loading the same save again from the running game: 24.3 s off, 16.7 s with six + UI fix (1 run each). Single switches were not timed with 3 runs each, only in these groups.
 
@@ -49,6 +54,8 @@ Conditions: `tools/ab.py`, runs alternating, startup speedhack at normal speed, 
 - **Story.** `0x3822bc0` compiles `Temp\Story` sources to a `.osi`. Two runs gave the same source byte for byte, and results that differ only in 3 bytes of clock time in the header. With a kept result, the merged story files were identical to the original ones.
 - **Stats.** `0x3c71690` splits a line into 32 slots of 4 KB, clears all of them first, and is called again for every pattern (`0x3c71a10`). All 15 callers read the slots only as text. The game's own function gave the same result for all 198,767 lines of the vanilla stats files with and without the change.
 - **Pak lookup.** `0x4141060` asks every pak, and `0x4183730` walks its tree by folder name. With `pak_lookup=check`, 8 million answers in a boot and a load matched the game's, for two saves.
+- **End of the wait.** In PrepareRunning (`0x424efe0`) the client asks `0x3d01a10` every tick and reports ready after at least 0.5 s and 7 ticks in a row without streaming, or after 20 s. In one watched load everything but virtual textures (Granite, flag at resource manager `+0xbe3`) was done after 1.2 s; that flag kept resetting the count until 4.1 s. Callers for teleports and cutscenes pass `0x105`, which leaves virtual textures out. Without the mod this wait takes about 8.6 s, at 30 ticks per second.
+- **Names.** `0x4195070` finds or adds a name in the table at `*0x604c320 + 0xc600`: 65535 chains sorted by hash, 1.27 million names in the menu, 1.47 million after a load, so 20 or more per chain. It took 3.5 s of CPU over a boot and a load, on all threads. With `strings` the table had no unsorted chain and no duplicate, in the menu and after a load.
 - **Mods.** The extender log, without times and addresses, has the same lines with and without LoadSpeedup in 3 loads each.
 
 ### Outside this mod

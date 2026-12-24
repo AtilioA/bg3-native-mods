@@ -1,12 +1,16 @@
 //! Baldur's Gate 3 native mod: loading experiments. Each has a switch in `LoadSpeedup.ini`, off by default.
 
+mod dlss;
 mod files;
 mod image;
 mod lookup;
 mod paks;
 mod patch;
+mod state;
 mod stats;
 mod story;
+mod streaming;
+mod strings;
 mod ticks;
 
 use core::{ffi::c_void, ptr};
@@ -61,6 +65,12 @@ struct Config {
     pak_lookup: bool,
     /// Check every remembered answer with the game.
     pak_lookup_check: bool,
+    /// Start DLSS on another thread.
+    dlss_thread: bool,
+    /// Remember entries of the game's name table.
+    strings: bool,
+    /// Do not wait for virtual textures behind loading screens.
+    skip_textures: bool,
     /// Clear only what is needed when a stats line is split.
     stats_clear: bool,
 }
@@ -78,6 +88,9 @@ impl Config {
                     config.pak_lookup = matches!(value, "1" | "check");
                     config.pak_lookup_check = value == "check";
                 }
+                "dlss_thread" => config.dlss_thread = value == "1",
+                "strings" => config.strings = value == "1",
+                "skip_textures" => config.skip_textures = value == "1",
                 "stats_clear" => config.stats_clear = value == "1",
                 "story_cache" => config.story_cache = value == "1",
                 "uncap" => {
@@ -127,6 +140,7 @@ unsafe fn start(dll: &Path) {
     log(format_args!("{config:?}"));
     // SAFETY: the supported executable, before its code runs (caller).
     unsafe {
+        state::install(base);
         if let Some(count) = config.workers {
             log(format_args!("workers: {}", image::set_workers(base, count)));
         }
@@ -147,6 +161,15 @@ unsafe fn start(dll: &Path) {
                 "pak_lookup: {:?}",
                 lookup::install(base, config.pak_lookup_check)
             ));
+        }
+        if config.dlss_thread {
+            log(format_args!("dlss_thread: {:?}", dlss::install(base)));
+        }
+        if config.strings {
+            log(format_args!("strings: {:?}", strings::install(base)));
+        }
+        if config.skip_textures {
+            log(format_args!("skip_textures: {:?}", streaming::install(base)));
         }
         if config.stats_clear {
             log(format_args!("stats_clear: {:?}", stats::install(base)));
@@ -187,11 +210,14 @@ mod tests {
             story_cache: true,
             pak_lookup: true,
             pak_lookup_check: false,
+            dlss_thread: true,
+            strings: true,
+            skip_textures: true,
             stats_clear: true,
         };
         assert_eq!(
             Config::parse(
-                "workers = 12\r\nmissing_folders=1\r\nkeep_paks=1\r\nuncap=1\nstory_cache=1\nstats_clear=1\npak_lookup=1"
+                "workers = 12\r\nmissing_folders=1\r\nkeep_paks=1\r\nuncap=1\nstory_cache=1\nstats_clear=1\npak_lookup=1\ndlss_thread=1\nstrings=1\nskip_textures=1"
             ),
             all
         );

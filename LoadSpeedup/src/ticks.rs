@@ -1,10 +1,13 @@
 //! The game limits its client and server loops to a fixed number of ticks per second, also while a loading step is
 //! only waiting for a number of ticks. This makes ticks much shorter for exactly those steps.
 
-use core::{ffi::c_void, mem, ptr};
+use core::{ffi::c_void, mem};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
-use crate::patch::{self, Redirect};
+use crate::{
+    patch::{self, Redirect},
+    state::{client_state, client_waits, server_works},
+};
 
 /// `void (Limiter*)`: waits for the rest of the tick.
 type Limit = unsafe extern "system" fn(*mut c_void);
@@ -12,10 +15,6 @@ type Limit = unsafe extern "system" fn(*mut c_void);
 const LIMIT: usize = 0x412_2c60;
 const SERVER_CALL: usize = 0x5e_4ed7;
 const CLIENT_CALL: usize = 0x3f7_75c9;
-/// Global pointer to the client, its state machine, and the state in that.
-const CLIENT: usize = 0x5fd_b270;
-const CLIENT_MACHINE: usize = 0x90;
-const CLIENT_STATE: usize = 0x08;
 /// `i64`: microseconds per tick.
 const PERIOD: usize = 0x18;
 /// Not 0: the limiter then skips measuring time as well, so fades never end and the load hangs.
@@ -51,34 +50,6 @@ pub(crate) unsafe fn install(base: usize, loops: Loops) -> Result<(), patch::Err
     }
     // SAFETY: same signature (caller for the rest).
     unsafe { patch::redirect(&calls) }
-}
-
-/// The client's game state, 0 if there is none yet.
-fn client_state() -> u32 {
-    let base = BASE.load(Ordering::Relaxed);
-    // SAFETY: the global of the supported build. The client and its state machine live until the game exits.
-    unsafe {
-        let client = ptr::read_volatile(base.wrapping_add(CLIENT) as *const usize);
-        if client == 0 {
-            return 0;
-        }
-        let machine = ptr::read_volatile(client.wrapping_add(CLIENT_MACHINE) as *const usize);
-        if machine == 0 {
-            return 0;
-        }
-        ptr::read_volatile(machine.wrapping_add(CLIENT_STATE) as *const u32)
-    }
-}
-
-/// The client only waits: network setup, Idle, `LoadMenu`, `SwapLevel`, the unload steps, `PrepareRunning`,
-/// `StartLoading`, `StopLoading`, `StartServer`.
-const fn client_waits(state: u32) -> bool {
-    matches!(state, 3..=6 | 9 | 13..=15 | 17 | 22..=24)
-}
-
-/// As above, and `LoadLevel` and `LoadSession`, where the client waits for the server.
-const fn server_works(state: u32) -> bool {
-    client_waits(state) || matches!(state, 10 | 12)
 }
 
 unsafe extern "system" fn server(limiter: *mut c_void) {
@@ -128,15 +99,6 @@ fn set_period(period: &AtomicI64, lift: bool, normal: &AtomicI64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn never_lifts_the_limit_in_the_menu_or_in_play() {
-        // Menu, Paused, Running, Disconnect, Join, Save, Movie, Lobby.
-        for state in [0, 7, 16, 18, 19, 20, 21, 25, 28] {
-            assert!(!client_waits(state) && !server_works(state), "{state}");
-        }
-        assert!(server_works(12) && !client_waits(12));
-    }
 
     #[test]
     fn returns_to_the_normal_period() {

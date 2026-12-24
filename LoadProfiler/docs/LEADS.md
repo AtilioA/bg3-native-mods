@@ -10,7 +10,10 @@ RVAs as in FINDINGS.md, which has the measurements. The tables below were writte
 | New | Built: `story_cache`, `stats_clear`, `pak_lookup` |
 | B1 Merge Flags files | **Best next step for boot.** With the switches Flags still takes about 1.9 s and the next bank 0.6 s, so at most about 1.3 s is left. Higher risk: override order |
 | B7 Stats | Still 2.7 s with the switches, templates 1.7 s, so about 1 s is left |
-| Skip or delay NGX (DLSS) start | 2-2.5 s, inside NVIDIA's code. It loads `nvngx_dlssg.dll` and `nvngx_dlssd.dll`, which are in `bin` on this PC, for part of that. Not tried |
+| NGX (DLSS) start | Built: `dlss_thread`. Nothing had to wait for it in 14 runs. Open: does anything read the list of DLSS modes (renderer `+0x186`) before the thread ends? |
+| Wait for virtual textures | Built: `skip_textures`. Open: 3-run comparison, screenshots, and whether the main menu call (`0x1849b80`) matters |
+| Name table | Built: `strings` |
+| Lua garbage collection while loading | About 2.5 s of CPU, but no gain beyond the spread, for 260 MB more memory. Removed |
 | Story merge | 1 s per load, not looked into |
 | Level load | 7.5 s of flat, serial work. No single cause found |
 | S2 Fade | Not tried, 0.5 s at most |

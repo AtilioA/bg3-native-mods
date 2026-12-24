@@ -1,6 +1,6 @@
 //! Redirects `call rel32` instructions. The called functions stay untouched, so other mods can still hook them.
 
-use core::{ffi::c_void, mem, ptr};
+use core::{ffi::c_void, mem, ptr, slice};
 use std::fmt;
 
 use windows_sys::Win32::System::{
@@ -118,10 +118,10 @@ pub(crate) unsafe fn redirect(calls: &[Redirect]) -> Result<(), Error> {
     }
     for (index, &(operand, _, new)) in edits.iter().enumerate() {
         // SAFETY: the operand of a verified call instruction.
-        if !unsafe { write_code(operand, new) } {
+        if !unsafe { write_code(operand, &new.to_le_bytes()) } {
             for &(operand, old, _) in edits.iter().take(index) {
                 // SAFETY: as above; it was writable a moment ago.
-                unsafe { write_code(operand, old) };
+                unsafe { write_code(operand, &old.to_le_bytes()) };
             }
             return Err(Error::Protected(operand));
         }
@@ -129,18 +129,92 @@ pub(crate) unsafe fn redirect(calls: &[Redirect]) -> Result<(), Error> {
     Ok(())
 }
 
+/// Code to run in place of some instructions.
+pub(crate) struct Splice<'a> {
+    pub(crate) at: usize,
+    /// The instructions to replace: whole ones, at least 5 bytes, nothing jumps between them.
+    pub(crate) expected: &'a [u8],
+    /// Runs instead, then the code after the replaced instructions.
+    pub(crate) code: Vec<u8>,
+}
+
+/// Appends a call of `function`.
+pub(crate) fn call(code: &mut Vec<u8>, function: usize) {
+    // `call [rip+2]; jmp +8`, then the address.
+    code.extend([0xff, 0x15, 2, 0, 0, 0, 0xeb, 8]);
+    code.extend(function.to_le_bytes());
+}
+
+/// Replaces instructions in all places, or none.
+///
+/// # Errors
+/// As [`redirect`].
+///
 /// # Safety
-/// `at` must point at the four operand bytes of a call instruction.
-unsafe fn write_code(at: usize, operand: i32) -> bool {
+/// Every `at` must lie in mapped code of this process that no thread is running, and the new code must do what the
+/// code around it needs.
+pub(crate) unsafe fn splice(places: &[Splice<'_>]) -> Result<(), Error> {
+    for place in places {
+        // SAFETY: mapped code (caller).
+        let code = unsafe { slice::from_raw_parts(place.at as *const u8, place.expected.len()) };
+        if code != place.expected || code.len() < CALL_LEN {
+            return Err(Error::UnexpectedCode(place.at));
+        }
+    }
+    let Some(first) = places.first() else {
+        return Ok(());
+    };
+    let memory = allocate_near(first.at, PAGE).ok_or(Error::NoMemoryNearby)?;
+    let mut code = Vec::new();
+    let mut edits = Vec::with_capacity(places.len());
+    for place in places {
+        let start = memory.checked_add(code.len()).ok_or(Error::NoMemoryNearby)?;
+        let offset = call_offset(place.at, start).ok_or(Error::NoMemoryNearby)?;
+        let mut jump = vec![0xe9];
+        jump.extend(offset.to_le_bytes());
+        jump.resize(place.expected.len(), 0x90);
+        edits.push(jump);
+        code.extend(&place.code);
+        code.extend(JUMP);
+        let next = place.at.checked_add(place.expected.len());
+        code.extend(next.ok_or(Error::NoMemoryNearby)?.to_le_bytes());
+    }
+    if code.len() > PAGE {
+        return Err(Error::NoMemoryNearby);
+    }
+    let mut previous = 0;
+    // SAFETY: our own page, large enough.
+    unsafe {
+        ptr::copy_nonoverlapping(code.as_ptr(), memory as *mut u8, code.len());
+        if VirtualProtect(memory as *const c_void, PAGE, PAGE_EXECUTE_READ, &raw mut previous) == 0 {
+            return Err(Error::Protected(memory));
+        }
+    }
+    for (index, (place, jump)) in places.iter().zip(&edits).enumerate() {
+        // SAFETY: verified instructions of the same length.
+        if !unsafe { write_code(place.at, jump) } {
+            for place in places.iter().take(index) {
+                // SAFETY: as above; it was writable a moment ago.
+                unsafe { write_code(place.at, place.expected) };
+            }
+            return Err(Error::Protected(place.at));
+        }
+    }
+    Ok(())
+}
+
+/// # Safety
+/// The bytes at `at` must be whole instructions, or the operand of one, that `code` can replace.
+unsafe fn write_code(at: usize, code: &[u8]) -> bool {
     let address = at as *mut c_void;
-    let size = mem::size_of::<i32>();
+    let size = code.len();
     let mut protection = 0;
     // SAFETY: mapped code (caller); the original protection is restored.
     unsafe {
         if VirtualProtect(address, size, PAGE_EXECUTE_READWRITE, &raw mut protection) == 0 {
             return false;
         }
-        ptr::write_unaligned(address.cast(), operand);
+        ptr::copy_nonoverlapping(code.as_ptr(), address.cast(), size);
         VirtualProtect(address, size, protection, &raw mut protection);
         FlushInstructionCache(GetCurrentProcess(), address, size);
     }
@@ -199,6 +273,40 @@ mod tests {
         let memory = allocate_near(origin, PAGE).unwrap();
         assert!(started.elapsed().as_millis() < 50, "{:?}", started.elapsed());
         assert!(call_offset(origin, memory).is_some());
+    }
+
+    #[test]
+    fn splices_real_code() {
+        extern "system" fn twice(value: usize) -> usize {
+            value * 2
+        }
+        // `sub rsp, 28h; mov rcx, 5; mov rax, rcx; add rsp, 28h; ret`.
+        let code: [u8; 19] = [
+            0x48, 0x83, 0xec, 0x28, 0x48, 0xc7, 0xc1, 5, 0, 0, 0, 0x48, 0x89, 0xc8, 0x48, 0x83, 0xc4, 0x28, 0xc3,
+        ];
+        // SAFETY: runs a tiny function from memory made for it.
+        unsafe {
+            let memory = VirtualAlloc(ptr::null(), PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+            assert!(!memory.is_null());
+            ptr::copy_nonoverlapping(code.as_ptr(), memory.cast(), code.len());
+            let run: extern "system" fn() -> usize = mem::transmute(memory);
+            assert_eq!(run(), 5);
+            let mut replacement = code[4..11].to_vec();
+            call(&mut replacement, twice as *const () as usize);
+            let good = || Splice {
+                at: memory as usize + 4,
+                expected: &code[4..14],
+                code: replacement.clone(),
+            };
+            let bad = Splice {
+                at: memory as usize,
+                ..good()
+            };
+            assert_eq!(splice(&[good(), bad]), Err(Error::UnexpectedCode(memory as usize)));
+            assert_eq!(run(), 5, "nothing may change when one place is wrong");
+            assert_eq!(splice(&[good()]), Ok(()));
+            assert_eq!(run(), 10);
+        }
     }
 
     #[test]
