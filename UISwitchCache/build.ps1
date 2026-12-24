@@ -1,6 +1,6 @@
 # Checks and builds the release DLL.
 param(
-    # Copy the DLL to the game's NativeMods folder. Close the game first.
+    # Copy the DLL to the game for Ultimate ASI Loader. Close the game first.
     [switch]$Install,
     [string]$GameBin = 'C:\Program Files (x86)\Steam\steamapps\common\Baldurs Gate 3\bin'
 )
@@ -32,8 +32,8 @@ try {
     Copy-Item "$target\x86_64-pc-windows-msvc\release\UISwitchCache.dll" dist\
     Write-Output "Built $PSScriptRoot\dist\UISwitchCache.dll"
     if ($Install) {
-        Copy-Item dist\UISwitchCache.dll "$GameBin\NativeMods\"
-        Write-Output "Installed to $GameBin\NativeMods"
+        Copy-Item dist\UISwitchCache.dll "$GameBin\UISwitchCache.asi"
+        Write-Output "Installed as $GameBin\UISwitchCache.asi"
     }
 }
 finally {

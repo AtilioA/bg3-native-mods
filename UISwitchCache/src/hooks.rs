@@ -3,6 +3,8 @@
 //! On every switch the game throws its style dictionaries away and reads them again. Here the ones it built are kept, so
 //! switching back reuses them. The first switch reads less: UI files are not parsed an extra time just to announce their
 //! images, and pages of UI mods are not built just to see whether they load.
+//!
+//! It also closes a race in the game that quick switching can hit, see [`tooltips_init`].
 
 use core::{
     cell::Cell,
@@ -19,7 +21,7 @@ use std::{
 
 use crate::{
     cache::{GAMEPAD, Key, StyleCache},
-    game::{self, Build, game_ui, settings},
+    game::{self, Build, game_ui, settings, tooltips},
     log,
     patch::{self, Redirect},
     xaml,
@@ -63,7 +65,7 @@ pub(crate) unsafe fn install(build: &'static Build, base: usize) -> Result<(), S
     if bytes != build.set_styles_bytes {
         return Err(format!("unexpected code at {:#x}", build.set_styles));
     }
-    let groups: [(&[game::CallSite], usize); 9] = [
+    let groups: [(&[game::CallSite], usize); 10] = [
         (&build.rebuild, rebuild as game::Rebuild as usize),
         (&[build.load_styles], load_styles as game::LoadStyles as usize),
         (&build.load_sub_styles, load_sub_styles as game::LoadSubStyles as usize),
@@ -76,6 +78,7 @@ pub(crate) unsafe fn install(build: &'static Build, base: usize) -> Result<(), S
             &[build.dependency_scan],
             dependency_scan as game::DependencyScan as usize,
         ),
+        (&[build.tooltips_init], tooltips_init as game::Tooltips as usize),
     ];
     let calls: Vec<Redirect> = groups
         .into_iter()
@@ -328,6 +331,65 @@ unsafe extern "system" fn dependency_scan(
     }
 }
 
+/// Guards the game against its own crash when switches follow each other quickly.
+///
+/// The tooltip manager subscribes to the canvas of the current UI. It should unsubscribe before that canvas is destroyed,
+/// but quick switching can skip that. When it then connects to the next canvas, the game looks for the old subscription in
+/// freed memory. Here such a subscription is dropped, and the reset that was skipped is done first.
+unsafe extern "system" fn tooltips_init(manager: *mut c_void) {
+    let Some(game) = GAME.get() else {
+        return;
+    };
+    // SAFETY: the game passes its live tooltip manager, and it connects to a live canvas now.
+    unsafe {
+        if has_lost_subscription(manager, game.address(game.build.unsubscribe)) {
+            ptr::write(
+                manager.byte_add(tooltips::SUBSCRIPTION).cast(),
+                ptr::null_mut::<c_void>(),
+            );
+            let reset: game::Tooltips = game.function(game.build.tooltips_reset.target);
+            reset(manager);
+            log::line(format_args!("dropped a tooltip subscription to a UI that is gone"));
+        }
+    }
+    // SAFETY: the function this call site was verified to call.
+    let original: game::Tooltips = unsafe { game.function(game.build.tooltips_init.target) };
+    // SAFETY: same call the game made.
+    unsafe { original(manager) };
+}
+
+/// Whether `manager` is subscribed to something other than its current canvas.
+///
+/// Never reads the list it subscribed to, unless that is the one of the current canvas. A new canvas can have the address
+/// of a destroyed one, so the entry must be there too.
+///
+/// # Safety
+/// `manager` must be a tooltip manager with a live canvas.
+unsafe fn has_lost_subscription(manager: *mut c_void, unsubscribe: usize) -> bool {
+    // SAFETY: caller. The entries are read within the length of the list.
+    unsafe {
+        let subscription: *mut c_void = read(manager, tooltips::SUBSCRIPTION);
+        // Before the first connection there is a placeholder that does nothing.
+        if subscription.is_null() || read::<usize>(subscription, 0) != unsubscribe {
+            return false;
+        }
+        let owner: *mut c_void = read(manager, tooltips::CANVAS_OWNER);
+        let canvas: *mut c_void = read(owner, tooltips::CANVAS);
+        let list = canvas.byte_add(tooltips::CANVAS_LIST);
+        if read::<*mut c_void>(subscription, tooltips::SUBSCRIBED_LIST) != list {
+            return true;
+        }
+        let handle: u64 = read(subscription, tooltips::SUBSCRIBED_HANDLE);
+        let entries: *mut c_void = read(list, tooltips::LIST_ENTRIES);
+        let length = usize::try_from(read::<i32>(list, tooltips::LIST_LENGTH)).unwrap_or(0);
+        entries.is_null()
+            || !(0..length).any(|index| {
+                let entry = entries.byte_add(index.wrapping_mul(tooltips::ENTRY_SIZE));
+                read::<u64>(entry, tooltips::ENTRY_HANDLE) == handle
+            })
+    }
+}
+
 /// Stands in for the built page. The caller only checks it for null and releases it through the interface at +0x18.
 #[repr(C)]
 struct CheckedPage {
@@ -444,12 +506,58 @@ mod tests {
             .map(|site| unsafe { ptr::read_unaligned((target(site) + 6) as *const usize) })
             .collect();
         assert_eq!(reached.first(), Some(&(rebuild as game::Rebuild as usize)));
-        assert_eq!(
-            reached.last(),
-            Some(&(dependency_scan as game::DependencyScan as usize))
-        );
+        assert_eq!(reached.last(), Some(&(tooltips_init as game::Tooltips as usize)));
         // SAFETY: as above.
         assert!(unsafe { install(build, base) }.is_err());
+    }
+
+    /// Lays out a tooltip manager and its canvas as the game does.
+    #[test]
+    fn finds_lost_tooltip_subscriptions() {
+        const UNSUBSCRIBE: usize = 0x1234;
+        /// Subscribed to the canvas that is current, or that had its address.
+        const HERE: usize = 0;
+        /// An address that cannot be read.
+        const ELSEWHERE: usize = 1;
+
+        // Two entries, with handles 5 and 7.
+        let mut entries = [0_usize; 18];
+        entries[8] = 5;
+        entries[17] = 7;
+        let check = |function: usize, target: usize, handle: usize, entries: usize| {
+            let length = if entries == 0 { 0 } else { 2 << 32 };
+            let canvas: [usize; 14] = core::array::from_fn(|index| match index {
+                12 => entries,
+                13 => length,
+                _ => 0,
+            });
+            let canvas = (&raw const canvas).addr();
+            let owner: [usize; 11] = core::array::from_fn(|index| if index == 10 { canvas } else { 0 });
+            let target = if target == HERE {
+                canvas + tooltips::CANVAS_LIST
+            } else {
+                target
+            };
+            let subscription = [function, 0, 0, target, handle];
+            let manager: [usize; 14] = core::array::from_fn(|index| match index {
+                1 if function != 0 => (&raw const subscription).addr(),
+                13 => (&raw const owner).addr(),
+                _ => 0,
+            });
+            // SAFETY: laid out like the game's object.
+            unsafe { has_lost_subscription((&raw const manager).cast_mut().cast(), UNSUBSCRIBE) }
+        };
+        let filled = (&raw const entries).addr();
+        assert!(!check(0, HERE, 0, filled), "not subscribed");
+        assert!(!check(0x99, ELSEWHERE, 0, filled), "placeholder");
+        assert!(!check(UNSUBSCRIBE, HERE, 5, filled), "first entry");
+        assert!(!check(UNSUBSCRIBE, HERE, 7, filled), "last entry");
+        assert!(check(UNSUBSCRIBE, HERE, 6, filled), "new canvas at the same address");
+        assert!(check(UNSUBSCRIBE, HERE, 5, 0), "the same, and nothing subscribed yet");
+        assert!(
+            check(UNSUBSCRIBE, ELSEWHERE, 5, filled),
+            "destroyed canvas, must not be read"
+        );
     }
 
     /// The game reads the vtable pointer at +0x18 of the stand-in and calls its slot at +0x20.

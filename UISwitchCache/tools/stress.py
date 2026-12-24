@@ -1,4 +1,6 @@
-"""Try to break the mod in a running in-world session. Usage: stress.py PID SAVE_FOLDER SHOT_PREFIX. Nothing is saved.
+"""Try to break the mod in a running in-world session. Usage: stress.py PID SAVE_FOLDER SHOT_PREFIX [SEED]. Nothing is saved.
+
+SAVE_FOLDER "-" leaves the save load out.
 
 Switches faster than the game can follow, with the game menu open, closed, and opening, then across a save load.
 """
@@ -43,7 +45,7 @@ def main():
         shot.save(pid, f"{prefix}-{name}.png")
         print(name, x.state(), game.client_state(), "faults", faults, flush=True)
 
-    random.seed(1)
+    random.seed(int(sys.argv[4]) if len(sys.argv) > 4 else 1)
     settle("start")
     for wait in (0.02, 0.05, 0.1, 0.3):
         for i in range(12):
@@ -63,6 +65,8 @@ def main():
             x.press(3 if i % 2 == 0 else 0)
             time.sleep(random.uniform(0.02, 0.4))
     settle("menu-mixed")
+    if folder == "-":
+        return
     print(game.load(SAVES, folder, None, 150)["outcome"], flush=True)
     time.sleep(3)
     settle("loaded")

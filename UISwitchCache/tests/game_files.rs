@@ -30,9 +30,10 @@ fn check(name: &str) {
     };
 
     let sites = build.call_sites();
-    assert_eq!(sites.len(), 14);
-    assert_eq!(sites.iter().map(|site| site.at).collect::<BTreeSet<_>>().len(), 14);
-    for site in sites {
+    assert_eq!(sites.len(), 15);
+    assert_eq!(sites.iter().map(|site| site.at).collect::<BTreeSet<_>>().len(), 15);
+    // Not redirected, but called by the mod.
+    for site in sites.into_iter().chain([build.tooltips_reset]) {
         let bytes = code(site.at, 5).try_into().unwrap();
         assert_eq!(
             call_target(site.at as usize, bytes),
@@ -41,6 +42,11 @@ fn check(name: &str) {
         );
     }
     assert_eq!(code(build.set_styles, 11), build.set_styles_bytes);
+    // mov rdx, [rcx+0x20]; mov rcx, [rcx+0x18]; jmp: the handle and the list it unsubscribes from.
+    assert_eq!(
+        code(build.unsubscribe, 9),
+        [0x48, 0x8b, 0x51, 0x20, 0x48, 0x8b, 0x49, 0x18, 0xe9]
+    );
 }
 
 #[test]

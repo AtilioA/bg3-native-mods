@@ -15,6 +15,8 @@ The first switch to gamepad after starting the game is faster too, because the m
 
 Nothing is added to loading screens, and saves are not touched.
 
+It also fixes a crash of the unmodified game: switching again while the previous switch is still finishing could crash it a moment later.
+
 ## Install
 
 Requires a native mod loader:
@@ -32,13 +34,13 @@ Use one of them, not both. To uninstall, delete the file.
 [UISwitchCache] active for bg3_dx11.exe 4.78.54.485
 ```
 
-and one line per switch, with `reused` once both interfaces have been used.
+and one line per switch, with `reused` once both interfaces have been used. `dropped a tooltip subscription to a UI that is gone` means the crash fix was needed.
 
 ## Compatibility
 
 - Game version **4.78.54.485**, DirectX 11 (`bg3_dx11.exe`) and Vulkan (`bg3.exe`). On any other version the mod does nothing and says so in the log.
 - UI mods work as before. If the mod list, UI scale or colour-blind setting changes, the styles are read again.
-- It redirects 14 calls in the game's memory and leaves the called functions alone, so other native mods can still hook those. Game files are not changed.
+- It redirects 15 calls in the game's memory and leaves the called functions alone, so other native mods can still hook those. Game files are not changed.
 
 ## Build from source
 

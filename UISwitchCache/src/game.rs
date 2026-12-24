@@ -41,6 +41,12 @@ pub struct Build {
     pub page_check: CallSite,
     /// Extra parse on every file open that only announces images and fonts.
     pub dependency_scan: CallSite,
+    /// Connects the tooltip manager to the current UI, on the first frame after a rebuild.
+    pub tooltips_init: CallSite,
+    /// Function that disconnects the tooltip manager from the previous UI.
+    pub tooltips_reset: CallSite,
+    /// What the tooltip manager's subscription runs to unsubscribe.
+    pub unsubscribe: Rva,
     /// Function that makes a dictionary the application's styles.
     pub set_styles: Rva,
     /// First bytes of that function.
@@ -82,6 +88,9 @@ pub const BUILDS: [Build; 2] = [
         styles_ready: call(0x121_308e, 0x20c_2780),
         page_check: call(0x20c_d256, 0x20c_ebf0),
         dependency_scan: call(0x213_3520, 0x45c_3b80),
+        tooltips_init: call(0x139_5ed3, 0x139_5390),
+        tooltips_reset: call(0x139_5eb6, 0x139_5690),
+        unsubscribe: 0x78_4720,
         set_styles: 0x470_9150,
         set_styles_bytes: SET_STYLES_BYTES,
         live_styles: 0x5f7_c790,
@@ -109,6 +118,9 @@ pub const BUILDS: [Build; 2] = [
         styles_ready: call(0x121_40ee, 0x20c_3670),
         page_check: call(0x20c_e146, 0x20c_fae0),
         dependency_scan: call(0x213_3450, 0x45d_dfa0),
+        tooltips_init: call(0x139_6f23, 0x139_63e0),
+        tooltips_reset: call(0x139_6f06, 0x139_66e0),
+        unsubscribe: 0x78_57c0,
         set_styles: 0x472_3570,
         set_styles_bytes: SET_STYLES_BYTES,
         live_styles: 0x620_5aa0,
@@ -127,6 +139,30 @@ pub mod game_ui {
     pub const RELOAD_MODE_SWITCH: u8 = 0x10;
     /// Everything is reloaded, including UI mods.
     pub const RELOAD_EVERYTHING: u8 = 0x08;
+}
+
+/// Offsets inside the tooltip manager and what it points at (the same in both builds).
+pub mod tooltips {
+    /// The subscription to the canvas: null, or a callable whose first field is the function that unsubscribes.
+    pub const SUBSCRIPTION: usize = 0x8;
+    /// The list of the canvas it subscribed to, in that callable.
+    pub const SUBSCRIBED_LIST: usize = 0x18;
+    /// Its handle in that list, in that callable.
+    pub const SUBSCRIBED_HANDLE: usize = 0x20;
+    /// Object that knows the current canvas.
+    pub const CANVAS_OWNER: usize = 0x68;
+    /// The current canvas, in that object.
+    pub const CANVAS: usize = 0x50;
+    /// The list of subscriptions in a canvas. Handles start at 0 in every canvas.
+    pub const CANVAS_LIST: usize = 0x58;
+    /// Address of the entries, in a list.
+    pub const LIST_ENTRIES: usize = 0x8;
+    /// `i32`: how many entries, in a list.
+    pub const LIST_LENGTH: usize = 0x14;
+    /// Size of an entry.
+    pub const ENTRY_SIZE: usize = 0x48;
+    /// `u64`: handle, in an entry.
+    pub const ENTRY_HANDLE: usize = 0x40;
 }
 
 /// Offsets inside the game settings object.
@@ -153,6 +189,8 @@ pub type StylesReady = unsafe extern "system" fn(*mut c_void) -> u8;
 pub type PageCheck = unsafe extern "system" fn(*mut *const c_void, *const c_void) -> *mut *const c_void;
 /// `void (Stream*, const Uri&, void* context, callback)`
 pub type DependencyScan = unsafe extern "system" fn(*mut c_void, *const c_void, *mut c_void, *const c_void);
+/// `void (TooltipManager*)`
+pub type Tooltips = unsafe extern "system" fn(*mut c_void);
 /// `void (ResourceDictionary*)`
 pub type SetStyles = unsafe extern "system" fn(*mut c_void);
 
@@ -179,6 +217,7 @@ impl Build {
                 self.styles_ready,
                 self.page_check,
                 self.dependency_scan,
+                self.tooltips_init,
             ],
         ]
         .concat()

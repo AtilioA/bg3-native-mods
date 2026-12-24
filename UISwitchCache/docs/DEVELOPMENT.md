@@ -16,8 +16,17 @@ RVAs for `bg3_dx11.exe` 4.78.54.485. `src/game.rs` has both executables.
 | mod styles, outside a rebuild | The mod list changed: drops the styles of the other mode. |
 | dependency scan | Skipped during a rebuild and a page check. |
 | page check | Reads the file and checks the XML (`src/xaml.rs`). Missing, broken or unusual pages go to the original function. |
+| tooltip manager init | Drops a subscription to a canvas that is gone and runs the reset that was skipped, see below. |
 
 Call sites are patched, not function entries (`src/patch.rs`). Before writing anything, every site must be a `call` to the expected function, otherwise nothing is changed.
+
+## The game's crash with overlapping switches
+
+The tooltip manager (`GameUI+0x2180`) subscribes to a list in the current canvas. A switch asks for a "reset" (unsubscribe) before the canvas goes away and an "init" (subscribe) after the next one is built. Its tick `0x1395E80` runs whatever was asked for at the end of a frame, reset first.
+
+If a switch starts while the first frame of the previous one is still being laid out, the tick finds both requests. The reset runs before anything is subscribed, then init subscribes. The canvas is destroyed later without another reset. The next init unsubscribes from the destroyed list, in `0x5EC7C0`, which does not check whether the entry exists: access violation at `0x5EC83D` or `0x5EC845`, or a write to memory that now belongs to something else.
+
+`tools/tooltip_trace.py` shows this order of events. `tools/stress.py` crashes the unmodified game this way, though not on every run.
 
 ## Supporting a new game version
 
@@ -25,7 +34,7 @@ Call sites are patched, not function entries (`src/patch.rs`). Before writing an
 2. Compare the instructions of the rebuild and update functions with the old version to confirm the `GameUI` offsets.
 3. Add a `Build` to `BUILDS` in `src/game.rs`.
 4. `cargo test -- --ignored` checks the tables against the installed game and installs the mod into a mapped, not running, copy.
-5. Test in the game: `python tools/session.py SAVE_FOLDER 24 out/shot`.
+5. Test in the game: `python tools/session.py SAVE_FOLDER 24 out/shot`, then `python tools/stress.py PID SAVE_FOLDER out/stress` with a few seeds.
 
 ## Not included
 
