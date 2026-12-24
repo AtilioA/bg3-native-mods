@@ -1,0 +1,42 @@
+# Checks and builds the release DLL.
+param(
+    # Copy the DLL to the game's NativeMods folder. Close the game first.
+    [switch]$Install,
+    [string]$GameBin = 'C:\Program Files (x86)\Steam\steamapps\common\Baldurs Gate 3\bin'
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Invoke-Cargo {
+    cargo @args
+    if ($LASTEXITCODE -ne 0) { throw "cargo $args failed ($LASTEXITCODE)" }
+}
+
+Push-Location $PSScriptRoot
+try {
+    Invoke-Cargo fmt --check
+    Invoke-Cargo clippy --all-targets --locked
+    Invoke-Cargo test --locked
+    if (Test-Path "$GameBin\bg3_dx11.exe") {
+        $env:BG3_BIN = $GameBin
+        foreach ($exe in 'bg3_dx11.exe', 'bg3.exe') {
+            $env:BG3_EXE = $exe
+            Invoke-Cargo test --locked '--' --ignored
+        }
+    }
+    # Keep local folder names out of the published file.
+    $cargoHome = $env:CARGO_HOME ?? "$HOME\.cargo"
+    Invoke-Cargo build --release --locked --config "target.x86_64-pc-windows-msvc.rustflags=['--remap-path-prefix=$cargoHome=cargo']"
+    $target = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).target_directory
+    New-Item dist -ItemType Directory -Force | Out-Null
+    Copy-Item "$target\x86_64-pc-windows-msvc\release\UISwitchCache.dll" dist\
+    Write-Output "Built $PSScriptRoot\dist\UISwitchCache.dll"
+    if ($Install) {
+        Copy-Item dist\UISwitchCache.dll "$GameBin\NativeMods\"
+        Write-Output "Installed to $GameBin\NativeMods"
+    }
+}
+finally {
+    Remove-Item Env:BG3_BIN, Env:BG3_EXE -ErrorAction SilentlyContinue
+    Pop-Location
+}
