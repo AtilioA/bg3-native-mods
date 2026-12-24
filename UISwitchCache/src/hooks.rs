@@ -4,7 +4,7 @@
 //! switching back reuses them. The first switch reads less: UI files are not parsed an extra time just to announce their
 //! images, and pages of UI mods are not built just to see whether they load.
 //!
-//! It also closes a race in the game that quick switching can hit, see [`tooltips_init`].
+//! It also closes a race in the vanilla game that quick switching can hit, see [`tooltips_init`].
 
 use core::{
     cell::Cell,

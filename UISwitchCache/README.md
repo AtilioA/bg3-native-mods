@@ -1,6 +1,6 @@
 # UISwitchCache
 
-Native mod for Baldur's Gate 3 that makes the game stutter far less when you switch between keyboard/mouse and gamepad.
+Makes the game stutter far less when you switch between keyboard/mouse and gamepad.
 
 ![Time the game stutters per switch, with and without the mod](docs/speedup.png)
 
@@ -19,12 +19,10 @@ It also fixes a crash of the unmodified game: switching again while the previous
 
 ## Install
 
-Requires a native mod loader:
+1. Install [Native Mod Loader](https://www.nexusmods.com/baldursgate3/mods/944).
+2. Install the zip with your mod manager, or extract it into the game folder. The mod ends up at `bin\NativeMods\UISwitchCache.dll`.
 
-- **Native Mod Loader**: copy `UISwitchCache.dll` to the game's `bin\NativeMods` folder.
-- **Ultimate ASI Loader**: copy the DLL to the game's `bin` folder and rename it to `UISwitchCache.asi`.
-
-Use one of them, not both. To uninstall, delete the file.
+To uninstall, delete that file.
 
 ## Verify
 
