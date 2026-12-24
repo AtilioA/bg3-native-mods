@@ -42,3 +42,13 @@ Neither includes LSF parsing or object creation.
 ## Tools
 
 `cargo build --release`, then `load-profiler bg3_dx11.exe 60 out/boot.txt` before starting the game, and `python tools/report.py out/boot.txt <copy of the exe> --ghz <base clock>`. `tools/static/xref.py` expects the exe copied beside it as `cur.exe`.
+
+## Save files (offline, warm cache)
+
+- Two recent saves (8 and 15 MB): reading and zstd-decompressing everything takes 0.16-0.20 s in Python. `StorySave.bin` is the largest part (33-37 MB raw).
+- `OsirisBench/` runs the real `COsiris::Load` from a copy of `Osiris.dll` on that file: 592-760 ms with malloc, 370-453 ms with a bump allocator, 3.4 million allocations. The vanilla GustavX `story.div.osi` takes 477-597 ms. `Load` returned false after consuming the whole file, probably because the game's functions are not registered, so the final linking step is NOT included and the numbers are a lower bound.
+- Tearing down the previous story means freeing a similar number of blocks. Not measured.
+
+## Installed mods
+
+234 paks, 10.5 GB, 49,910 files in the 227 readable ones (7 use pak version 16, which the reader does not support). `modsettings.lsx` lists about 46 modules. MinimalMainMenu is not listed there but August's A/B showed it working, so unlisted paks appear to be mounted too. No readable pak adds files to the vanilla Flags folders. The startup speedhack is configured to 6x for 15 s.
