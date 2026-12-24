@@ -23,6 +23,8 @@ pub(crate) enum Import {
     MapViewOfFile = 0x524_b3d8,
     UnmapViewOfFile = 0x524_b3d0,
     CloseHandle = 0x524_b590,
+    CreateFileW = 0x524_b4f8,
+    CreateFileMappingW = 0x524_b3e0,
 }
 
 /// # Safety
@@ -68,6 +70,8 @@ pub(crate) unsafe fn replace(base: usize, import: Import, replacement: usize) ->
         Import::MapViewOfFile => c"MapViewOfFile",
         Import::UnmapViewOfFile => c"UnmapViewOfFile",
         Import::CloseHandle => c"CloseHandle",
+        Import::CreateFileW => c"CreateFileW",
+        Import::CreateFileMappingW => c"CreateFileMappingW",
     };
     let Some(entry) = base.checked_add_signed(import as isize) else {
         return false;
@@ -128,6 +132,7 @@ mod tests {
                 crate::dlss::install,
                 crate::scripts::install_setup,
                 crate::scripts::install_cleanup,
+                crate::stats::install_search,
             ] {
                 install(base).unwrap();
                 install(base).unwrap_err();
@@ -141,6 +146,8 @@ mod tests {
                 (Import::MapViewOfFile, c"MapViewOfFile"),
                 (Import::UnmapViewOfFile, c"UnmapViewOfFile"),
                 (Import::CloseHandle, c"CloseHandle"),
+                (Import::CreateFileW, c"CreateFileW"),
+                (Import::CreateFileMappingW, c"CreateFileMappingW"),
             ] {
                 let entry = (base + import as usize) as *mut usize;
                 // Not resolved, so the entry still points at the name in the file.

@@ -124,3 +124,19 @@ Screen recorded in every run, UISwitchCache 1.0.0 in all of them, 3 runs each, o
 - No extra blur in frames 0 to 5 s after `Running`, nor in the main menu. That is one outdoor save in a 1024x768 window; larger windows and other places are not checked.
 - The menu becomes visible 1.6 s after `Menu` and the world 0.6 s after `Running`, the same in all nine runs.
 - No errors or warnings in the Script Extender logs of the nine runs.
+
+## Session G: without the speedhack DLL
+
+`version.dll` (speedhack_rs) hooks `GetTickCount64` and `QueryPerformanceCounter` even at normal speed. `pak_lookup` asked for the time per pak and file, 0.34 s of the 1.2 s Flags job. It is renamed to `version.dll.bak` since this session, and the mod reads the tick count from shared memory instead.
+
+Old and new build alternating, 3 runs each, with every switch, UISwitchCache 1.0.1 and the faster extender search. Medians, all values in brackets.
+
+| | Boot | Module loading | Load |
+|---|---|---|---|
+| Commit before | 12.24 (12.01, 12.24, 12.29) | 5.32 (5.18-5.44) | 15.64 (15.15-16.72) |
+| `stats_search`, paks kept open, folder listings, own clock | 11.75 (11.47, 11.75, 13.67) | 4.97 (4.78-5.21) | 15.95 (15.62-16.22) |
+
+- Module loading gained about 0.4 s. Loading a save did not change beyond the spread.
+- The 13.67 s run lost its time before client `Init` (5.63 s, others 4.1-4.3 s). Cause unknown.
+- Longest job per step of module loading, sampled once before and once after: banks 1.25 to 0.94 s (next-longest bank now ends 0.33 s earlier), stats 2.85 to 2.55 s (content and templates end 0.95 s earlier; 0.6 s of it is mods' Lua), last step 1.5 to 1.1 s.
+- `0x4d744d0` is `lua_pcallk` and `0x4d7f060` the Lua interpreter, not garbage collection: about 2.6 s per load is the game running its scripts.

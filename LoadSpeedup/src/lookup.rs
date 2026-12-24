@@ -7,9 +7,10 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
-use windows_sys::Win32::System::SystemInformation::GetTickCount64;
-
-use crate::patch::{self, Redirect};
+use crate::{
+    clock::now,
+    patch::{self, Redirect},
+};
 
 /// `File* (Index*, const Path*, bool in_root, bool)`: the entry of a file in a pak, or null.
 type FindFile = unsafe extern "system" fn(*const Index, *const Path, u8, u8) -> *mut c_void;
@@ -26,8 +27,8 @@ const VALID: u64 = 1000;
 static BASE: AtomicUsize = AtomicUsize::new(0);
 /// Ask the game anyway and compare.
 static CHECK: AtomicBool = AtomicBool::new(false);
-static ASKED: AtomicU64 = AtomicU64::new(0);
-static ANSWERED: AtomicU64 = AtomicU64::new(0);
+/// Answers compared with the game's.
+static CHECKED: AtomicU64 = AtomicU64::new(0);
 
 /// The files of a pak.
 #[repr(C)]
@@ -76,12 +77,6 @@ impl Absent {
     }
 }
 
-/// Cheap, and precise enough: this runs for every pak and every file.
-fn now() -> u64 {
-    // SAFETY: only reads the time.
-    unsafe { GetTickCount64() }
-}
-
 /// # Safety
 /// `base` must be the supported executable, and its code must not have started.
 pub(crate) unsafe fn install(base: usize, check: bool) -> Result<(), patch::Error> {
@@ -106,13 +101,6 @@ unsafe extern "system" fn find(index: *const Index, path: *const Path, in_root: 
             mem::transmute::<usize, FindNode>(base.wrapping_add(FIND_NODE)),
         )
     };
-    let asked = ASKED.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-    if asked.is_power_of_two() && asked >= 0x1_0000 {
-        let answered = ANSWERED.load(Ordering::Relaxed);
-        crate::log(format_args!(
-            "pak_lookup: {asked} asked, {answered} answered from memory"
-        ));
-    }
     // SAFETY: the game's own arguments.
     unsafe { find_with(index, path, in_root, other, file, node) }
 }
@@ -154,8 +142,11 @@ unsafe fn find_with(
             .map(|absent| (absent.has(tree as usize), absent.again))
     });
     if let Some((true, _)) = known {
-        ANSWERED.fetch_add(1, Ordering::Relaxed);
         if CHECK.load(Ordering::Relaxed) {
+            let checked = CHECKED.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+            if checked.is_power_of_two() && checked >= 0x1_0000 {
+                crate::log(format_args!("pak_lookup: {checked} answers checked"));
+            }
             let found = ask();
             if !found.is_null() {
                 let folder = String::from_utf8_lossy(folder);

@@ -3,7 +3,7 @@
 A variant is `off` or switches joined by commas, such as `workers=12` or `missing_folders=1,keep_paks=1`. The DLL is
 installed for every variant, so `off` measures the DLL doing nothing. Variants alternate and their order flips each
 round. `new_ui=1` and `new_se=1` also replace the installed UISwitchCache and Script Extender with the builds in
-REPLACED. The startup speedhack is set to normal speed for all runs. Every file is put back at the end, also after errors;
+REPLACED, and `old_dll=1` uses the earlier LoadSpeedup in out/previous.dll. The startup speedhack is set to normal speed for all runs. Every file is put back at the end, also after errors;
 --restore does the same after a crash of this script.
 """
 
@@ -20,6 +20,7 @@ import run
 
 TARGET = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", pathlib.Path(__file__).parents[2] / "LoadSpeedup/target"))
 DLL = TARGET / "x86_64-pc-windows-msvc/release/LoadSpeedup.dll"
+PREVIOUS = run.OUT / "previous.dll"  # `old_dll=1`: an earlier build, put there by hand
 BACKUP = run.OUT / "backup"
 HACK = "speedhack_config.json"
 REPLACED = {  # switch: file in the game folder, and our build of it
@@ -83,6 +84,7 @@ def select(variant):
     for switch, (name, build) in REPLACED.items():
         if (BACKUP / name).exists():
             replace(build if switch in variant else BACKUP / name, run.BIN / name)
+    replace(PREVIOUS if "old_dll=1" in variant else DLL, run.BIN / OURS[0])
     (run.BIN / OURS[1]).write_text("" if variant == "off" else variant.replace(",", "\n"), encoding="ascii")
 
 

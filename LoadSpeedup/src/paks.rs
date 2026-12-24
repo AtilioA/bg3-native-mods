@@ -1,6 +1,7 @@
-//! The game maps and unmaps a view for every file it reads from a pak. This keeps one view of the whole pak instead.
+//! The game maps and unmaps a view for every file it reads from a pak, and for some paks also opens and closes the pak
+//! itself each time. This keeps one view of the whole pak, and the files it opened, instead.
 
-use core::{ffi::c_void, mem};
+use core::{ffi::c_void, mem, ptr, slice};
 use std::sync::{
     PoisonError, RwLock,
     atomic::{AtomicU64, Ordering},
@@ -8,11 +9,16 @@ use std::sync::{
 
 use windows_sys::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE, TRUE},
+        Foundation::{CloseHandle, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE, TRUE},
+        Security::SECURITY_ATTRIBUTES,
+        Storage::FileSystem::{
+            CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_BEGIN, FILE_FLAG_RANDOM_ACCESS, FILE_FLAG_SEQUENTIAL_SCAN,
+            OPEN_EXISTING, SetFilePointerEx,
+        },
         System::{
             Memory::{
-                FILE_MAP_READ, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, UnmapViewOfFile,
-                VirtualQuery,
+                CreateFileMappingW, FILE_MAP_READ, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
+                PAGE_READONLY, UnmapViewOfFile, VirtualQuery,
             },
             ProcessStatus::GetMappedFileNameW,
             Threading::GetCurrentProcess,
@@ -30,8 +36,20 @@ struct Mapping {
     view: Option<(usize, usize)>,
 }
 
+/// A pak the game opened for reading. Our handle stays open, and one user at a time gets it.
+struct File {
+    path: Box<[u16]>,
+    share: u32,
+    flags: u32,
+    handle: usize,
+    /// Its file mapping, if the game made one. It stays open as well.
+    mapping: Option<usize>,
+    used: bool,
+}
+
 #[derive(Default)]
 struct State {
+    files: Vec<File>,
     /// Mappings whose handle is open.
     open: Vec<Mapping>,
     /// All views ever kept. They stay mapped, because the game may still read from them.
@@ -39,6 +57,7 @@ struct State {
 }
 
 static STATE: RwLock<State> = RwLock::new(State {
+    files: Vec::new(),
     open: Vec::new(),
     views: Vec::new(),
 });
@@ -53,7 +72,104 @@ pub(crate) unsafe fn install(base: usize) -> bool {
         image::replace(base, Import::UnmapViewOfFile, unmap as *const () as usize)
             && image::replace(base, Import::CloseHandle, close as *const () as usize)
             && image::replace(base, Import::MapViewOfFile, map as *const () as usize)
+            && image::replace(base, Import::CreateFileMappingW, create_mapping as *const () as usize)
+            && image::replace(base, Import::CreateFileW, create as *const () as usize)
     }
+}
+
+/// The path without its null, if it is a pak.
+///
+/// # Safety
+/// `path` must be null or a null-terminated string that outlives the result.
+unsafe fn pak_path<'a>(path: *const u16) -> Option<&'a [u16]> {
+    if path.is_null() {
+        return None;
+    }
+    // SAFETY: null-terminated (caller).
+    let path = unsafe {
+        let length = (0..0x8000_usize).find(|&index| *path.add(index) == 0)?;
+        slice::from_raw_parts(path, length)
+    };
+    let end = path.get(path.len().checked_sub(4)?..)?;
+    let pak = end
+        .iter()
+        .zip(b".pak")
+        .all(|(&c, &wanted)| u8::try_from(c).is_ok_and(|c| c.eq_ignore_ascii_case(&wanted)));
+    pak.then_some(path)
+}
+
+unsafe extern "system" fn create(
+    path: *const u16,
+    access: u32,
+    share: u32,
+    security: *const SECURITY_ATTRIBUTES,
+    disposition: u32,
+    flags: u32,
+    template: HANDLE,
+) -> HANDLE {
+    // SAFETY: the original call.
+    let open = || unsafe { CreateFileW(path, access, share, security, disposition, flags, template) };
+    let plain = access == GENERIC_READ
+        && security.is_null()
+        && disposition == OPEN_EXISTING
+        && flags & !(FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_RANDOM_ACCESS) == 0
+        && template.is_null();
+    // SAFETY: the game passes a null-terminated path, as Windows requires.
+    let Some(name) = (unsafe { pak_path(path) }).filter(|_| plain) else {
+        return open();
+    };
+    let mut state = STATE.write().unwrap_or_else(PoisonError::into_inner);
+    let idle = state
+        .files
+        .iter_mut()
+        .find(|file| !file.used && file.share == share && file.flags == flags && *file.path == *name);
+    if let Some(file) = idle {
+        // SAFETY: our own open file, which nobody else is using.
+        if unsafe { SetFilePointerEx(file.handle as HANDLE, 0, ptr::null_mut(), FILE_BEGIN) } != 0 {
+            file.used = true;
+            return file.handle as HANDLE;
+        }
+    }
+    drop(state);
+    let handle = open();
+    if handle != INVALID_HANDLE_VALUE {
+        let mut state = STATE.write().unwrap_or_else(PoisonError::into_inner);
+        state.files.push(File {
+            path: name.into(),
+            share,
+            flags,
+            handle: handle as usize,
+            mapping: None,
+            used: true,
+        });
+    }
+    handle
+}
+
+unsafe extern "system" fn create_mapping(
+    file: HANDLE,
+    security: *const SECURITY_ATTRIBUTES,
+    protection: u32,
+    high: u32,
+    low: u32,
+    name: *const u16,
+) -> HANDLE {
+    // SAFETY: the original call.
+    let make = || unsafe { CreateFileMappingW(file, security, protection, high, low, name) };
+    if !security.is_null() || protection != PAGE_READONLY || high != 0 || low != 0 || !name.is_null() {
+        return make();
+    }
+    let mut state = STATE.write().unwrap_or_else(PoisonError::into_inner);
+    let Some(kept) = state.files.iter_mut().find(|kept| kept.handle == file as usize) else {
+        drop(state);
+        return make();
+    };
+    if let Some(mapping) = kept.mapping {
+        return mapping as HANDLE;
+    }
+    let mapping = make();
+    kept.mapping = (!mapping.is_null()).then_some(mapping as usize);
+    mapping
 }
 
 /// A view of the whole file, if it is a pak.
@@ -136,8 +252,20 @@ unsafe extern "system" fn unmap(address: *const c_void) -> BOOL {
 unsafe extern "system" fn close(handle: HANDLE) -> BOOL {
     let key = handle as usize;
     let state = STATE.read().unwrap_or_else(PoisonError::into_inner);
+    let file = state.files.iter().position(|file| file.handle == key);
+    if state.files.iter().any(|file| file.mapping == Some(key)) {
+        return TRUE;
+    }
     let known = state.open.iter().any(|mapping| mapping.handle == key);
     drop(state);
+    if let Some(index) = file {
+        // Files are never removed, so the index still fits.
+        let mut state = STATE.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(file) = state.files.get_mut(index) {
+            file.used = false;
+        }
+        return TRUE;
+    }
     if known {
         // Forget it before Windows can reuse the number.
         let mut state = STATE.write().unwrap_or_else(PoisonError::into_inner);
@@ -150,9 +278,81 @@ unsafe extern "system" fn close(handle: HANDLE) -> BOOL {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::ptr;
-    use std::{env, fs, os::windows::io::AsRawHandle, process, slice, thread};
-    use windows_sys::Win32::System::Memory::{CreateFileMappingW, PAGE_READONLY};
+    use std::{
+        env, fs,
+        os::windows::{ffi::OsStrExt, io::AsRawHandle},
+        path::Path,
+        process, thread,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, ReadFile};
+
+    fn open(path: &Path) -> HANDLE {
+        let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let share = FILE_SHARE_READ;
+        // SAFETY: a null-terminated path.
+        unsafe {
+            create(
+                path.as_ptr(),
+                GENERIC_READ,
+                share,
+                ptr::null(),
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                ptr::null_mut(),
+            )
+        }
+    }
+
+    fn first_bytes(file: HANDLE) -> [u8; 4] {
+        let (mut bytes, mut read) = ([0; 4], 0);
+        // SAFETY: an open file and a buffer of the size given.
+        let done = unsafe { ReadFile(file, bytes.as_mut_ptr(), 4, &raw mut read, ptr::null_mut()) };
+        assert_ne!(done, 0);
+        assert_eq!(read, 4);
+        bytes
+    }
+
+    #[test]
+    fn reopens_a_pak_without_windows() {
+        let root = env::temp_dir().join(format!("load-speedup-files-{}", process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let (pak, other) = (root.join("x.pak"), root.join("x.txt"));
+        fs::write(&pak, "abcdefgh").unwrap();
+        fs::write(&other, "12345678").unwrap();
+        let (a, b) = (open(&pak), open(&pak));
+        assert_ne!(a, b, "two users never share a position");
+        assert_eq!((first_bytes(a), first_bytes(b)), (*b"abcd", *b"abcd"));
+        assert_eq!(first_bytes(a), *b"efgh");
+        let plain = |file| {
+            // SAFETY: an open file.
+            unsafe { create_mapping(file, ptr::null(), PAGE_READONLY, 0, 0, ptr::null()) }
+        };
+        let mapping = plain(a);
+        assert!(!mapping.is_null());
+        // SAFETY: open handles, each closed as often as the game would.
+        unsafe {
+            assert_eq!((close(mapping), close(a)), (TRUE, TRUE));
+            let again = open(&pak);
+            assert_eq!(again, a, "reused");
+            assert_eq!(first_bytes(again), *b"abcd", "from the start");
+            assert_eq!(plain(again), mapping);
+            assert_eq!((close(again), close(b)), (TRUE, TRUE));
+        }
+        let text = open(&other);
+        assert_eq!(first_bytes(text), *b"1234");
+        // SAFETY: an open handle.
+        assert_eq!(unsafe { close(text) }, TRUE);
+        fs::remove_file(&other).unwrap();
+        assert_eq!(open(&root.join("none.pak")), INVALID_HANDLE_VALUE);
+        let kept = |state: &State| {
+            state
+                .files
+                .iter()
+                .filter(|file| file.path.ends_with(&[u16::from(b'k')]))
+                .count()
+        };
+        assert!(kept(&STATE.read().unwrap()) >= 2);
+    }
 
     #[test]
     fn keeps_paks_and_nothing_else() {
