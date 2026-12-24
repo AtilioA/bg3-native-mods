@@ -176,7 +176,7 @@ def main():
     name, pid = found[0]
     assert name == "bg3_dx11.exe", f"{name} started, only bg3_dx11.exe is supported; left running"
     game = Game(pid)
-    row = {"label": args.label, "at": time.strftime("%F %T"), "save": args.save, "exe": digest(BIN / name)}
+    row = {"label": args.label, "at": time.strftime("%F %T"), "save": args.save, "exe": digest(BIN / name), "created": game.created}
     for file in ("LoadSpeedup.asi", "LoadSpeedup.ini", "speedhack_config.json", "version.dll"):
         row[file] = digest(BIN / file)
     threading.Thread(target=game.watch, daemon=True).start()
