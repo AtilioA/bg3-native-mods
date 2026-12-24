@@ -19,7 +19,7 @@ So **each state lasts as long as its longest job**. Merging or splitting Flags h
 
 1. Boot and one save load with `python LoadProfiler/tools/timeline.py out.json SECONDS`, started before the game. It gives start, duration and thread of every job in the table, banks by folder. Tested without the game only (`test_timeline.py`).
 2. The same with `--files`, for the time in opens, loose checks and views. The hooks slow these calls down, so use other runs for totals.
-3. X1, B2 and B3 with the `LoadSpeedup` prototype: one switch at a time, against runs with the DLL installed and all switches off. No Frida in these runs.
+3. X1, B2 and B3 with the `LoadSpeedup` prototype: `tools/ab.py 3 SAVE off workers=12 missing_folders=1 keep_paks=1`. It alternates the variants, sets the speedhack to normal speed and restores every file. `tools/run.py` times each run from outside, without Frida.
 4. Then the largest remaining job.
 
 | # | Lead | Evidence | Test | Risk |
