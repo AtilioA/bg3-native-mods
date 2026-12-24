@@ -128,11 +128,12 @@ mod tests {
             crate::ticks::install(base, loops).unwrap_err();
             for install in [
                 crate::strings::install,
-                crate::streaming::install,
+                |base| crate::streaming::install(base, true, true),
                 crate::dlss::install,
                 crate::scripts::install_setup,
                 crate::scripts::install_cleanup,
                 crate::stats::install_search,
+                crate::removal::install,
             ] {
                 install(base).unwrap();
                 install(base).unwrap_err();

@@ -1,9 +1,11 @@
 //! Before the main menu or a loaded level appears, the game waits until nothing has streamed in for 7 steps in a row.
 //! That includes virtual textures, which stream whenever something is on screen, so the end of the wait is luck. For
 //! teleports and cutscenes the game leaves them out of the same check; this does it for loading screens as well.
+//!
+//! The main menu also stays hidden for at least 0.5 s after it is ready. The second switch shortens only that minimum.
 
 use core::{ffi::c_void, mem};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::patch::{self, Redirect};
 
@@ -11,28 +13,55 @@ use crate::patch::{self, Redirect};
 type Ready = unsafe extern "system" fn(*mut c_void, *mut c_void, f32, u16) -> *mut c_void;
 
 const READY: usize = 0x3d0_1a10;
-/// In the main menu, and in the client state `PrepareRunning`. Both pass 0, which stands for everything.
-const CALLS: [usize; 2] = [0x184_9b80, 0x424_f0c8];
+/// The main menu, and the client state `PrepareRunning`. Both pass 0, which stands for everything.
+const MENU: usize = 0x184_9b80;
+const PREPARE_RUNNING: usize = 0x424_f0c8;
 /// What teleports pass: 1 = render scene, 4 = visuals, physics, terrain and equipment, without 2 = virtual textures.
 const WITHOUT_VIRTUAL_TEXTURES: u16 = 0x105;
+/// `Wait` starts with the seconds to wait at least. The menu asks for the first value and gets the second.
+const MENU_MINIMUM: f32 = 0.5;
+const SHORT_MINIMUM: f32 = 0.1;
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
+static SKIP_TEXTURES: AtomicBool = AtomicBool::new(false);
+static SHORT_MENU_WAIT: AtomicBool = AtomicBool::new(false);
 
 /// # Safety
 /// `base` must be the supported executable, and its code must not have started.
-pub(crate) unsafe fn install(base: usize) -> Result<(), patch::Error> {
+pub(crate) unsafe fn install(base: usize, skip_textures: bool, short_menu_wait: bool) -> Result<(), patch::Error> {
     BASE.store(base, Ordering::Relaxed);
-    let calls = CALLS.map(|at| Redirect {
+    SKIP_TEXTURES.store(skip_textures, Ordering::Relaxed);
+    SHORT_MENU_WAIT.store(short_menu_wait, Ordering::Relaxed);
+    let calls = [(MENU, menu_ready as Ready), (PREPARE_RUNNING, ready)].map(|(at, replacement)| Redirect {
         at: base.wrapping_add(at),
         expected: base.wrapping_add(READY),
-        replacement: ready as *const () as usize,
+        replacement: replacement as usize,
     });
     // SAFETY: same signature (caller for the rest).
     unsafe { patch::redirect(&calls) }
 }
 
-unsafe extern "system" fn ready(wait: *mut c_void, result: *mut c_void, seconds: f32, _: u16) -> *mut c_void {
+unsafe extern "system" fn menu_ready(wait: *mut c_void, result: *mut c_void, seconds: f32, what: u16) -> *mut c_void {
+    if SHORT_MENU_WAIT.load(Ordering::Relaxed) {
+        let minimum = wait.cast::<f32>();
+        // SAFETY: the game reads and writes this struct in the call below; only this thread uses it.
+        unsafe {
+            if minimum.read().to_bits() == MENU_MINIMUM.to_bits() {
+                minimum.write(SHORT_MINIMUM);
+            }
+        }
+    }
+    // SAFETY: the game's own arguments.
+    unsafe { ready(wait, result, seconds, what) }
+}
+
+unsafe extern "system" fn ready(wait: *mut c_void, result: *mut c_void, seconds: f32, what: u16) -> *mut c_void {
+    let what = if SKIP_TEXTURES.load(Ordering::Relaxed) {
+        WITHOUT_VIRTUAL_TEXTURES
+    } else {
+        what
+    };
     let function = BASE.load(Ordering::Relaxed).wrapping_add(READY);
-    // SAFETY: the game's own call, with a value it passes elsewhere.
-    unsafe { mem::transmute::<usize, Ready>(function)(wait, result, seconds, WITHOUT_VIRTUAL_TEXTURES) }
+    // SAFETY: the game's own call, with its own value or one it passes elsewhere.
+    unsafe { mem::transmute::<usize, Ready>(function)(wait, result, seconds, what) }
 }

@@ -140,3 +140,19 @@ Old and new build alternating, 3 runs each, with every switch, UISwitchCache 1.0
 - The 13.67 s run lost its time before client `Init` (5.63 s, others 4.1-4.3 s). Cause unknown.
 - Longest job per step of module loading, sampled once before and once after: banks 1.25 to 0.94 s (next-longest bank now ends 0.33 s earlier), stats 2.85 to 2.55 s (content and templates end 0.95 s earlier; 0.6 s of it is mods' Lua), last step 1.5 to 1.1 s.
 - `0x4d744d0` is `lua_pcallk` and `0x4d7f060` the Lua interpreter, not garbage collection: about 2.6 s per load is the game running its scripts.
+
+## Session H: `removal_search` and `short_menu_wait`
+
+Same method as session G, 3 runs each, alternating. Old is the last build of session G, new adds both switches. Medians, all values in brackets.
+
+| | Old | New |
+|---|---|---|
+| Boot | 11.40 (11.36, 11.40, 11.51) | 11.18 (11.15, 11.18, 11.33) |
+| of which `LoadModule` | 4.82 (4.81-4.82) | 5.10 (4.77-5.13) |
+| of which `LoadMenu` | 1.55 (1.53-1.57) | 1.12 (1.12-1.15) |
+| Load | 15.02 (14.94, 15.02, 15.89) | 15.05 (14.64, 15.05, 15.54) |
+| of which server `LoadLevel` | 6.76 (6.73-6.99) | 6.58 (6.52-6.99) |
+
+- `short_menu_wait` takes 0.43 s off `LoadMenu`. The boot as a whole gained only 0.22 s, because `LoadModule` was slower in two of the new runs. Neither switch should affect that step; cause unknown.
+- `removal_search`: no gain beyond the spread. The profile put the loop at 0.33 s per load.
+- Not checked: how the menu looks in the first moment with `short_menu_wait`.
