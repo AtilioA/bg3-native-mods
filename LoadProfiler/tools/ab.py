@@ -3,7 +3,8 @@
 A variant is `off` or switches joined by commas, such as `workers=12` or `missing_folders=1,keep_paks=1`. The DLL is
 installed for every variant, so `off` measures the DLL doing nothing. Variants alternate and their order flips each
 round. `new_ui=1` and `new_se=1` also replace the installed UISwitchCache and Script Extender with the builds in
-REPLACED, and `old_dll=1` uses the earlier LoadSpeedup in out/previous.dll. The startup speedhack is set to normal speed for all runs. Every file is put back at the end, also after errors;
+REPLACED, and `old_dll=1` uses the earlier LoadSpeedup in out/previous.dll.
+`cold=1` first drops the game's files from the Windows file cache. The startup speedhack is set to normal speed for all runs. Every file is put back at the end, also after errors;
 --restore does the same after a crash of this script.
 """
 
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import time
 
+import cold
 import run
 
 TARGET = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", pathlib.Path(__file__).parents[2] / "LoadSpeedup/target"))
@@ -101,6 +103,8 @@ def main():
             for variant in variants if number % 2 == 0 else variants[::-1]:
                 assert not run.games(), "someone else started the game"
                 select(variant)
+                if "cold=1" in variant:
+                    print(cold.drop(), "files dropped from the cache")
                 here = pathlib.Path(__file__).parent
                 command = [sys.executable, str(here / "run.py"), variant, "--hold", "2"]
                 if save != "-":

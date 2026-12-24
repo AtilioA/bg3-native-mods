@@ -168,7 +168,7 @@ Same method, 3 runs each, alternating, everything else on in both. Medians, all 
 | Load | 15.82 (15.23, 15.82, 25.28) | 15.14 (15.02, 15.14, 15.59) |
 
 - The switch does nothing while a save loads, so the difference in the load row is spread.
-- The load of 25.28 s was the first after a pause. The server's `LoadSession` took 11.2 s there against 4.3-4.6 s, `Sync` 5.6 s against 2.7-3.2 s. Probably files that were no longer in the Windows cache; not proven.
+- The load of 25.28 s was the first after a pause. The server's `LoadSession` took 11.2 s there against 4.3-4.6 s, `Sync` 5.6 s against 2.7-3.2 s. Cause unknown; files missing from the Windows cache do not explain it (session J).
 
 What needs what, found by comparing dumps:
 
@@ -180,3 +180,19 @@ What needs what, found by comparing dumps:
 Check: `module_overlap=late` forces the worst order (banks and localization only start when the others already wait for them). Dumps of all stats, static data, treasure and equipment tables and templates (117,000 entries, Lua on the client in the main menu) are compared with a normal start. Both modes gave the same entries. What differs also differs between two normal starts: random UUIDs, addresses, and fields the game leaves uninitialised. Number of voice descriptions: the same.
 
 Not checked: visuals, sounds and materials (content) beyond playing; processors with fewer cores.
+
+## Session J: files not in the Windows cache
+
+`cold=1` in `tools/ab.py` drops all paks from the cache before a run (`tools/cold.py`). All switches on, including `module_overlap`.
+
+| | Boot | Load |
+|---|---|---|
+| In the cache | 9.88, 10.21 | 15.32, 15.89 |
+| Dropped | 10.56, 10.91, 10.93 | 17.98, 18.10, 19.03 |
+
+- The extra load time is nearly all in the last step, server `Sync`: 5.3-5.5 s against 2.8-2.9 s.
+- That step reads about 1.6 GB with `ReadFile`, about 95 KB per read, 0.25 ms each, disk about 75% busy: 400-550 MB/s. One plain sequential read of a pak gave 2.2 GB/s on the same disk. The disk is mostly idle for the first 8 s of the load.
+- All imported `ReadFile` calls on paks are synchronous and use the file position.
+- It does not explain the 25.28 s load of session I, where `LoadSession` took 7 s more. Here it took the normal 4.4-4.5 s.
+
+Idea, not built: `read_ahead`. Note the pak ranges read during one start and one load (`ReadFile`, `MapViewOfFile`; `paks.rs` knows the pak of each handle), keep them in `%LOCALAPPDATA%\BG3LoadSpeedup` with size and date of each pak, and next time fetch them with `PrefetchVirtualMemory`: the first list when the process starts, the second in the main menu. Skip if little memory is free. At best it makes a first load as fast as a repeated one, about 2.5 s.

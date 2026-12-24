@@ -20,7 +20,7 @@ RVAs as in FINDINGS.md, which has the measurements. The tables below were writte
 | End of the load | Streaming with all cores busy, not waiting |
 | Menu shown late | The menu state `0x1849b30` waits at least 0.5 s after everything is ready: `short_menu_wait` |
 | Steps of module loading wait for each other | Built: `module_overlap`, 0.9 s. Left in the last step: shaders `0x3cc54b0` about 0.6 s, client thread about 0.4 s |
-| First start or load after a while | Not in the Windows file cache: one load took 25.3 instead of 15.2-15.8 s, one start 29 s. Reading ahead could help. Open |
+| First start or load after a restart of the PC | **Best next step.** Files not in the Windows cache cost 0.7 s of the boot and 2.5 s of the load. Idea `read_ahead`, FINDINGS session J. Not built |
 | Before module loading | Menu XAML on the UI thread about 0.8 s, job `0x17d1d70` 0.29 s, first 2 s of the process. Not looked into |
 | Allocator (X2) | About 5% of the time. Ruled out |
 | S2 Fade | Stays at the game's 0.5 s, by choice |
