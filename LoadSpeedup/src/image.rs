@@ -131,7 +131,7 @@ mod tests {
             for install in [
                 crate::strings::install,
                 |base| crate::streaming::install(base, true, true),
-                crate::dlss::install,
+                crate::nvidia::install,
                 crate::scripts::install_setup,
                 crate::scripts::install_cleanup,
                 crate::stats::install_search,

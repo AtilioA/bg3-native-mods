@@ -2,12 +2,12 @@
 
 mod ahead;
 mod clock;
-mod dlss;
 mod files;
 mod image;
 mod lookup;
 mod module;
 mod nodes;
+mod nvidia;
 mod paks;
 mod patch;
 mod removal;
@@ -74,8 +74,8 @@ struct Config {
     pak_lookup: bool,
     /// Check every remembered answer with the game.
     pak_lookup_check: bool,
-    /// Start DLSS on another thread.
-    dlss_thread: bool,
+    /// Load the graphics driver's settings once while DLSS starts, not seven times.
+    dlss_settings: bool,
     /// Remember entries of the game's name table.
     strings: bool,
     /// Do not wait for virtual textures behind loading screens.
@@ -112,7 +112,7 @@ impl Default for Config {
             story_cache: true,
             pak_lookup: true,
             pak_lookup_check: false,
-            dlss_thread: false,
+            dlss_settings: true,
             strings: true,
             skip_textures: true,
             short_menu_wait: true,
@@ -142,7 +142,7 @@ impl Config {
                     config.pak_lookup = value != "0";
                     config.pak_lookup_check = value == "check";
                 }
-                "dlss_thread" => config.dlss_thread = value != "0",
+                "dlss_settings" => config.dlss_settings = value != "0",
                 "strings" => config.strings = value != "0",
                 "skip_textures" => config.skip_textures = value != "0",
                 "short_menu_wait" => config.short_menu_wait = value != "0",
@@ -233,8 +233,8 @@ unsafe fn start(dll: &Path) {
                 lookup::install(base, config.pak_lookup_check)
             ));
         }
-        if config.dlss_thread {
-            log(format_args!("dlss_thread: {:?}", dlss::install(base)));
+        if config.dlss_settings {
+            log(format_args!("dlss_settings: {:?}", nvidia::install(base)));
         }
         if config.strings {
             log(format_args!("strings: {:?}", strings::install(base)));
@@ -302,7 +302,7 @@ mod tests {
             story_cache: false,
             pak_lookup: false,
             pak_lookup_check: false,
-            dlss_thread: false,
+            dlss_settings: false,
             strings: false,
             skip_textures: false,
             short_menu_wait: false,
