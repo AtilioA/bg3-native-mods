@@ -1,4 +1,4 @@
-"""Time the start of the game with more mods. Usage: scale.py build | run ROUNDS VARIANT... | restore
+"""Time the start of the game with more mods. Usage: scale.py build | run ROUNDS VARIANT... | profile CASE VARIANT OUT SECONDS | restore
 
 `build` makes test mods in out/scale from MUStressTest.pak (generated on this PC): `stats` has STATS stats only,
 `templates` the same stats and TEMPLATES templates that use them, so the difference between the two is the templates.
@@ -6,10 +6,11 @@
 templates of the source are too much: the game needed more than 90 s, or never reached the menu.
 
 `run` alternates all of them with all variants (see ab.py) and puts the mod list, the Mods folder and the game folder
-back at the end, also after errors. `restore` does that after a crash of this script.
+back at the end, also after errors. `profile` samples one start with load-profiler. `restore` does that after a crash of this script.
 """
 
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -171,6 +172,22 @@ def select(case, mods=MODS, settings=SETTINGS):
     settings.write_bytes(SAVED.read_bytes() if case in ("none", "paks") else text.encode())
 
 
+def profile(case, variant, out, seconds):
+    try:
+        shutil.copy2(SETTINGS, SAVED)
+        ab.install()
+        select(case)
+        ab.select(variant)
+        target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", pathlib.Path(__file__).parents[1] / "target"))
+        sampler = subprocess.Popen([target / "release/load-profiler.exe", "bg3_dx11.exe", seconds, out])
+        command = [sys.executable, str(pathlib.Path(__file__).parent / "run.py"), f"profile {case}|{variant}", "--hold", "1"]
+        subprocess.run(command, check=False)
+        sampler.wait(60)
+    finally:
+        restore()
+        ab.restore()
+
+
 def main():
     if sys.argv[1] == "build":
         return build()
@@ -178,6 +195,9 @@ def main():
     if sys.argv[1] == "restore":
         restore()
         return ab.restore()
+    if sys.argv[1] == "profile":
+        assert not SAVED.exists(), "a saved mod list is left over; run restore first"
+        return profile(*sys.argv[2:])
     rounds, variants = int(sys.argv[2]), sys.argv[3:]
     assert not SAVED.exists(), "a saved mod list is left over; run restore first"
     rows = {}

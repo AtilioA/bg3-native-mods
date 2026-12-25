@@ -172,18 +172,18 @@ fn cached(folder: &Path, source: &Path, compiler: [u32; 2], original: impl FnOnc
         Err(error) => crate::log(format_args!("story: cannot use the kept one: {error}")),
     }
     let old = modified(&target);
-    let compiled = original();
+    let result = original();
     // Keep it only if the compiler wrote a new file, and nothing edited the source while it ran.
-    if compiled == 0 || modified(&target) == old || key(source, compiler).ok() != Some(before) {
+    if result == 0 || modified(&target) == old || key(source, compiler).ok() != Some(before) {
         crate::log(format_args!("story: compiled, not kept"));
-        return compiled;
+        return result;
     }
-    let result = keep(folder, &before, &target);
+    let kept = keep(folder, &before, &target);
     crate::log(format_args!(
-        "story: compiled in {} ms, kept: {result:?}",
+        "story: compiled in {} ms, kept: {kept:?}",
         started.elapsed().as_millis()
     ));
-    compiled
+    result
 }
 
 unsafe extern "system" fn compile(story: *const c_void, source: *const c_void, log: *const c_void) -> u8 {

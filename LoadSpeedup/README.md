@@ -25,6 +25,7 @@ uncap=1
 story_cache=1
 stats_clear=1
 stats_search=1
+node_search=1
 removal_search=1
 pak_lookup=1
 dlss_thread=1
@@ -47,6 +48,7 @@ Everything is off without the ini. To turn one off, delete its line. To uninstal
 | `keep_paks` | Keeps one view of each pak, instead of one map and unmap per file, and keeps paks open that the game reopens for each file. They stay open until the game exits, so a pak cannot be replaced or deleted while the game runs |
 | `uncap` | The game runs 30 ticks per second, also while a loading step only waits for ticks. This allows up to 500 during those steps, then goes back to the previous limit. `server` or `client` lifts only one |
 | `stats_search` | The stats keep every name once. To find out whether a name is new, the game compares it with all names one at a time; this skips ahead 8 at a time |
+| `node_search` | To look inside an entry of a data file that has nothing inside, the game goes through all entries after it. This stops at the first one. It matters for mods with thousands of simple templates in one file |
 | `removal_search` | When objects go away, the game looks for each one in a long list, one entry at a time. This skips ahead 4 at a time |
 | `story_cache` | The game compiles the story scripts again on every load (about 4 s), although the result depends only on the scripts. This keeps the last 3 results, 32 MB each, in `%LOCALAPPDATA%\BG3LoadSpeedup` |
 | `pak_lookup` | To open a file the game asks each pak and walks its folder tree from the top. This remembers for 1 second which paks do not have the folder of the previous file. `check` asks the game anyway and logs any difference |
