@@ -2,48 +2,26 @@
 
 Native mod for Baldur's Gate 3 that shortens starting the game and loading saves. Only for `bg3_dx11.exe` 4.78.54.485. On any other version, and with `bg3.exe` (Vulkan), it does nothing.
 
-Measured on one PC with about 46 active mods and MinimalMainMenu, 3 runs each, medians:
+Measured on one PC with 46 active mods and MinimalMainMenu, 3 runs each, medians:
 
-| | Without | With all switches |
+| | Without | With |
 |---|---|---|
-| Start until the main menu | 21.6 s | 14.4 s |
-| Load a save from the menu | 31.4 s | 16.9 s |
+| Start until the main menu | 20.1 s | 11.2 s |
+| Load a save from the menu | 29.7 s | 15.1 s |
 
-Without `skip_textures`, loading took 20.8 s. The first load after a change of mods takes longer, because the story cache is empty: 22.4 s in one run.
-
-Both columns include UISwitchCache 1.0.0, which itself adds 1.2 s to the start. With the version from this branch the start took 13.3 s in an earlier session.
+The first load after the installation or after a change of story scripts takes about 4 s longer, because the story has to be compiled.
 
 ## Install
 
-With the game closed, put `LoadSpeedup.dll` in the game's `bin` folder as `LoadSpeedup.asi` (needs Ultimate ASI Loader), with this `LoadSpeedup.ini` next to it:
+With the game closed, put `LoadSpeedup.dll` in the game's `bin` folder as `LoadSpeedup.asi` (needs Ultimate ASI Loader), and copy [`LoadSpeedup.ini`](LoadSpeedup.ini) next to it.
 
-```ini
-workers=12
-missing_folders=1
-keep_paks=1
-uncap=1
-story_cache=1
-stats_clear=1
-stats_search=1
-node_search=1
-bigger_tables=1
-pak_lookup=1
-dlss_thread=1
-strings=1
-skip_textures=1
-short_menu_wait=1
-module_overlap=1
-one_script_setup=1
-script_cleanup=1
-```
-
-Everything is off without the ini. To turn one off, delete its line. To uninstall, delete both files and `%LOCALAPPDATA%\BG3LoadSpeedup`. `LoadSpeedup.log` shows which switches took effect.
+The ini has one switch per change. Everything is on by default except `removal_search`, also without the ini. To turn a change off, set it to `0`. To uninstall, delete both files and `%LOCALAPPDATA%\BG3LoadSpeedup`. `LoadSpeedup.log` shows which switches took effect.
 
 ## Switches
 
 | Switch | What it does |
 |---|---|
-| `workers` | Limit of each worker pool, 6-24. The game uses 6. It never uses more than the CPU has cores, minus 3 |
+| `workers` | Limit of each worker pool, 6-24. The game uses 6; `0` keeps that. It never uses more than the CPU has cores, minus 3 |
 | `missing_folders` | For the data folders inside the game's `Data`, remembers for 1 second which ones do not exist and which files the others contain, instead of asking Windows for every file |
 | `keep_paks` | Keeps one view of each pak, instead of one map and unmap per file, and keeps paks open that the game reopens for each file. They stay open until the game exits, so a pak cannot be replaced or deleted while the game runs |
 | `uncap` | The game runs 30 ticks per second, also while a loading step only waits for ticks. This allows up to 500 during those steps, then goes back to the previous limit. `server` or `client` lifts only one |

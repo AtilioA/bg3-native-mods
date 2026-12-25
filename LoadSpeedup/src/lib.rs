@@ -1,4 +1,4 @@
-//! Baldur's Gate 3 native mod: loading experiments. Each has a switch in `LoadSpeedup.ini`, off by default.
+//! Baldur's Gate 3 native mod: loading experiments. Each has a switch in `LoadSpeedup.ini`.
 
 mod clock;
 mod dlss;
@@ -55,7 +55,7 @@ fn log(text: fmt::Arguments<'_>) {
 }
 
 /// The experiments that are on.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 #[expect(clippy::struct_excessive_bools, reason = "independent switches")]
 struct Config {
     /// Upper limit for each worker pool; the game uses 6.
@@ -98,42 +98,72 @@ struct Config {
     script_cleanup: bool,
 }
 
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            workers: Some(12),
+            missing_folders: true,
+            keep_paks: true,
+            uncap: Loops {
+                server: true,
+                client: true,
+            },
+            story_cache: true,
+            pak_lookup: true,
+            pak_lookup_check: false,
+            dlss_thread: true,
+            strings: true,
+            skip_textures: true,
+            short_menu_wait: true,
+            stats_clear: true,
+            stats_search: true,
+            node_search: true,
+            bigger_tables: true,
+            removal_search: false,
+            module_overlap: Order::Overlap,
+            one_script_setup: true,
+            script_cleanup: true,
+        }
+    }
+}
+
 impl Config {
+    /// Switches that are missing keep their default.
     fn parse(text: &str) -> Self {
         let mut config = Self::default();
         for (name, value) in text.lines().filter_map(|line| line.split_once('=')) {
             let value = value.trim();
             match name.trim() {
                 "workers" => config.workers = value.parse().ok().filter(|count| (6..=24).contains(count)),
-                "missing_folders" => config.missing_folders = value == "1",
-                "keep_paks" => config.keep_paks = value == "1",
+                "missing_folders" => config.missing_folders = value != "0",
+                "keep_paks" => config.keep_paks = value != "0",
                 "pak_lookup" => {
-                    config.pak_lookup = matches!(value, "1" | "check");
+                    config.pak_lookup = value != "0";
                     config.pak_lookup_check = value == "check";
                 }
-                "dlss_thread" => config.dlss_thread = value == "1",
-                "strings" => config.strings = value == "1",
-                "skip_textures" => config.skip_textures = value == "1",
-                "short_menu_wait" => config.short_menu_wait = value == "1",
-                "stats_clear" => config.stats_clear = value == "1",
-                "stats_search" => config.stats_search = value == "1",
-                "node_search" => config.node_search = value == "1",
-                "bigger_tables" => config.bigger_tables = value == "1",
+                "dlss_thread" => config.dlss_thread = value != "0",
+                "strings" => config.strings = value != "0",
+                "skip_textures" => config.skip_textures = value != "0",
+                "short_menu_wait" => config.short_menu_wait = value != "0",
+                "stats_clear" => config.stats_clear = value != "0",
+                "stats_search" => config.stats_search = value != "0",
+                "node_search" => config.node_search = value != "0",
+                "bigger_tables" => config.bigger_tables = value != "0",
                 "removal_search" => config.removal_search = value == "1",
                 "module_overlap" => {
                     config.module_overlap = match value {
-                        "1" => Order::Overlap,
+                        "0" => Order::Normal,
                         "late" => Order::Late,
-                        _ => Order::Normal,
+                        _ => Order::Overlap,
                     };
                 }
-                "one_script_setup" => config.one_script_setup = value == "1",
-                "script_cleanup" => config.script_cleanup = value == "1",
-                "story_cache" => config.story_cache = value == "1",
+                "one_script_setup" => config.one_script_setup = value != "0",
+                "script_cleanup" => config.script_cleanup = value != "0",
+                "story_cache" => config.story_cache = value != "0",
                 "uncap" => {
                     config.uncap = Loops {
-                        server: matches!(value, "1" | "server"),
-                        client: matches!(value, "1" | "client"),
+                        server: !matches!(value, "0" | "client"),
+                        client: !matches!(value, "0" | "server"),
                     };
                 }
                 _ => {}
@@ -258,40 +288,30 @@ mod tests {
 
     #[test]
     fn reads_switches() {
+        let shipped = include_str!("../LoadSpeedup.ini");
         assert_eq!(Config::parse(""), Config::default());
-        assert_eq!(
-            Config::parse("workers=0\r\nworkers = 99\nkeep_paks=yes"),
-            Config::default()
-        );
-        let all = Config {
-            workers: Some(12),
-            missing_folders: true,
-            keep_paks: true,
-            uncap: Loops {
-                server: true,
-                client: true,
-            },
-            story_cache: true,
-            pak_lookup: true,
+        assert_eq!(Config::parse(shipped), Config::default());
+        let off = Config {
+            workers: None,
+            missing_folders: false,
+            keep_paks: false,
+            uncap: Loops::default(),
+            story_cache: false,
+            pak_lookup: false,
             pak_lookup_check: false,
-            dlss_thread: true,
-            strings: true,
-            skip_textures: true,
-            short_menu_wait: true,
-            stats_clear: true,
-            stats_search: true,
-            node_search: true,
-            bigger_tables: true,
-            removal_search: true,
-            module_overlap: Order::Overlap,
-            one_script_setup: true,
-            script_cleanup: true,
+            dlss_thread: false,
+            strings: false,
+            skip_textures: false,
+            short_menu_wait: false,
+            stats_clear: false,
+            stats_search: false,
+            node_search: false,
+            bigger_tables: false,
+            removal_search: false,
+            module_overlap: Order::Normal,
+            one_script_setup: false,
+            script_cleanup: false,
         };
-        assert_eq!(
-            Config::parse(
-                "workers = 12\r\nmissing_folders=1\r\nkeep_paks=1\r\nuncap=1\nstory_cache=1\nstats_clear=1\nstats_search=1\nnode_search=1\nbigger_tables=1\nremoval_search=1\npak_lookup=1\ndlss_thread=1\nstrings=1\nskip_textures=1\nshort_menu_wait=1\nmodule_overlap=1\none_script_setup=1\nscript_cleanup=1"
-            ),
-            all
-        );
+        assert_eq!(Config::parse(&shipped.replace("=12", "=0").replace("=1", "= 0\r")), off);
     }
 }

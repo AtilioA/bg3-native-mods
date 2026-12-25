@@ -11,6 +11,7 @@ REPLACED, and `old_dll=1` uses the earlier LoadSpeedup in out/previous.dll.
 import json
 import os
 import pathlib
+import re
 import shutil
 import statistics
 import subprocess
@@ -22,6 +23,7 @@ import run
 
 TARGET = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", pathlib.Path(__file__).parents[2] / "LoadSpeedup/target"))
 DLL = TARGET / "x86_64-pc-windows-msvc/release/LoadSpeedup.dll"
+SWITCHES = pathlib.Path(__file__).parents[2] / "LoadSpeedup/LoadSpeedup.ini"
 PREVIOUS = run.OUT / "previous.dll"  # `old_dll=1`: an earlier build, put there by hand
 BACKUP = run.OUT / "backup"
 HACK = "speedhack_config.json"
@@ -87,7 +89,9 @@ def select(variant):
         if (BACKUP / name).exists():
             replace(build if switch in variant else BACKUP / name, run.BIN / name)
     replace(PREVIOUS if "old_dll=1" in variant else DLL, run.BIN / OURS[0])
-    (run.BIN / OURS[1]).write_text("" if variant == "off" else variant.replace(",", "\n"), encoding="ascii")
+    everything_off = re.sub(r"(?m)^(\w+)=.*", r"\1=0", SWITCHES.read_text(encoding="ascii"))
+    chosen = "" if variant == "off" else variant.replace(",", "\n")
+    (run.BIN / OURS[1]).write_text(f"{everything_off}\n{chosen}", encoding="ascii")
 
 
 def main():
