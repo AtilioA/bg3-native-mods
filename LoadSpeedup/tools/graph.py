@@ -2,7 +2,7 @@
 
 Run with: uv run --no-project --with matplotlib python tools/graph.py
 
-`speedup`, `start-minimal`, `load-minimal` and `stages` come from docs/runs.jsonl, written by LoadProfiler/tools/run.py
+`speedup`, `speedup-minimal`, `start-minimal`, `load-minimal` and `stages` come from docs/runs.jsonl, written by LoadProfiler/tools/run.py
 and measured with LoadProfiler/tools/orders.py. The other numbers are described in LoadProfiler/docs/FINDINGS.md.
 """
 
@@ -231,9 +231,41 @@ def draw_minimal(name, title, rows, *, dark):
     save(figure, name)
 
 
+def draw_speedup_minimal(runs):
+    """Light chart in the style of the UI switching mod: medians, every run as a point, and the speedup in green."""
+    plt.rcParams["font.family"] = ["Arial", "DejaVu Sans"]
+    ink, green, width = "#111111", "#00875a", 0.34
+    figure, panels = plt.subplots(1, 2, figsize=(9.6, 4.0), dpi=300, facecolor="white", sharey=True)
+    for axes, title, what in zip(panels, ("Start to main menu", "Load a save"), ("menu", "load"), strict=True):
+        ticks = []
+        for x, (case, name) in enumerate(ORDERS):
+            old, new = medians(runs, case, what)
+            for side, variant, median, color, label in ((-1, "off", old, "#b4b4b4", "Without mod"), (1, "on", new, green, "With mod")):
+                seconds = [run[what] for run in runs[case, variant]]
+                center = x + side * (width / 2 + 0.015)
+                axes.bar(center, median, width, color=color, edgecolor=ink, linewidth=0.7, label=label if x == 0 else None)
+                spread = [center + (i / (len(seconds) - 1) - 0.5) * width * 0.7 for i in range(len(seconds))]
+                axes.scatter(spread, seconds, s=7, color="white", edgecolor=ink, linewidth=0.5, zorder=3)
+                above = max(seconds) + 0.6
+                axes.text(center, above, f"{median:.1f} s", ha="center", color=ink, fontsize=9.5)
+            axes.text(center, above + 2.2, f"-{old / new:.1f}x", ha="center", color=green, fontsize=17, weight="bold")
+            ticks.append(f"{name}\n(n = {len(seconds)})")
+        axes.set_xticks(range(len(ORDERS)), ticks, fontsize=9.5)
+        axes.tick_params(axis="x", length=0, pad=6)
+        axes.tick_params(axis="y", labelsize=9)
+        axes.set_ylim(0, 41)
+        axes.spines[["top", "right"]].set_visible(False)
+        axes.set_title(title, loc="left", fontsize=12, weight="bold", pad=10)
+    panels[0].set_ylabel("Time (s)", fontsize=10)
+    panels[0].legend(frameon=False, loc="upper right", fontsize=9.5)
+    figure.tight_layout(w_pad=2)
+    save(figure, "speedup-minimal.png")
+
+
 def main():
     runs = read_runs()
     draw_overview(runs)
+    draw_speedup_minimal(runs)
     draw_stages(runs)
     draw_fixes()
     for dark, end in ((False, ".png"), (True, "-dark.png")):
