@@ -13,20 +13,9 @@ try {
     $version = ($about.packages | Where-Object name -EQ 'load-speedup').version
     $stage = "$PSScriptRoot\dist\stage"
     $mods = "$stage\bin\NativeMods"
-    $texts = "$mods\LoadSpeedup"
     if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
-    New-Item $texts -ItemType Directory -Force | Out-Null
+    New-Item $mods -ItemType Directory -Force | Out-Null
     Copy-Item $dll, LoadSpeedup.ini $mods
-    Copy-Item LICENSE $texts
-    Copy-Item docs\RELEASE.md "$texts\README.md"
-    # Licenses of the libraries inside the DLL.
-    $about.packages | Where-Object { $_.source -and $_.name -notlike 'windows*' } | ForEach-Object {
-        $folder = Split-Path $_.manifest_path
-        $license = Get-ChildItem $folder -File | Where-Object Name -Match '^LICENSE[-_.]?(MIT|A2)?(\.md|\.txt)?$' | Select-Object -First 1
-        "===== $($_.name) $($_.version) ($($_.license)) ====="
-        if ($license) { Get-Content $license.FullName }
-        ''
-    } | Set-Content "$texts\THIRD-PARTY-LICENSES.txt"
     $zip = "$PSScriptRoot\dist\LoadSpeedup-$version.zip"
     Compress-Archive "$stage\*" $zip -Force
     Remove-Item $stage -Recurse -Force
