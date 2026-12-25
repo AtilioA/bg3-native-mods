@@ -18,8 +18,9 @@ use windows_sys::Win32::System::{
 
 use crate::patch::{self, Redirect};
 
-/// `void (Story*, const std::wstring& source, const std::wstring& log)`: compiles, and writes `source` + `.osi`.
-type Compile = unsafe extern "system" fn(*const c_void, *const c_void, *const c_void);
+/// `bool (Story*, const std::wstring& source, const std::wstring& log)`: compiles, and writes `source` + `.osi`. The
+/// game does not load the story if this returns false.
+type Compile = unsafe extern "system" fn(*const c_void, *const c_void, *const c_void) -> u8;
 
 const COMPILE: usize = 0x382_2bc0;
 const CALL: usize = 0x2aa_d862;
@@ -151,8 +152,8 @@ fn modified(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).ok()?.modified().ok()
 }
 
-/// Runs `original` only if there is no kept story for this source.
-fn cached(folder: &Path, source: &Path, compiler: [u32; 2], original: impl FnOnce()) {
+/// Runs `original` only if there is no kept story for this source. Returns whether there is a compiled story.
+fn cached(folder: &Path, source: &Path, compiler: [u32; 2], original: impl FnOnce() -> u8) -> u8 {
     let started = Instant::now();
     let target = output(source);
     let before = match key(source, compiler) {
@@ -165,26 +166,27 @@ fn cached(folder: &Path, source: &Path, compiler: [u32; 2], original: impl FnOnc
     match restore(folder, &before, &target) {
         Ok(true) => {
             crate::log(format_args!("story: reused in {} ms", started.elapsed().as_millis()));
-            return;
+            return 1;
         }
         Ok(false) => {}
         Err(error) => crate::log(format_args!("story: cannot use the kept one: {error}")),
     }
     let old = modified(&target);
-    original();
+    let compiled = original();
     // Keep it only if the compiler wrote a new file, and nothing edited the source while it ran.
-    if modified(&target) == old || key(source, compiler).ok() != Some(before) {
+    if compiled == 0 || modified(&target) == old || key(source, compiler).ok() != Some(before) {
         crate::log(format_args!("story: compiled, not kept"));
-        return;
+        return compiled;
     }
     let result = keep(folder, &before, &target);
     crate::log(format_args!(
         "story: compiled in {} ms, kept: {result:?}",
         started.elapsed().as_millis()
     ));
+    compiled
 }
 
-unsafe extern "system" fn compile(story: *const c_void, source: *const c_void, log: *const c_void) {
+unsafe extern "system" fn compile(story: *const c_void, source: *const c_void, log: *const c_void) -> u8 {
     let function = BASE.load(Ordering::Relaxed).wrapping_add(COMPILE);
     // SAFETY: the unmodified function of the supported build, with the game's arguments.
     let original = || unsafe { mem::transmute::<usize, Compile>(function)(story, source, log) };
@@ -194,7 +196,7 @@ unsafe extern "system" fn compile(story: *const c_void, source: *const c_void, l
     let for_loading = source.components().any(|part| part.as_os_str() == "Temp");
     match (osiris, for_loading, osiris_build(), env::var_os("LOCALAPPDATA")) {
         (1.., true, Some(compiler), Some(root)) => {
-            cached(&Path::new(&root).join("BG3LoadSpeedup"), &source, compiler, original);
+            cached(&Path::new(&root).join("BG3LoadSpeedup"), &source, compiler, original)
         }
         _ => original(),
     }
@@ -215,7 +217,7 @@ mod tests {
         let load = |text: &str, compiler: u32, writes: bool, edits: bool| {
             fs::write(&source, text).unwrap();
             let before = runs.get();
-            cached(&folder, &source, [compiler, 0], || {
+            let result = cached(&folder, &source, [compiler, 0], || {
                 runs.set(runs.get() + 1);
                 thread::sleep(Duration::from_millis(20));
                 if edits {
@@ -224,7 +226,9 @@ mod tests {
                 if writes {
                     fs::write(output(&source), story(text)).unwrap();
                 }
+                writes.into()
             });
+            assert_eq!(result, u8::from(writes), "the game needs the result");
             if writes {
                 assert_eq!(fs::read(output(&source)).unwrap(), story(text));
             }

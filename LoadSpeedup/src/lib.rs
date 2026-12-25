@@ -98,7 +98,7 @@ impl Config {
         for (name, value) in text.lines().filter_map(|line| line.split_once('=')) {
             let value = value.trim();
             match name.trim() {
-                "workers" => config.workers = value.parse().ok().filter(|count| (1..=24).contains(count)),
+                "workers" => config.workers = value.parse().ok().filter(|count| (6..=24).contains(count)),
                 "missing_folders" => config.missing_folders = value == "1",
                 "keep_paks" => config.keep_paks = value == "1",
                 "pak_lookup" => {

@@ -83,12 +83,14 @@ impl Work {
         }
     }
 
-    /// Runs a job on a new thread, or here if there is none to be had.
+    /// Runs a job on the thread, started if needed, or here if there is none to be had.
     fn begin(&'static self, job: Job) {
         {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            state.running = true;
             state.jobs.push(job);
+            if mem::replace(&mut state.running, true) {
+                return;
+            }
         }
         if thread::Builder::new().spawn(|| self.run()).is_err() {
             self.run();

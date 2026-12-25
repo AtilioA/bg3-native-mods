@@ -1,8 +1,9 @@
 """Time the start of the game with more mods. Usage: scale.py build | run ROUNDS VARIANT... | restore
 
-`build` makes test mods in out/scale from MUStressTest.pak (generated on this PC, 160,000 stats and 100,000 templates):
-`stats` has the stats only, `templates` the same stats and all templates, so the difference between the two is the
-templates. `paks` is PAKS tiny paks that are installed but not enabled. `none` adds nothing.
+`build` makes test mods in out/scale from MUStressTest.pak (generated on this PC): `stats` has STATS stats only,
+`templates` the same stats and TEMPLATES templates that use them, so the difference between the two is the templates.
+`paks` is PAKS tiny paks that are installed but not enabled. `none` adds nothing. All 160,000 stats and 100,000
+templates of the source are too much: the game needed more than 90 s, or never reached the menu.
 
 `run` alternates all of them with all variants (see ab.py) and puts the mod list, the Mods folder and the game folder
 back at the end, also after errors. `restore` does that after a crash of this script.
@@ -16,6 +17,7 @@ import statistics
 import struct
 import subprocess
 import sys
+import tempfile
 import uuid
 import zlib
 
@@ -32,6 +34,10 @@ SAVED = SCALE / "modsettings.lsx.saved"
 PREFIX = "ZZ_LoadScale"
 SPACE = uuid.UUID("5d0f1a3e-7f0b-4c52-9a39-3a4b7d1c9e10")
 PAKS = 750
+STATS, TEMPLATES = 20_000, 50_000
+OBJECTS = "Public/MUStressTest/Stats/Generated/Data/Object.txt"
+MERGED = "Public/MUStressTest/RootTemplates/_merged.lsf"
+DIVINE = "Divine.exe"
 CASES = ("none", "stats", "templates", "paks")
 
 
@@ -82,13 +88,38 @@ def rename(files, name):
     return result
 
 
+def convert(source, target):
+    command = [DIVINE, "-g", "bg3", "-a", "convert-resource", "-s", source, "-d", target]
+    subprocess.run([*command, "-i", source.suffix[1:], "-o", target.suffix[1:]], check=True, stdout=subprocess.DEVNULL)
+
+
+def fewer_templates(data):
+    """The first TEMPLATES templates, spread over the first STATS stats."""
+    with tempfile.TemporaryDirectory() as folder:
+        old, text, new = (pathlib.Path(folder) / name for name in ("old.lsf", "text.lsx", "new.lsf"))
+        old.write_bytes(data)
+        convert(old, text)
+        head, *nodes = text.read_text(encoding="utf-8").split('<node id="GameObjects">')
+        tail = nodes[-1][nodes[-1].index("</node>") + len("</node>") :]
+        kept = nodes[:TEMPLATES]
+        assert len(kept) == TEMPLATES < len(nodes)
+        kept = [re.sub(r"MUStress_Obj_(\d+)", lambda m: f"MUStress_Obj_{int(m[1]) % STATS:05}", node) for node in kept]
+        text.write_text('<node id="GameObjects">'.join([head, *kept]) + tail, encoding="utf-8")
+        convert(text, new)
+        return new.read_bytes()
+
+
 def build():
     SCALE.mkdir(parents=True, exist_ok=True)
     source = read_pak(SOURCE)
+    entries = source[OBJECTS].split(b"new entry ")
+    source[OBJECTS] = b"new entry ".join(entries[: STATS + 1])
+    source[MERGED] = fewer_templates(source[MERGED])
+    metadata = [path for path in source if path.endswith("meta.lsx")]
     parts = {
-        "stats": [path for path in source if "RootTemplates" not in path],
-        "templates": list(source),
-        "paks": [path for path in source if path.endswith("meta.lsx")],
+        "stats": [*metadata, OBJECTS],
+        "templates": [*metadata, OBJECTS, MERGED],
+        "paks": metadata,
     }
     for case, paths in parts.items():
         folder = SCALE / case

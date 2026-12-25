@@ -181,7 +181,7 @@ def main():
         row[file] = digest(BIN / file)
     threading.Thread(target=game.watch, daemon=True).start()
     try:
-        row["menu"] = game.wait("client", "Menu", 90)
+        row["menu"] = game.wait("client", "Menu", 120)
         if args.save:
             time.sleep(args.hold)
             row["loaded"] = trigger.load(pid, args.save.split("__")[-1])

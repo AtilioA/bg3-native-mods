@@ -130,9 +130,10 @@ unsafe extern "system" fn attributes(path: *const u16) -> u32 {
         let error = GetLastError();
         if result == INVALID_FILE_ATTRIBUTES {
             let state = match error {
-                ERROR_PATH_NOT_FOUND => Some(Folder::Missing),
                 ERROR_FILE_NOT_FOUND if seen => list(folder),
-                ERROR_FILE_NOT_FOUND if only_read(folder) => Some(Folder::Seen),
+                _ if !only_read(folder) => None,
+                ERROR_PATH_NOT_FOUND => Some(Folder::Missing),
+                ERROR_FILE_NOT_FOUND => Some(Folder::Seen),
                 _ => None,
             };
             if let Some(state) = state {
@@ -186,7 +187,12 @@ mod tests {
         assert_eq!(ask(&folder.join("b.txt")), ABSENT);
         wait();
         assert_ne!(ask(&folder.join("a.txt")).0, INVALID_FILE_ATTRIBUTES);
-        // Elsewhere the game may write files, so only a missing folder is remembered.
+        // Elsewhere the game may make folders and files, so nothing is remembered.
+        let made = root.join("made");
+        assert_eq!(ask(&made.join("a.txt")), MISSING);
+        fs::create_dir_all(&made).unwrap();
+        fs::write(made.join("a.txt"), "").unwrap();
+        assert_ne!(ask(&made.join("a.txt")).0, INVALID_FILE_ATTRIBUTES);
         for _ in 0..3 {
             assert_eq!(ask(&root.join("a.txt")), ABSENT);
         }

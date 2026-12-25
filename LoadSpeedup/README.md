@@ -42,8 +42,8 @@ Everything is off without the ini. To turn one off, delete its line. To uninstal
 
 | Switch | What it does |
 |---|---|
-| `workers` | Limit of each worker pool, 1-24. The game uses 6. It never uses more than the CPU has cores, minus 3 |
-| `missing_folders` | Remembers for 1 second that a folder does not exist, instead of asking Windows for every file in it. For folders inside the game's `Data`, it also remembers which files they contain |
+| `workers` | Limit of each worker pool, 6-24. The game uses 6. It never uses more than the CPU has cores, minus 3 |
+| `missing_folders` | For the data folders inside the game's `Data`, remembers for 1 second which ones do not exist and which files the others contain, instead of asking Windows for every file |
 | `keep_paks` | Keeps one view of each pak, instead of one map and unmap per file, and keeps paks open that the game reopens for each file. They stay open until the game exits, so a pak cannot be replaced or deleted while the game runs |
 | `uncap` | The game runs 30 ticks per second, also while a loading step only waits for ticks. This allows up to 500 during those steps, then goes back to the previous limit. `server` or `client` lifts only one |
 | `stats_search` | The stats keep every name once. To find out whether a name is new, the game compares it with all names one at a time; this skips ahead 8 at a time |
