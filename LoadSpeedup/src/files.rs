@@ -22,6 +22,8 @@ use crate::{
 
 /// A file or folder created while the game runs is noticed after this many milliseconds.
 const VALID: u64 = 1000;
+/// Folder and name together, without the separator and the null.
+const LONGEST: usize = 259;
 /// Larger folders are not listed.
 const LARGEST: usize = 5000;
 
@@ -134,7 +136,8 @@ unsafe extern "system" fn attributes(path: *const u16) -> u32 {
             let state = match error {
                 ERROR_FILE_NOT_FOUND if seen => list(folder),
                 _ if !only_read(folder) => None,
-                ERROR_PATH_NOT_FOUND => Some(Folder::Missing),
+                // Windows says the same of a path that is too long.
+                ERROR_PATH_NOT_FOUND if folder.len().saturating_add(name.len()) < LONGEST => Some(Folder::Missing),
                 ERROR_FILE_NOT_FOUND => Some(Folder::Seen),
                 _ => None,
             };

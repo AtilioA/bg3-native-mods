@@ -25,6 +25,7 @@ pub(crate) enum Import {
     CloseHandle = 0x524_b590,
     CreateFileW = 0x524_b4f8,
     CreateFileMappingW = 0x524_b3e0,
+    ReadFile = 0x524_b270,
 }
 
 /// # Safety
@@ -72,6 +73,7 @@ pub(crate) unsafe fn replace(base: usize, import: Import, replacement: usize) ->
         Import::CloseHandle => c"CloseHandle",
         Import::CreateFileW => c"CreateFileW",
         Import::CreateFileMappingW => c"CreateFileMappingW",
+        Import::ReadFile => c"ReadFile",
     };
     let Some(entry) = base.checked_add_signed(import as isize) else {
         return false;
@@ -151,6 +153,7 @@ mod tests {
                 (Import::CloseHandle, c"CloseHandle"),
                 (Import::CreateFileW, c"CreateFileW"),
                 (Import::CreateFileMappingW, c"CreateFileMappingW"),
+                (Import::ReadFile, c"ReadFile"),
             ] {
                 let entry = (base + import as usize) as *mut usize;
                 // Not resolved, so the entry still points at the name in the file.

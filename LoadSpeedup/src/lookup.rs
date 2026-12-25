@@ -183,9 +183,7 @@ unsafe fn find_with(
         absent
             .as_mut()
             .filter(|absent| {
-                absent.folder == folder
-                    && absent.changes == changes
-                    && now().wrapping_sub(absent.since) < VALID
+                absent.folder == folder && absent.changes == changes && now().wrapping_sub(absent.since) < VALID
             })
             .map(|absent| (absent.has(tree as usize), absent.again))
     });

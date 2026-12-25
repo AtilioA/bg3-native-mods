@@ -6,7 +6,7 @@ Measured on one PC with 46 active mods and MinimalMainMenu, 5 runs each, medians
 
 | | Without | With |
 |---|---|---|
-| Start until the main menu | 20.0 s | 11.2 s |
+| Start until the main menu | 19.9 s | 12.6 s |
 | Load a save from the menu | 29.8 s | 16.3 s |
 
 The first load after the installation or after a change of story scripts takes about 4 s longer, because the story has to be compiled.
@@ -15,7 +15,7 @@ The first load after the installation or after a change of story scripts takes a
 
 With the game closed, put `LoadSpeedup.dll` in the game's `bin` folder as `LoadSpeedup.asi` (needs Ultimate ASI Loader), and copy [`LoadSpeedup.ini`](LoadSpeedup.ini) next to it.
 
-The ini has one switch per change. The last two in the ini are off by default: `one_script_setup` could crash the game if something needs a script very early, and `removal_search` has no measured gain. To turn a change off, set it to `0`. To uninstall, delete both files and `%LOCALAPPDATA%\BG3LoadSpeedup`. `LoadSpeedup.log` shows which switches took effect.
+The ini has one switch per change. The last three in the ini are off by default: `dlss_thread` was on in three hangs that are not explained, `one_script_setup` could crash the game if something needs a script very early, and `removal_search` has no measured gain. To turn a change off, set it to `0`. To uninstall, delete both files and `%LOCALAPPDATA%\BG3LoadSpeedup`. `LoadSpeedup.log` shows which switches took effect.
 
 ## Switches
 
@@ -24,13 +24,14 @@ The ini has one switch per change. The last two in the ini are off by default: `
 | `workers` | Limit of each worker pool, 6-16. The game uses 6; `0` keeps that. It never uses more than the CPU has cores, minus 3 |
 | `missing_folders` | For the data folders inside the game's `Data`, remembers for 1 second which ones do not exist and which files the others contain, instead of asking Windows for every file |
 | `keep_paks` | Keeps one view of each pak, instead of one map and unmap per file, and keeps paks open that the game reopens for each file. They stay open until the game exits, so a pak cannot be replaced or deleted while the game runs |
+| `read_ahead` | Notes which parts of the paks a load reads, about 2 GB, and reads them into the Windows cache at the next start, once the main menu is up. Helps the first load after a restart of the PC. Needs `keep_paks` |
 | `uncap` | The game runs 30 ticks per second, also while a loading step only waits for ticks. This allows up to 500 during those steps, then goes back to the previous limit. `server` or `client` lifts only one |
 | `stats_search` | The stats keep every name once. To find out whether a name is new, the game compares it with all names one at a time; this skips ahead 8 at a time |
 | `node_search` | To look inside an entry of a data file that has nothing inside, the game goes through all entries after it. This stops at the first one. It matters for mods with thousands of simple templates in one file |
 | `removal_search` | When objects go away, the game looks for each one in a long list, one entry at a time. This skips ahead 4 at a time |
 | `story_cache` | The game compiles the story scripts again on every load (about 4 s), although the result depends only on the scripts. This keeps the last 3 results, 32 MB each, in `%LOCALAPPDATA%\BG3LoadSpeedup` |
 | `pak_lookup` | To open a file the game asks each pak and walks its folder tree from the top. This remembers for 1 second which paks do not have the folder of the previous file. It forgets this whenever the game adds or removes a pak, and stops when the main menu appears. `check` asks the game anyway and logs any difference |
-| `dlss_thread` | Starts NVIDIA DLSS (about 2.2 s) on another thread. Whatever needs it waits until it is ready |
+| `dlss_thread` | Starts NVIDIA DLSS (about 2.2 s) on another thread, unless DLSS or DLAA is selected in the settings |
 | `strings` | The game keeps about 1.5 million names in 65535 chains. This remembers up to 16 entries of each chain, so a search starts near its target. Those names are never freed |
 | `skip_textures` | Loading screens wait until nothing has streamed in for 7 steps in a row, virtual textures included, and those stream all the time. This leaves them out, as the game itself does for teleports. Surfaces may be blurry for a moment |
 | `short_menu_wait` | The main menu stays hidden for at least 0.5 s after it is ready. This makes it 0.1 s; the 7 quiet steps still count |

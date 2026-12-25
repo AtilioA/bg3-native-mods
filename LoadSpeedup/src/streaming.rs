@@ -46,6 +46,7 @@ pub(crate) unsafe fn install(base: usize, skip_textures: bool, short_menu_wait: 
 
 unsafe extern "system" fn menu_ready(wait: *mut c_void, result: *mut c_void, seconds: f32, what: u16) -> *mut c_void {
     STARTED.store(true, Ordering::Relaxed);
+    crate::ahead::start();
     if SHORT_MENU_WAIT.load(Ordering::Relaxed) {
         let minimum = wait.cast::<f32>();
         // SAFETY: the game reads and writes this struct in the call below; only this thread uses it.

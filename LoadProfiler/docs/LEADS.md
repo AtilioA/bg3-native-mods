@@ -10,7 +10,7 @@ RVAs as in FINDINGS.md, which has the measurements. The tables below were writte
 | New | Built: `story_cache`, `stats_clear`, `pak_lookup` |
 | B1 Merge Flags files | **Best next step for boot.** With the switches Flags still takes about 1.9 s and the next bank 0.6 s, so at most about 1.3 s is left. Higher risk: override order |
 | B7 Stats | Still 2.7 s with the switches, templates 1.7 s, so about 1 s is left |
-| NGX (DLSS) start | Built: `dlss_thread`. Nothing had to wait for it in 14 runs. Open: does anything read the list of DLSS modes (renderer `+0x186`) before the thread ends? |
+| NGX (DLSS) start | Built: `dlss_thread`, off by default. It deleted the DLSS and DLAA settings, fixed since, see FINDINGS |
 | Wait for virtual textures | Built: `skip_textures`. Compared over 3 runs: load 20.8 to 16.9 s, no blur seen in one outdoor save in a small window. Open: larger window, other places |
 | Name table | Built: `strings` |
 | Lua garbage collection while loading | About 0.5 s; the 2.5 s noted earlier was the game running its scripts. Stopping it costs 260 MB more memory. Removed |
@@ -20,7 +20,7 @@ RVAs as in FINDINGS.md, which has the measurements. The tables below were writte
 | End of the load | Streaming with all cores busy, not waiting |
 | Menu shown late | The menu state `0x1849b30` waits at least 0.5 s after everything is ready: `short_menu_wait` |
 | Steps of module loading wait for each other | Built: `module_overlap`, 0.9 s. Left in the last step: shaders `0x3cc54b0` about 0.6 s, client thread about 0.4 s |
-| First start or load after a restart of the PC | **Best next step.** Files not in the Windows cache cost 0.7 s of the boot and 2.5 s of the load. Idea `read_ahead`, FINDINGS session J. Not built |
+| First start or load after a restart of the PC | Built for the load: `read_ahead`, 19.4 to 17.0 s. Left: 0.7 s of the start |
 | Before module loading | Menu XAML on the UI thread about 0.8 s, job `0x17d1d70` 0.29 s, first 2 s of the process. Not looked into |
 | Many templates | Built: `node_search`. 50,000 templates: start 51.9 to 12.1 s |
 | Small tables of templates and stats | Built, measured, removed: FINDINGS session K |

@@ -16,15 +16,11 @@ use windows_sys::{
         Security::SECURITY_ATTRIBUTES,
         Storage::FileSystem::{
             CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_BEGIN, FILE_FLAG_RANDOM_ACCESS, FILE_FLAG_SEQUENTIAL_SCAN,
-            FILE_SHARE_DELETE, OPEN_EXISTING, SetFilePointerEx,
+            FILE_SHARE_READ, OPEN_EXISTING, SetFilePointerEx,
         },
-        System::{
-            Memory::{
-                CreateFileMappingW, FILE_MAP_READ, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
-                PAGE_READONLY, UnmapViewOfFile, VirtualQuery,
-            },
-            ProcessStatus::GetMappedFileNameW,
-            Threading::GetCurrentProcess,
+        System::Memory::{
+            CreateFileMappingW, FILE_MAP_READ, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
+            PAGE_READONLY, UnmapViewOfFile, VirtualQuery,
         },
     },
     core::BOOL,
@@ -53,8 +49,8 @@ struct State {
     idle: HashMap<Key, Vec<usize>>,
     /// The mappings of `files`.
     kept: HashSet<usize>,
-    /// Mappings whose handle is open: start and size of our view, or `None` if the file is not a pak.
-    open: HashMap<usize, Option<(usize, usize)>>,
+    /// Start and size of our view of each of `kept`, or `None` if Windows did not give us one.
+    mapped: HashMap<usize, Option<(usize, usize)>>,
     /// Size of all views ever kept, by start. They stay mapped, because the game may still read from them.
     views: BTreeMap<usize, usize>,
 }
@@ -82,6 +78,17 @@ pub(crate) unsafe fn install(base: usize) -> bool {
             && image::replace(base, Import::CreateFileMappingW, create_mapping as *const () as usize)
             && image::replace(base, Import::CreateFileW, create as *const () as usize)
     }
+}
+
+/// Whether the game opened this handle for a pak.
+pub(crate) fn is_pak(handle: usize) -> bool {
+    let state = STATE.read().unwrap_or_else(PoisonError::into_inner);
+    state.files.contains_key(&handle)
+}
+
+pub(crate) fn path(handle: usize) -> Option<String> {
+    let state = STATE.read().unwrap_or_else(PoisonError::into_inner);
+    String::from_utf16(&state.files.get(&handle)?.key.0).ok()
 }
 
 /// The path without its null, if it is a pak.
@@ -116,9 +123,9 @@ unsafe extern "system" fn create(
 ) -> HANDLE {
     // SAFETY: the original call.
     let open = || unsafe { CreateFileW(path, access, share, security, disposition, flags, template) };
-    // With `FILE_SHARE_DELETE`, someone could put another pak in its place.
+    // With any other share mode, someone could change or replace the pak, or it must not stay open.
     let plain = access == GENERIC_READ
-        && share & FILE_SHARE_DELETE == 0
+        && share == FILE_SHARE_READ
         && security.is_null()
         && disposition == OPEN_EXISTING
         && flags & !(FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_RANDOM_ACCESS) == 0
@@ -182,7 +189,7 @@ unsafe extern "system" fn create_mapping(
     mapping
 }
 
-/// A view of the whole file, if it is a pak.
+/// A view of the whole file.
 ///
 /// # Safety
 /// `handle` must be a readable file mapping.
@@ -193,12 +200,9 @@ unsafe fn map_pak(handle: HANDLE) -> Option<(usize, usize)> {
         if view.Value.is_null() {
             return None;
         }
-        let mut name = [0_u16; 1024];
-        let length = GetMappedFileNameW(GetCurrentProcess(), view.Value, name.as_mut_ptr(), 1024);
         let mut region = MEMORY_BASIC_INFORMATION::default();
         let known = VirtualQuery(view.Value, &raw mut region, mem::size_of_val(&region));
-        let name = String::from_utf16_lossy(name.get(..length as usize).unwrap_or_default());
-        if known != 0 && name.to_ascii_lowercase().ends_with(".pak") {
+        if known != 0 {
             return Some((view.Value as usize, region.RegionSize));
         }
         UnmapViewOfFile(view);
@@ -213,16 +217,18 @@ fn part((start, size): (usize, usize), offset: usize, length: usize) -> Option<u
 }
 
 unsafe extern "system" fn map(handle: HANDLE, access: u32, high: u32, low: u32, length: usize) -> *mut c_void {
-    if access == FILE_MAP_READ {
-        let key = handle as usize;
-        let find = |state: &State| state.open.get(&key).copied();
-        let known = find(&STATE.read().unwrap_or_else(PoisonError::into_inner));
+    let key = handle as usize;
+    let state = STATE.read().unwrap_or_else(PoisonError::into_inner);
+    let find = |state: &State| state.mapped.get(&key).copied();
+    let (kept, known) = (state.kept.contains(&key), find(&state));
+    drop(state);
+    if access == FILE_MAP_READ && kept {
         let view = known.unwrap_or_else(|| {
             let mut state = STATE.write().unwrap_or_else(PoisonError::into_inner);
             find(&state).unwrap_or_else(|| {
                 // SAFETY: the game asks to map this handle for reading.
                 let view = unsafe { map_pak(handle) };
-                state.open.insert(key, view);
+                state.mapped.insert(key, view);
                 state.views.extend(view);
                 view
             })
@@ -262,7 +268,6 @@ unsafe extern "system" fn close(handle: HANDLE) -> BOOL {
         return TRUE;
     }
     let ours = state.files.contains_key(&key);
-    let known = state.open.contains_key(&key);
     drop(state);
     if ours {
         let mut state = STATE.write().unwrap_or_else(PoisonError::into_inner);
@@ -277,11 +282,6 @@ unsafe extern "system" fn close(handle: HANDLE) -> BOOL {
         }
         return TRUE;
     }
-    if known {
-        // Forget it before Windows can reuse the number.
-        let mut state = STATE.write().unwrap_or_else(PoisonError::into_inner);
-        state.open.remove(&key);
-    }
     // SAFETY: the original call.
     unsafe { CloseHandle(handle) }
 }
@@ -289,13 +289,8 @@ unsafe extern "system" fn close(handle: HANDLE) -> BOOL {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        env, fs,
-        os::windows::{ffi::OsStrExt, io::AsRawHandle},
-        path::Path,
-        process, thread,
-    };
-    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, ReadFile};
+    use std::{env, fs, os::windows::ffi::OsStrExt, path::Path, process, thread};
+    use windows_sys::Win32::Storage::FileSystem::ReadFile;
 
     fn open(path: &Path) -> HANDLE {
         let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
@@ -386,10 +381,10 @@ mod tests {
         for (name, kept) in [("a.PAK", true), ("b.lsv", false)] {
             let path = root.join(name);
             fs::write(&path, &data).unwrap();
-            let file = fs::File::open(&path).unwrap();
+            let file = open(&path);
             // SAFETY: a mapping of our own file; every slice lies inside it.
             unsafe {
-                let handle = CreateFileMappingW(file.as_raw_handle(), ptr::null(), PAGE_READONLY, 0, 0, ptr::null());
+                let handle = create_mapping(file, ptr::null(), PAGE_READONLY, 0, 0, ptr::null());
                 assert!(!handle.is_null());
                 let mapping = handle as usize;
                 let read = |offset: usize, length: usize| {
@@ -425,9 +420,9 @@ mod tests {
                     map(handle, FILE_MAP_READ, 0, 0x1_0000, 1 << 30).is_null(),
                     "past the end fails as before"
                 );
-                assert_eq!(close(handle), TRUE);
+                assert_eq!((close(handle), close(file)), (TRUE, TRUE));
                 let state = STATE.read().unwrap();
-                assert!(!state.open.contains_key(&mapping));
+                assert_eq!(state.mapped.contains_key(&mapping), kept);
                 assert_eq!(state.views.len(), 1);
             }
         }

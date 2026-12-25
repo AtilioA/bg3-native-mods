@@ -1,5 +1,6 @@
 //! Baldur's Gate 3 native mod: loading experiments. Each has a switch in `LoadSpeedup.ini`.
 
+mod ahead;
 mod clock;
 mod dlss;
 mod files;
@@ -63,6 +64,8 @@ struct Config {
     missing_folders: bool,
     /// Keep paks mapped, instead of mapping and unmapping every file in them.
     keep_paks: bool,
+    /// Read what the last load read from paks while the main menu is up. Needs `keep_paks`.
+    read_ahead: bool,
     /// Lift the limit of ticks per second while a loading step waits.
     uncap: Loops,
     /// Keep compiled stories.
@@ -101,6 +104,7 @@ impl Default for Config {
             workers: Some(12),
             missing_folders: true,
             keep_paks: true,
+            read_ahead: true,
             uncap: Loops {
                 server: true,
                 client: true,
@@ -108,7 +112,7 @@ impl Default for Config {
             story_cache: true,
             pak_lookup: true,
             pak_lookup_check: false,
-            dlss_thread: true,
+            dlss_thread: false,
             strings: true,
             skip_textures: true,
             short_menu_wait: true,
@@ -133,6 +137,7 @@ impl Config {
                 "workers" => config.workers = value.parse().ok().filter(|count| (6..=16).contains(count)),
                 "missing_folders" => config.missing_folders = value != "0",
                 "keep_paks" => config.keep_paks = value != "0",
+                "read_ahead" => config.read_ahead = value != "0",
                 "pak_lookup" => {
                     config.pak_lookup = value != "0";
                     config.pak_lookup_check = value == "check";
@@ -210,7 +215,11 @@ unsafe fn start(dll: &Path) {
             log(format_args!("missing_folders: {}", files::install(base)));
         }
         if config.keep_paks {
-            log(format_args!("keep_paks: {}", paks::install(base)));
+            let kept = paks::install(base);
+            log(format_args!("keep_paks: {kept}"));
+            if config.read_ahead && kept {
+                log(format_args!("read_ahead: {}", ahead::install(base)));
+            }
         }
         if config.uncap != Loops::default() {
             log(format_args!("uncap: {:?}", ticks::install(base, config.uncap)));
@@ -230,8 +239,8 @@ unsafe fn start(dll: &Path) {
         if config.strings {
             log(format_args!("strings: {:?}", strings::install(base)));
         }
-        // `pak_lookup` needs to know when the menu appears.
-        if config.skip_textures || config.short_menu_wait || config.pak_lookup {
+        // `pak_lookup` and `read_ahead` need to know when the menu appears.
+        if config.skip_textures || config.short_menu_wait || config.pak_lookup || config.read_ahead {
             log(format_args!(
                 "skip_textures, short_menu_wait: {:?}",
                 streaming::install(base, config.skip_textures, config.short_menu_wait)
@@ -288,6 +297,7 @@ mod tests {
             workers: None,
             missing_folders: false,
             keep_paks: false,
+            read_ahead: false,
             uncap: Loops::default(),
             story_cache: false,
             pak_lookup: false,

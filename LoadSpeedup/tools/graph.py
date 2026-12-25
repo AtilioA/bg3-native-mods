@@ -13,28 +13,30 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 # Without and with the mod, 5 runs each, alternating (LoadProfiler/tools/ab.py).
-START = (20.02, 11.15)
-LOAD = (29.84, 16.33)
+START = (19.93, 12.63)
+LOAD = (29.86, 16.25)
 # Start with generated mods, 3 runs each (LoadProfiler/tools/scale.py). With and without come from different sessions.
-START_MODS = (20.53, 10.84)
-START_STATS = (23.53, 12.34)
-START_PAKS = (26.19, 13.61)
-START_TEMPLATES = (58.43, 12.18)
+START_MODS = (20.53, 12.50)
+START_STATS = (23.53, 13.38)
+START_PAKS = (26.19, 14.96)
+START_TEMPLATES = (58.43, 13.37)
 # Time per stage in the runs of START and LOAD: name, without, with.
-START_STAGES = [("Before game data", 7.17, 5.54), ("Game data", 10.23, 3.96), ("Main menu", 2.62, 1.65)]
+START_STAGES = [("Before game data", 7.19, 7.00), ("Game data", 10.16, 4.01), ("Main menu", 2.58, 1.62)]
 LOAD_STAGES = [
-    ("Unload", 2.70, 1.78),
-    ("Session and story", 8.58, 4.57),
-    ("Build the level", 7.59, 6.49),
-    ("Textures and last steps", 10.97, 3.49),
+    ("Unload", 2.83, 1.75),
+    ("Session and story", 9.18, 4.57),
+    ("Build the level", 7.87, 6.36),
+    ("Textures and last steps", 9.98, 3.57),
 ]
 # What each fix saves: name, detail, seconds, "start" or "load", and whether it was timed with and without it.
 FIXES = [
     ("No tick limit while loading", "uncap", 4.3, "load", False),
     ("Keep the compiled story", "story_cache", 3.8, "load", True),
     ("Do not wait for background textures", "skip_textures", 3.8, "load", True),
+    ("Read files ahead, first load after a restart", "read_ahead", 2.4, "load", True),
     ("Set up scripts once (off by default)", "one_script_setup", 1.1, "load", False),
-    ("DLSS in the background, faster name lookup", "dlss_thread, strings", 2.5, "start", True),
+    ("DLSS in the background (off by default)", "dlss_thread", 1.5, "start", True),
+    ("Faster name lookup", "strings", 1.0, "start", False),
     ("More workers, fewer file operations", "workers, keep_paks, missing_folders", 1.8, "start", True),
     ("Skip paks without the folder", "pak_lookup", 1.2, "start", True),
     ("Load game data in parallel", "module_overlap", 1.0, "start", True),
@@ -142,7 +144,7 @@ def draw_fixes():
         ("Estimated", {"facecolor": BACKGROUND, "edgecolor": MUTED, "hatch": "////"}),
     ]
     figure, axes = page(
-        9.0, "What each fix saves", "Seconds saved with 46 mods. Longer is better.", note, legend, [0.42, 0.10, 0.53, 0.70]
+        9.9, "What each fix saves", "Seconds saved with 46 mods. Longer is better.", note, legend, [0.42, 0.10, 0.53, 0.70]
     )
     for i, (title, detail, seconds, kind, timed) in enumerate(FIXES):
         y = -i - (0.35 if kind == "start" else 0)

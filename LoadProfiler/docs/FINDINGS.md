@@ -195,7 +195,11 @@ Not checked: visuals, sounds and materials (content) beyond playing; processors 
 - All imported `ReadFile` calls on paks are synchronous and use the file position.
 - It does not explain the 25.28 s load of session I, where `LoadSession` took 7 s more. Here it took the normal 4.4-4.5 s.
 
-Idea, not built: `read_ahead`. Note the pak ranges read during one start and one load (`ReadFile`, `MapViewOfFile`; `paks.rs` knows the pak of each handle), keep them in `%LOCALAPPDATA%\BG3LoadSpeedup` with size and date of each pak, and next time fetch them with `PrefetchVirtualMemory`: the first list when the process starts, the second in the main menu. Skip if little memory is free. At best it makes a first load as fast as a repeated one, about 2.5 s.
+Built later: `read_ahead`, below. First idea: note the pak ranges read during one start and one load (`ReadFile`, `MapViewOfFile`; `paks.rs` knows the pak of each handle), keep them in `%LOCALAPPDATA%\BG3LoadSpeedup` with size and date of each pak, and next time fetch them with `PrefetchVirtualMemory`: the first list when the process starts, the second in the main menu. Skip if little memory is free. At best it makes a first load as fast as a repeated one, about 2.5 s.
+
+### `read_ahead`
+
+Notes the parts of paks read with `ReadFile` between the menu and `Running`, and reads the same parts once at the next first main menu, on its own thread and into a buffer that is thrown away. 2.17 GB in 1.6 s. Skipped if less than 4 GB would stay available. Only the last load is kept, so another place in the game gains less. Loads with files dropped from the cache, medians of 4, alternating, 2 s in the menu: 19.37 [18.87-19.72] to 16.98 s [16.83-19.06].
 
 ## `keep_paks` with many paks
 
@@ -272,9 +276,16 @@ Not checked: hours of play, visuals, other saves.
 - `pak_lookup`: a new pak can get the address of an old one, and the game also opens single paks outside its list. Now it answers only inside the walk of the list (`0x415b683`, under the read lock) and forgets when the list is locked for writing (`0x410a252`, `0x410a3c3`, `0x410a901`). `pak_lookup=check` over a start and a load: more than 8.3 million answers, none wrong.
 - `one_script_setup` stays off: `0x3878b80` and `0x387a830` use the Lua state without a null check.
 - `story_cache`: a lock file lets one game at a time compile, because all games compile to the same file. Loads with the lock work; two games at once were not tried.
-- `keep_paks` leaves files opened with `FILE_SHARE_DELETE` alone, because they can be replaced while open.
+- `keep_paks` keeps only paks opened with exactly `FILE_SHARE_READ`, and serves views only for those.
+- `missing_folders`: Windows also reports `ERROR_PATH_NOT_FOUND` for a path over 259 characters, so such a path no longer marks its folder as missing.
 
-Medians of 5, alternating, with the switches of the ini: start 20.02 to 11.15 s (12.60 without `dlss_thread`), load 29.84 to 16.33 s. Each stage of the load ends at: client `LoadLevel` 2.70 / 1.78 s, server `LoadLevel` 11.28 / 6.35, `SwapLevel` 18.87 / 12.84, `Running` 29.84 / 16.33.
+**`dlss_thread` deleted the DLSS and DLAA settings.** `0x3ac3768`-`0x3ac37a8` runs early in the start: if DLSS (settings `0x604ba50`, `+0x77` = 3) or DLAA (`+0x80` = 3) is selected and the renderer's flag for it (`+0x185`) is still 0, the game turns it off and saves that. Tested with entries added to `graphicSettings.lsx`, 2 starts each: with the switch `ResolutionUpscaleType`, `DLSS2Mode` or `AntiAliasing` were gone from the file, without it they stayed. Affects every build from `2f25f4f` (12-24, 10:44) on. Fixed: if either is selected, DLSS starts the normal way (2 starts each, settings kept). Off by default: the hangs of 12-24 are not explained, and closing the game in the first 2 s does not wait for the thread (`0x4071c70`).
+
+Accepted from the last review: two games at once can still read each other's compiled story, as they can without the mod, because the game compiles to one fixed file and loads it after `compile` returns. `-continueGame` was not tried.
+
+Final build and ini (`dlss_thread` off, `read_ahead` on), medians of 5, alternating: start 19.93 to 12.63 s, load 29.86 to 16.25 s. With more mods, medians of 3: none 12.50 s, 20,000 stats 13.38, these and 50,000 templates 13.37, 750 paks 14.96.
+
+The build before it (`beb4fb5`, `dlss_thread` on), medians of 5: start 20.02 to 11.15 s (12.60 without `dlss_thread`), load 29.84 to 16.33 s. Each stage of the load ends at: client `LoadLevel` 2.70 / 1.78 s, server `LoadLevel` 11.28 / 6.35, `SwapLevel` 18.87 / 12.84, `Running` 29.84 / 16.33.
 
 Start with the mod and more mods, medians of 3: none 10.84 s, 20,000 stats 12.34, these and 50,000 templates 12.18, 750 paks 13.61.
 

@@ -1,7 +1,7 @@
 //! Starting NVIDIA's DLSS library takes 1.5 to 2 seconds, on the main thread and before the game loads anything. The
 //! result is first needed when DLSS is used or its settings change, so this starts it on another thread.
 
-use core::{ffi::c_void, mem};
+use core::{ffi::c_void, mem, ptr};
 use std::{
     sync::{
         Condvar, Mutex, PoisonError,
@@ -32,6 +32,11 @@ const FIRST_MODES_CALL: usize = 0x3ac_74ed;
 const MODES_CALLS: [usize; 2] = [0x3ac_7e72, 0x58_566e];
 const RESOLUTION_CALLS: [usize; 2] = [0x407_0230, 0x407_6a90];
 const CREATE_CALL: usize = 0x3ef_3d80;
+/// Global pointer to the graphics settings, and the upscaler and the anti-aliasing in them. 3 is DLSS and DLAA.
+const SETTINGS: usize = 0x604_ba50;
+const UPSCALER: usize = 0x77;
+const ANTI_ALIASING: usize = 0x80;
+const NVIDIA: u8 = 3;
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static WORK: Work = Work::new();
@@ -139,7 +144,25 @@ fn game(function: usize) -> usize {
     BASE.load(Ordering::Relaxed).wrapping_add(function)
 }
 
+/// Whether DLSS or DLAA is selected, or the settings are not there yet. If DLSS is not ready when the game checks these
+/// settings, it switches them off and saves that.
+fn needed_now() -> bool {
+    // SAFETY: the global of the supported build. The game reads the same fields soon after, on this thread.
+    unsafe {
+        let settings = ptr::read(game(SETTINGS) as *const usize);
+        settings == 0
+            || [UPSCALER, ANTI_ALIASING]
+                .iter()
+                .any(|&field| ptr::read(settings.wrapping_add(field) as *const u8) == NVIDIA)
+    }
+}
+
 unsafe extern "system" fn start(renderer: *mut c_void) {
+    if needed_now() {
+        crate::log(format_args!("dlss: in use, started as usual"));
+        // SAFETY: the game's own call.
+        return unsafe { mem::transmute::<usize, Start>(game(START))(renderer) };
+    }
     let renderer = renderer as usize;
     WORK.begin(Box::new(move || {
         let started = Instant::now();
