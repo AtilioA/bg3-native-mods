@@ -98,7 +98,8 @@ def medians(runs, case, what):
 def stage_times(run, stages, end):
     """Seconds per stage. A state can appear in the start and in the load; the load has the last one."""
     starts = [
-        max((time for time, *state in run["states"] if state == [side, name] and time < end), default=0) for _, side, name in stages
+        max((time for time, *state in run["states"] if state == [side, name] and time < end), default=0)
+        for _, side, name in stages
     ]
     return [after - before for before, after in zip(starts, [*starts[1:], end], strict=True)]
 
@@ -112,7 +113,12 @@ def draw_overview(runs):
     )
     legend = [("Without the mod", {"color": OLD}), ("With the mod", {"color": NEW})]
     figure, axes = page(
-        11.2, "Baldur's Gate 3: starting the game and loading a save", "Shorter is better.", note, legend, [0.19, 0.09, 0.72, 0.75]
+        11.2,
+        "Baldur's Gate 3: starting the game and loading a save",
+        "Shorter is better.",
+        note,
+        legend,
+        [0.19, 0.09, 0.72, 0.75],
     )
     longest = max(run[what] for group in runs.values() for run in group for what in ("menu", "load"))
     y = 0
@@ -140,7 +146,12 @@ def draw_stages(runs):
         "Most of what is gone elsewhere was waiting, or work the game did twice."
     )
     figure, axes = page(
-        8.2, "Where the time goes", "Seconds per stage with 45 mods, without and with the mod.", note, [], [0.17, 0.13, 0.78, 0.70]
+        8.2,
+        "Where the time goes",
+        "Seconds per stage with 45 mods, without and with the mod.",
+        note,
+        [],
+        [0.17, 0.13, 0.78, 0.70],
     )
     colors = ["#4f7cac", "#c9803f", "#7a9e5f", "#a5668b"]
     y = 0
@@ -231,41 +242,80 @@ def draw_minimal(name, title, rows, *, dark):
     save(figure, name)
 
 
-def draw_speedup_minimal(runs):
-    """Light chart in the style of the UI switching mod: medians, every run as a point, and the speedup in green."""
+def menu_scene(runs, case):
+    """Seconds without and with the mod until the menu, estimated for a mod list without MinimalMainMenu.
+
+    Careful on both sides: without the mod, the menu stage takes as long as it does without other mods, and nothing is added
+    for the UI of the mods. With the mod, that whole stage is added to the start.
+    """
+
+    def stage(case, variant):
+        times = [
+            {state: time for time, side, state in run["states"] if side == "client" and time <= run["menu"]}
+            for run in runs[case, variant]
+        ]
+        return statistics.median(run["StopLoading"] - run["LoadMenu"] for run in times)
+
+    old, new = medians(runs, case, "menu")
+    return old - stage(case, "off") + stage("minimal", "off"), new + stage("minimal", "on")
+
+
+def draw_speedup_minimal(runs, file, *, estimate):
+    """Light chart in the style of the UI switching mod: medians, every run as a point, and the speedup in green.
+
+    With `estimate`, the starts of the mod lists are estimated for the normal menu.
+    """
     plt.rcParams["font.family"] = ["Arial", "DejaVu Sans"]
     ink, green, width = "#111111", "#00875a", 0.34
     figure, panels = plt.subplots(1, 2, figsize=(9.6, 4.0), dpi=300, facecolor="white", sharey=True)
     for axes, title, what in zip(panels, ("Start to main menu", "Load a save"), ("menu", "load"), strict=True):
         ticks = []
         for x, (case, name) in enumerate(ORDERS):
-            old, new = medians(runs, case, what)
-            for side, variant, median, color, label in ((-1, "off", old, "#b4b4b4", "Without mod"), (1, "on", new, green, "With mod")):
+            guess = estimate and what == "menu" and case != "minimal"
+            old, new = menu_scene(runs, case) if guess else medians(runs, case, what)
+            if estimate:
+                print(f"{title}, {case}, normal menu: {old:.1f} -> {new:.1f} s, {old / new:.1f}x")
+            for side, variant, median, color, label in (
+                (-1, "off", old, "#b4b4b4", "Without mod"),
+                (1, "on", new, green, "With mod"),
+            ):
                 seconds = [run[what] for run in runs[case, variant]]
                 center = x + side * (width / 2 + 0.015)
-                axes.bar(center, median, width, color=color, edgecolor=ink, linewidth=0.7, label=label if x == 0 else None)
+                style = {"facecolor": "white", "edgecolor": color, "hatch": "////"} if guess else {"color": color}
+                axes.bar(center, median, width, label=label if x == 0 else None, **style)
+                axes.bar(center, median, width, facecolor="none", edgecolor=ink, linewidth=0.7)
                 spread = [center + (i / (len(seconds) - 1) - 0.5) * width * 0.7 for i in range(len(seconds))]
-                axes.scatter(spread, seconds, s=7, color="white", edgecolor=ink, linewidth=0.5, zorder=3)
-                above = max(seconds) + 0.6
-                axes.text(center, above, f"{median:.1f} s", ha="center", color=ink, fontsize=9.5)
-            axes.text(center, above + 2.2, f"-{old / new:.1f}x", ha="center", color=green, fontsize=17, weight="bold")
-            ticks.append(f"{name}\n(n = {len(seconds)})")
+                if not guess:
+                    axes.scatter(spread, seconds, s=7, color="white", edgecolor=ink, linewidth=0.5, zorder=3)
+                above = (median if guess else max(seconds)) + 0.6
+                axes.text(center, above, f"{'~' if guess else ''}{median:.1f} s", ha="center", color=ink, fontsize=9.5)
+            axes.text(
+                center,
+                above + 2.2,
+                f"-{old / new:.1f}x",
+                ha="center",
+                color=green,
+                fontsize=17,
+                weight="bold",
+            )
+            ticks.append(f"{name}\n({'estimated' if guess else f'n = {len(seconds)}'})")
         axes.set_xticks(range(len(ORDERS)), ticks, fontsize=9.5)
         axes.tick_params(axis="x", length=0, pad=6)
         axes.tick_params(axis="y", labelsize=9)
-        axes.set_ylim(0, 41)
+        axes.set_ylim(0, 50 if estimate else 41)
         axes.spines[["top", "right"]].set_visible(False)
         axes.set_title(title, loc="left", fontsize=12, weight="bold", pad=10)
     panels[0].set_ylabel("Time (s)", fontsize=10)
     panels[0].legend(frameon=False, loc="upper right", fontsize=9.5)
     figure.tight_layout(w_pad=2)
-    save(figure, "speedup-minimal.png")
+    save(figure, file)
 
 
 def main():
     runs = read_runs()
     draw_overview(runs)
-    draw_speedup_minimal(runs)
+    draw_speedup_minimal(runs, "speedup-minimal.png", estimate=False)
+    draw_speedup_minimal(runs, "speedup-normal-menu.png", estimate=True)
     draw_stages(runs)
     draw_fixes()
     for dark, end in ((False, ".png"), (True, "-dark.png")):
