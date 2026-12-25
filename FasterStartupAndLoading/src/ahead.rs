@@ -92,7 +92,7 @@ pub(crate) fn start() {
     let Some(local) = env::var_os("LOCALAPPDATA").filter(|_| ON.swap(false, Ordering::Relaxed)) else {
         return;
     };
-    let list = PathBuf::from(local).join("BG3LoadSpeedup").join("reads");
+    let list = PathBuf::from(local).join("FasterStartupAndLoading").join("reads");
     let _ = thread::Builder::new().spawn(move || {
         let mut fetched = false;
         loop {

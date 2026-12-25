@@ -28,19 +28,28 @@ pub(crate) enum Import {
     ReadFile = 0x524_b270,
 }
 
+/// Checks whether `base` is the supported executable, returning its `(timestamp, image_size)` otherwise.
+///
 /// # Safety
 /// `base` must be a mapped executable.
-pub(crate) unsafe fn supported(base: usize) -> bool {
+pub(crate) unsafe fn identify(base: usize) -> Result<(), (u32, u32)> {
     // SAFETY: mapped executables start with valid headers.
     let headers = unsafe {
         let base = base as *const c_void;
         let dos = ptr::read(base.cast::<IMAGE_DOS_HEADER>());
         let Ok(offset) = usize::try_from(dos.e_lfanew) else {
-            return false;
+            return Err((0, 0));
         };
         ptr::read_unaligned(base.byte_add(offset).cast::<IMAGE_NT_HEADERS64>())
     };
-    (headers.FileHeader.TimeDateStamp, headers.OptionalHeader.SizeOfImage) == BUILD
+    let found = (headers.FileHeader.TimeDateStamp, headers.OptionalHeader.SizeOfImage);
+    if found == BUILD { Ok(()) } else { Err(found) }
+}
+
+#[cfg(test)]
+pub(crate) unsafe fn supported(base: usize) -> bool {
+    // SAFETY: forwarded to `identify`.
+    unsafe { identify(base).is_ok() }
 }
 
 /// Raises or lowers the limit both worker pools share.

@@ -1,0 +1,51 @@
+# Faster Startup and Loading configuration.
+# Place this file next to FasterStartupAndLoading.dll (or .asi).
+# true = on, false = off. Restart the game after a change.
+# A missing line, or a missing file, uses the defaults below.
+
+# --- Starting the game ---
+
+# Worker threads the game may use, 6 to 16. 0 keeps the game's own limit (6).
+workers = 12
+# Show the main menu sooner. Buttons keep their animations.
+short_menu_wait = true
+# Remember which data folders do not exist.
+missing_folders = true
+# Keep paks open. Paks cannot be replaced while the game runs.
+keep_paks = true
+# Load the graphics driver's settings once while DLSS starts, instead of seven times.
+dlss_settings = true
+# Load game data in parallel. Off with fewer than 8 logical processors.
+module_overlap = true
+# Skip paks that do not have the folder of a file.
+pak_lookup = true
+# Find names faster.
+strings = true
+# Read stats faster.
+stats_clear = true
+stats_search = true
+stats_table = true
+# Read files with thousands of templates faster.
+node_search = true
+# Compare paths faster.
+letter_case = true
+
+# --- Loading a save ---
+
+# No limit of 30 ticks per second while loading. Also accepts "server" or "client".
+uncap = true
+# Clean up scripts at the normal rate while uncap works.
+script_cleanup = true
+# Keep the compiled story for the next load.
+story_cache = true
+# Read files of the last load into memory while the main menu is up. Needs keep_paks.
+read_ahead = true
+# Do not wait for background textures. Surfaces may be blurry for a moment.
+skip_textures = true
+
+# --- Off by default ---
+
+# Set up scripts once per load, about 1 s of a load. Could crash if a script is needed very early.
+one_script_setup = false
+# Find objects that go away faster. No gain measured.
+removal_search = false

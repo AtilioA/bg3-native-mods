@@ -1,4 +1,5 @@
-//! Baldur's Gate 3 native mod: loading experiments. Each has a switch in `LoadSpeedup.ini`.
+//! Baldur's Gate 3 native mod: faster game startup and save loading.
+//! Configured by `FasterStartupAndLoading.toml` next to the DLL.
 
 mod ahead;
 mod clock;
@@ -47,11 +48,11 @@ use ticks::Loops;
 
 static LOG: OnceLock<Mutex<File>> = OnceLock::new();
 
-/// Writes one line to `LoadSpeedup.log`.
+/// Writes one line to `FasterStartupAndLoading.log`.
 fn log(text: fmt::Arguments<'_>) {
     if let Some(file) = LOG.get() {
         let mut file = file.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = writeln!(file, "{text}");
+        let _ = writeln!(file, "[FasterStartupAndLoading] {text}");
     }
 }
 
@@ -134,46 +135,100 @@ impl Default for Config {
     }
 }
 
+fn parse_bool(value: &str) -> Option<bool> {
+    if value.eq_ignore_ascii_case("true") || value == "1" {
+        Some(true)
+    } else if value.eq_ignore_ascii_case("false") || value == "0" {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn unquote(value: &str) -> &str {
+    value
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .or_else(|| value.strip_prefix('\'').and_then(|rest| rest.strip_suffix('\'')))
+        .unwrap_or(value)
+}
+
+fn set_bool(target: &mut bool, value: &str) {
+    if let Some(on) = parse_bool(value) {
+        *target = on;
+    }
+}
+
 impl Config {
-    /// Switches that are missing keep their default.
+    /// Parses `key = value` lines (ignoring `#` comments and `[section]` headers). Missing or invalid keys keep defaults.
     fn parse(text: &str) -> Self {
         let mut config = Self::default();
-        for (name, value) in text.lines().filter_map(|line| line.split_once('=')) {
-            let value = value.trim();
+        for raw in text.lines() {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            if line.is_empty() || line.starts_with('[') {
+                continue;
+            }
+            let Some((name, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = unquote(value.trim());
             match name.trim() {
-                "workers" => config.workers = value.parse().ok().filter(|count| (6..=16).contains(count)),
-                "missing_folders" => config.missing_folders = value != "0",
-                "keep_paks" => config.keep_paks = value != "0",
-                "read_ahead" => config.read_ahead = value != "0",
+                "workers" if value == "0" => config.workers = None,
+                "workers" => {
+                    if let Ok(count) = value.parse::<u8>()
+                        && (6..=16).contains(&count)
+                    {
+                        config.workers = Some(count);
+                    }
+                }
+                "missing_folders" => set_bool(&mut config.missing_folders, value),
+                "keep_paks" => set_bool(&mut config.keep_paks, value),
+                "read_ahead" => set_bool(&mut config.read_ahead, value),
+                "pak_lookup" if value.eq_ignore_ascii_case("check") => {
+                    config.pak_lookup = true;
+                    config.pak_lookup_check = true;
+                }
                 "pak_lookup" => {
-                    config.pak_lookup = value != "0";
-                    config.pak_lookup_check = value == "check";
+                    if let Some(on) = parse_bool(value) {
+                        config.pak_lookup = on;
+                        config.pak_lookup_check = false;
+                    }
                 }
-                "dlss_settings" => config.dlss_settings = value != "0",
-                "strings" => config.strings = value != "0",
-                "skip_textures" => config.skip_textures = value != "0",
-                "short_menu_wait" => config.short_menu_wait = value != "0",
-                "stats_clear" => config.stats_clear = value != "0",
-                "stats_search" => config.stats_search = value != "0",
-                "stats_table" => config.stats_table = value != "0",
-                "node_search" => config.node_search = value != "0",
-                "letter_case" => config.letter_case = value != "0",
-                "removal_search" => config.removal_search = value == "1",
+                "dlss_settings" => set_bool(&mut config.dlss_settings, value),
+                "strings" => set_bool(&mut config.strings, value),
+                "skip_textures" => set_bool(&mut config.skip_textures, value),
+                "short_menu_wait" => set_bool(&mut config.short_menu_wait, value),
+                "stats_clear" => set_bool(&mut config.stats_clear, value),
+                "stats_search" => set_bool(&mut config.stats_search, value),
+                "stats_table" => set_bool(&mut config.stats_table, value),
+                "node_search" => set_bool(&mut config.node_search, value),
+                "letter_case" => set_bool(&mut config.letter_case, value),
+                "removal_search" => set_bool(&mut config.removal_search, value),
+                "module_overlap" if value.eq_ignore_ascii_case("late") => config.module_overlap = Order::Late,
                 "module_overlap" => {
-                    config.module_overlap = match value {
-                        "0" => Order::Normal,
-                        "late" => Order::Late,
-                        _ => Order::Overlap,
+                    if let Some(on) = parse_bool(value) {
+                        config.module_overlap = if on { Order::Overlap } else { Order::Normal };
+                    }
+                }
+                "one_script_setup" => set_bool(&mut config.one_script_setup, value),
+                "script_cleanup" => set_bool(&mut config.script_cleanup, value),
+                "story_cache" => set_bool(&mut config.story_cache, value),
+                "uncap" if value.eq_ignore_ascii_case("server") => {
+                    config.uncap = Loops {
+                        server: true,
+                        client: false,
                     };
                 }
-                "one_script_setup" => config.one_script_setup = value != "0",
-                "script_cleanup" => config.script_cleanup = value != "0",
-                "story_cache" => config.story_cache = value != "0",
-                "uncap" => {
+                "uncap" if value.eq_ignore_ascii_case("client") => {
                     config.uncap = Loops {
-                        server: !matches!(value, "0" | "client"),
-                        client: !matches!(value, "0" | "server"),
+                        server: false,
+                        client: true,
                     };
+                }
+                "uncap" => {
+                    if let Some(on) = parse_bool(value) {
+                        config.uncap = Loops { server: on, client: on };
+                    }
                 }
                 _ => {}
             }
@@ -203,16 +258,22 @@ pub unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_vo
 /// # Safety
 /// Must run before the game's code starts.
 unsafe fn start(dll: &Path) {
+    if let Ok(file) = File::create(dll.with_file_name("FasterStartupAndLoading.log")) {
+        let _ = LOG.set(Mutex::new(file));
+    }
+    log(format_args!("version {}", env!("CARGO_PKG_VERSION")));
     // SAFETY: null asks for the executable, which stays loaded.
     let base = unsafe { GetModuleHandleW(ptr::null()) } as usize;
     // SAFETY: a loaded executable starts with its headers.
-    if !unsafe { image::supported(base) } {
+    if let Err((timestamp, image_size)) = unsafe { image::identify(base) } {
+        log(format_args!(
+            "not active: unknown game version ({timestamp:#x}, {image_size:#x}). Only DirectX 11 (bg3_dx11.exe 4.78.54.485) is supported."
+        ));
         return;
     }
-    if let Ok(file) = File::create(dll.with_extension("log")) {
-        let _ = LOG.set(Mutex::new(file));
-    }
-    let config = Config::parse(&fs::read_to_string(dll.with_extension("ini")).unwrap_or_default());
+    log(format_args!("active for bg3_dx11.exe 4.78.54.485"));
+    let config =
+        Config::parse(&fs::read_to_string(dll.with_file_name("FasterStartupAndLoading.toml")).unwrap_or_default());
     log(format_args!("{config:?}"));
     // SAFETY: the supported executable, before its code runs (caller).
     unsafe {
@@ -305,7 +366,7 @@ mod tests {
 
     #[test]
     fn reads_switches() {
-        let shipped = include_str!("../LoadSpeedup.ini");
+        let shipped = include_str!("../FasterStartupAndLoading.toml");
         assert_eq!(Config::parse(""), Config::default());
         assert_eq!(Config::parse(shipped), Config::default());
         let off = Config {
@@ -331,6 +392,26 @@ mod tests {
             one_script_setup: false,
             script_cleanup: false,
         };
-        assert_eq!(Config::parse(&shipped.replace("=12", "=0").replace("=1", "= 0\r")), off);
+        assert_eq!(
+            Config::parse(&shipped.replace("= 12", "= 0").replace("= true", "= false\r")),
+            off
+        );
+        assert_eq!(
+            Config::parse(&shipped.replace("= 12", "= 0").replace("= true", "= 0 # off")),
+            off
+        );
+        let special = Config::parse(
+            "[options]\nuncap = \"server\"\npak_lookup = \"check\"\nmodule_overlap = \"late\"\nworkers = invalid\n",
+        );
+        assert_eq!(
+            special.uncap,
+            Loops {
+                server: true,
+                client: false
+            }
+        );
+        assert!(special.pak_lookup && special.pak_lookup_check);
+        assert_eq!(special.module_overlap, Order::Late);
+        assert_eq!(special.workers, Some(12));
     }
 }

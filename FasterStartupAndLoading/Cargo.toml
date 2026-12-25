@@ -1,14 +1,15 @@
 [package]
-name = "load-speedup"
+name = "faster-startup-and-loading"
 version = "0.1.0"
+authors = ["Volitio"]
 edition = "2024"
 rust-version = "1.94"
-description = "Baldur's Gate 3 native mod: loading experiments, each with its own switch"
+description = "Baldur's Gate 3 native mod: faster game startup and save loading"
 license = "MIT"
 publish = false
 
 [lib]
-name = "LoadSpeedup"
+name = "FasterStartupAndLoading"
 crate-type = ["cdylib"]
 
 [dependencies]

@@ -1,0 +1,89 @@
+# Faster Startup and Loading
+
+Makes Baldur's Gate 3 start and load saves much faster.
+
+![Start and load times with and without the mod](docs/speedup.png)
+
+Measured on one PC, medians of 7 runs each with the default options:
+
+| Load order | Start to main menu | Load a save from the menu |
+|---|---|---|
+| No other mods | 26.1 s -> **6.9 s** | 23.9 s -> **14.9 s** |
+| 45 mods *(with MinimalMainMenu)* | 20.1 s -> **10.3 s** | 29.8 s -> **15.3 s** |
+| 119 mods *(with MinimalMainMenu)* | 27.5 s -> **14.2 s** | 35.2 s -> **18.9 s** |
+
+Without `MinimalMainMenu`, the menu loads its 3D scene and takes longer without the mod, so the speedup is larger. Once the menu is ready, its first button also appears about 1 s sooner. The first load after installing or changing story mods compiles scripts as usual (about 4 s longer); later loads reuse the cached result.
+
+## What it does
+
+- **Reuses compiled story scripts:** caches the last 3 compiled stories in `%LOCALAPPDATA%\FasterStartupAndLoading` keyed by script source, game version, and `Osiris.dll`.
+- **Removes idle waits during loading:** lifts the 30 ticks/s cap while loading steps wait, skips waiting for streaming virtual textures behind loading screens, and shortens the menu reveal delay while keeping animations.
+- **Parallelizes game data loading:** runs localization, data banks, content, templates, and stats together on more worker threads (up to 12, capped to CPU cores minus 3).
+- **Speeds up lookups and parsing:** faster pak lookups, name table lookups, stats parsing/tables, LSF node searches, and ASCII path case conversion.
+- **Cuts redundant I/O and driver work:** keeps paks open, caches missing data folder checks, reads save-load pak ranges ahead on the main menu, and loads NVIDIA driver settings once while DLSS starts.
+
+Saves and loaded game data are not altered.
+
+## Install
+
+1. Install [Native Mod Loader](https://www.nexusmods.com/baldursgate3/mods/944).
+2. Install the zip with your mod manager, or extract it into the game folder. The mod ends up at `bin\NativeMods\FasterStartupAndLoading.dll` with `FasterStartupAndLoading.toml` next to it.
+
+To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.toml`, `FasterStartupAndLoading.log`, the `bin\NativeMods\FasterStartupAndLoading` folder, and `%LOCALAPPDATA%\FasterStartupAndLoading`.
+
+## Options
+
+`FasterStartupAndLoading.toml` next to the DLL. Without the file, the defaults apply. Restart the game after changing an option.
+
+| Option | Default | What it does |
+|---|---|---|
+| `workers` | `12` | Worker pool limit (6 to 16; `0` keeps the game's limit of 6). Never exceeds CPU cores minus 3. |
+| `short_menu_wait` | `true` | Shortens the menu reveal delay from 0.5 s / 0.9 s to 0.1 s. Buttons keep their animations. |
+| `missing_folders` | `true` | Remembers missing data folders and directory listings for 1 s instead of asking Windows per file. |
+| `keep_paks` | `true` | Keeps pak files and views open until exit. Paks cannot be replaced while the game runs. |
+| `dlss_settings` | `true` | Loads NVIDIA driver settings once while DLSS starts instead of seven times. |
+| `module_overlap` | `true` | Loads localization, data banks, content, templates, and stats in parallel. Off below 8 logical processors or with `--cpuLimit`. |
+| `pak_lookup` | `true` | Skips paks that do not contain the folder of the requested file. |
+| `strings` | `true` | Caches entries in the game's name table to speed up lookups. |
+| `stats_clear` | `true` | Clears only the used slice of the stats line-splitting buffer. |
+| `stats_search` | `true` | Speeds up duplicate checks while reading stats names and texts. |
+| `stats_table` | `true` | Expands the parsed stats formula hash table from 13 to 65,537 rows. |
+| `node_search` | `true` | Stops scanning sibling nodes when looking inside an empty LSF node. |
+| `letter_case` | `true` | Fast path for ASCII lowercase conversion in file paths. |
+| `uncap` | `true` | Lifts the 30 ticks/s limit up to 500 during loading waits. Also accepts `"server"` or `"client"`. |
+| `script_cleanup` | `true` | Keeps script garbage collection at its normal rate while `uncap` is active. |
+| `story_cache` | `true` | Keeps the last 3 compiled story results (about 32 MB each) in `%LOCALAPPDATA%\FasterStartupAndLoading`. |
+| `read_ahead` | `true` | Reads pak ranges from the last load while the main menu is up. Needs `keep_paks`. |
+| `skip_textures` | `true` | Does not wait for background virtual textures on loading screens. Surfaces may look blurry for a moment. |
+| `one_script_setup` | `false` | Skips duplicate early server script setup (saves ~1 s per load; off by default in case a mod needs scripts early). |
+| `removal_search` | `false` | Speeds up object-removal list scans (no gain measured). |
+
+## Verify
+
+`FasterStartupAndLoading.log` next to the DLL shows this after starting the game:
+
+```
+[FasterStartupAndLoading] version 0.1.0
+[FasterStartupAndLoading] active for bg3_dx11.exe 4.78.54.485
+```
+
+followed by the active configuration and patch lines (`Ok(())` / `true`).
+
+## Compatibility
+
+- Game version **4.78.54.485**, DirectX 11 (`bg3_dx11.exe`) only. On Vulkan (`bg3.exe`) or any other game version, the mod does nothing and logs why.
+- Game files and saves are not modified.
+
+## Build from source
+
+Requires Rust 1.94+ with the MSVC toolchain.
+
+```powershell
+.\build.ps1            # checks, tests, and builds
+.\build.ps1 -Install   # also copies the DLL to the game (close it first)
+.\release.ps1          # packages reproducible user and core source zips in dist\
+```
+
+## License
+
+MIT, see [LICENSE](LICENSE). Third-party dependency notices are included in `THIRD-PARTY-LICENSES.txt` in the release archive.

@@ -180,12 +180,12 @@ def main():
     assert name == "bg3_dx11.exe", f"{name} started, only bg3_dx11.exe is supported; left running"
     game = Game(pid)
     row = {"label": args.label, "at": time.strftime("%F %T"), "save": args.save, "exe": digest(BIN / name), "created": game.created}
-    for file in ("LoadSpeedup.asi", "LoadSpeedup.ini", "speedhack_config.json", "version.dll"):
+    for file in ("FasterStartupAndLoading.asi", "FasterStartupAndLoading.toml", "speedhack_config.json", "version.dll"):
         row[file] = digest(BIN / file)
     row["mods"] = MODS.read_text(encoding="utf-8").count('id="ModuleShortDesc"')
     row["paks"] = len(list(PAKS.glob("*.pak")))
-    switches = BIN / "LoadSpeedup.ini"
-    row["switches"] = re.findall(r"(?m)^\w+=\S*", switches.read_text(encoding="utf-8")) if switches.exists() else None
+    switches = BIN / "FasterStartupAndLoading.toml"
+    row["switches"] = re.findall(r"(?m)^\w+\s*=\s*\S*", switches.read_text(encoding="utf-8")) if switches.exists() else None
     threading.Thread(target=game.watch, daemon=True).start()
     try:
         row["menu"] = game.wait("client", "Menu", 120)

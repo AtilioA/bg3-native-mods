@@ -178,7 +178,7 @@ def main():
     assert not SAVED.exists(), "a saved mod list is left over; run restore first"
     FOLDER.mkdir(parents=True, exist_ok=True)
     rows = {}
-    switches = ",".join(re.findall(r"(?m)^\w+=\w+", ab.SWITCHES.read_text(encoding="ascii")))
+    switches = ",".join(f"{k}={v}" for k, v in re.findall(r"(?m)^(\w+)\s*=\s*(\S+)", ab.SWITCHES.read_text(encoding="ascii")))
     try:
         shutil.copy2(run.MODS, SAVED)
         ab.install()

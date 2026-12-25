@@ -33,7 +33,7 @@ const OSIRIS: usize = 0x10;
 /// Compiled stories to keep, about 32 MB each: one for every set of mods in use.
 const KEEP: usize = 3;
 /// Changes when the format of the cache changes.
-const VERSION: &[u8] = b"LoadSpeedup story 3";
+const VERSION: &[u8] = b"FasterStartupAndLoading story 1";
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 
@@ -226,9 +226,12 @@ unsafe extern "system" fn compile(story: *const c_void, source: *const c_void, l
     // The same function also builds stories for mod authors. There the result stays in use, so leave it alone.
     let for_loading = in_game_temp(&source);
     match (osiris, for_loading, osiris_build(), env::var_os("LOCALAPPDATA")) {
-        (1.., true, Some(compiler), Some(root)) => {
-            cached(&Path::new(&root).join("BG3LoadSpeedup"), &source, compiler, original)
-        }
+        (1.., true, Some(compiler), Some(root)) => cached(
+            &Path::new(&root).join("FasterStartupAndLoading"),
+            &source,
+            compiler,
+            original,
+        ),
         _ => original(),
     }
 }
@@ -240,7 +243,7 @@ mod tests {
 
     #[test]
     fn compiles_once_per_source() {
-        let root = env::temp_dir().join(format!("load-speedup-story-{}", process::id()));
+        let root = env::temp_dir().join(format!("faster-startup-and-loading-story-{}", process::id()));
         let (folder, source) = (root.join("cache"), root.join("story.div"));
         fs::create_dir_all(&root).unwrap();
         let runs = Cell::new(0);
