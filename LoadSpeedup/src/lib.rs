@@ -106,7 +106,7 @@ impl Default for Config {
                 client: true,
             },
             story_cache: true,
-            pak_lookup: false,
+            pak_lookup: true,
             pak_lookup_check: false,
             dlss_thread: true,
             strings: true,
@@ -116,7 +116,7 @@ impl Default for Config {
             stats_search: true,
             node_search: true,
             removal_search: false,
-            module_overlap: Order::Normal,
+            module_overlap: Order::Overlap,
             one_script_setup: false,
             script_cleanup: true,
         }

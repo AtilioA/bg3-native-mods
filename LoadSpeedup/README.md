@@ -2,12 +2,12 @@
 
 Native mod for Baldur's Gate 3 that shortens starting the game and loading saves. Only for `bg3_dx11.exe` 4.78.54.485. On any other version, and with `bg3.exe` (Vulkan), it does nothing.
 
-Measured on one PC with 46 active mods and MinimalMainMenu, 3 runs each, medians:
+Measured on one PC with 46 active mods and MinimalMainMenu, 3 runs each, medians, without `module_overlap` and `pak_lookup`:
 
 | | Without | With |
 |---|---|---|
-| Start until the main menu | 20.1 s | 11.2 s |
-| Load a save from the menu | 29.7 s | 15.1 s |
+| Start until the main menu | 20.4 s | 13.5 s |
+| Load a save from the menu | 29.8 s | 16.3 s |
 
 The first load after the installation or after a change of story scripts takes about 4 s longer, because the story has to be compiled.
 
@@ -15,7 +15,7 @@ The first load after the installation or after a change of story scripts takes a
 
 With the game closed, put `LoadSpeedup.dll` in the game's `bin` folder as `LoadSpeedup.asi` (needs Ultimate ASI Loader), and copy [`LoadSpeedup.ini`](LoadSpeedup.ini) next to it.
 
-The ini has one switch per change. The last four in the ini are off by default: they are faster, but something could go wrong that is rare and hard to notice. To turn a change off, set it to `0`. To uninstall, delete both files and `%LOCALAPPDATA%\BG3LoadSpeedup`. `LoadSpeedup.log` shows which switches took effect.
+The ini has one switch per change. The last two in the ini are off by default: `one_script_setup` could crash the game if something needs a script very early, and `removal_search` has no measured gain. To turn a change off, set it to `0`. To uninstall, delete both files and `%LOCALAPPDATA%\BG3LoadSpeedup`. `LoadSpeedup.log` shows which switches took effect.
 
 ## Switches
 
@@ -29,7 +29,7 @@ The ini has one switch per change. The last four in the ini are off by default: 
 | `node_search` | To look inside an entry of a data file that has nothing inside, the game goes through all entries after it. This stops at the first one. It matters for mods with thousands of simple templates in one file |
 | `removal_search` | When objects go away, the game looks for each one in a long list, one entry at a time. This skips ahead 4 at a time |
 | `story_cache` | The game compiles the story scripts again on every load (about 4 s), although the result depends only on the scripts. This keeps the last 3 results, 32 MB each, in `%LOCALAPPDATA%\BG3LoadSpeedup` |
-| `pak_lookup` | To open a file the game asks each pak and walks its folder tree from the top. This remembers for 1 second which paks do not have the folder of the previous file. It stops when the main menu appears, because paks can change after that. `check` asks the game anyway and logs any difference |
+| `pak_lookup` | To open a file the game asks each pak and walks its folder tree from the top. This remembers for 1 second which paks do not have the folder of the previous file. It forgets this whenever the game adds or removes a pak, and stops when the main menu appears. `check` asks the game anyway and logs any difference |
 | `dlss_thread` | Starts NVIDIA DLSS (about 2.2 s) on another thread. Whatever needs it waits until it is ready |
 | `strings` | The game keeps about 1.5 million names in 65535 chains. This remembers up to 16 entries of each chain, so a search starts near its target. Those names are never freed |
 | `skip_textures` | Loading screens wait until nothing has streamed in for 7 steps in a row, virtual textures included, and those stream all the time. This leaves them out, as the game itself does for teleports. Surfaces may be blurry for a moment |

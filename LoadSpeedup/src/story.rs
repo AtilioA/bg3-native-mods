@@ -9,7 +9,6 @@ use std::{
     fs, io,
     os::windows::ffi::OsStringExt,
     path::{Component, Path, PathBuf},
-    process,
     sync::atomic::{AtomicUsize, Ordering},
     time::{Instant, SystemTime},
 };
@@ -135,9 +134,7 @@ fn keep(folder: &Path, key: &blake3::Hash, compiled: &Path) -> io::Result<()> {
     }
     let hash = blake3::keyed_hash(key.as_bytes(), &story);
     story.extend_from_slice(hash.as_bytes());
-    fs::create_dir_all(folder)?;
-    // Another game may be running.
-    let partial = folder.join(format!("partial-{}", process::id()));
+    let partial = folder.join("partial");
     fs::write(&partial, story)?;
     fs::rename(partial, folder.join(format!("{key}.osi")))?;
     let mut kept: Vec<_> = fs::read_dir(folder)?
@@ -158,9 +155,24 @@ fn modified(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).ok()?.modified().ok()
 }
 
+/// Lets one game at a time into the cache, until the result is dropped. All games compile to the same file.
+fn lock(folder: &Path) -> io::Result<fs::File> {
+    fs::create_dir_all(folder)?;
+    let file = fs::File::create(folder.join("lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
 /// Runs `original` only if there is no kept story for this source. Returns whether there is a compiled story.
 fn cached(folder: &Path, source: &Path, compiler: [u32; 2], original: impl FnOnce() -> u8) -> u8 {
     let started = Instant::now();
+    let _lock = match lock(folder) {
+        Ok(lock) => lock,
+        Err(error) => {
+            crate::log(format_args!("story: cannot lock the kept ones: {error}"));
+            return original();
+        }
+    };
     let target = output(source);
     let before = match key(source, compiler) {
         Ok(key) => key,
@@ -217,7 +229,7 @@ unsafe extern "system" fn compile(story: *const c_void, source: *const c_void, l
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::Cell, thread, time::Duration};
+    use std::{cell::Cell, process, thread, time::Duration};
 
     #[test]
     fn compiles_once_per_source() {
@@ -258,7 +270,7 @@ mod tests {
         for text in ["c", "d", "e"] {
             assert!(load(text, 1, true, false));
         }
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), KEEP);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), KEEP + 1, "and the lock");
         let [d, e] = ["d", "e"].map(|text| {
             fs::write(&source, text).unwrap();
             folder.join(format!("{}.osi", key(&source, [1, 0]).unwrap()))
@@ -268,6 +280,9 @@ mod tests {
         assert!(!load("e", 1, true, false));
         for entry in fs::read_dir(&folder).unwrap() {
             let path = entry.unwrap().path();
+            if path.ends_with("lock") {
+                continue;
+            }
             let mut bytes = fs::read(&path).unwrap();
             bytes[3] ^= 1;
             fs::write(path, bytes).unwrap();

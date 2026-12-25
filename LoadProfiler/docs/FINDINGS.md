@@ -247,6 +247,30 @@ Two loads each, exported by Lua on the server right after `Running`: 7,986 story
 
 In the main menu, 117,000 entries (stats, static data, tables, templates) are the same with `node_search` too.
 
-Not checked: saves made with the mod and loaded without it, hours of play, visuals, other saves.
+Saves made with and without the mod, each loaded without it: no difference beyond the one between two saves made without it (a state of 3 entities that changes from moment to moment).
+
+Not checked: hours of play, visuals, other saves.
+
+### Failures while starting
+
+| What | Switches | Evidence |
+|---|---|---|
+| Hang before the menu, 22:14 | on, with `dlss_thread` | GPU driver error (nvlddmkm 153) 5 s later |
+| Crash in the heap, 22:34 | on, with `dlss_thread` | Damaged heap is not the process heap, which the mod uses. The thread was just starting |
+| Hang before `LoadModule`, 22:58 | on, with `dlss_thread` | No driver error. The dump lacks the stacks of the waiting threads |
+| Crash, heap damaged (`c0000374`), 23:05 | **all off** | Same error as on 12-12 and 12-13, before the mod |
+
+- 35 rounds of starts to `LoadModule`, alternating: all off 34 of 35, on 35 of 35, on without `dlss_thread` 35 of 35. So the PC has a crash the switches do not cause. The hangs are not explained, and all of them had `dlss_thread` on.
+- Page heap (`NtGlobalFlag` set by a debugger at the start): no bad access in 12 starts with the mod and 11 without.
+- Next time: `MiniDumpWriteDump` with full memory, or the stacks of waiting threads can be missing.
+
+### Switches after the reviews
+
+- `pak_lookup`: a new pak can get the address of an old one, and the game also opens single paks outside its list. Now it answers only inside the walk of the list (`0x415b683`, under the read lock) and forgets when the list is locked for writing (`0x410a252`, `0x410a3c3`, `0x410a901`). **Not run in the game yet.**
+- `one_script_setup` stays off: `0x3878b80` and `0x387a830` use the Lua state without a null check.
+- `story_cache`: a lock file lets one game at a time compile, because all games compile to the same file. **Not run in the game yet.**
+- `keep_paks` leaves files opened with `FILE_SHARE_DELETE` alone, because they can be replaced while open.
+
+Medians of 3 without `pak_lookup`, `module_overlap` and `one_script_setup`: start 20.38 to 13.54 s (14.92 without `dlss_thread`), load 29.85 to 16.29 s.
 
 Exporting `Ext.Resource.GetAll` for every type crashes Script Extender, also with every switch off.

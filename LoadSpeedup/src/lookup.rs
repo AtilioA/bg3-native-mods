@@ -1,11 +1,12 @@
 //! To open a file, the game asks every pak for it and walks the pak's folder tree from the top each time. Files are
 //! opened folder by folder, so this remembers which paks do not have the folder of the previous file.
 //!
-//! Only until the main menu: paks change when a save needs other mods, and a new one can get the address of an old one.
+//! A new pak can get the address of an old one, so this only answers while the game goes through its list of paks, which
+//! nothing can change meanwhile, and forgets everything when the list has changed. It stops at the main menu.
 
 use core::{ffi::c_void, mem, slice};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
@@ -19,11 +20,21 @@ use crate::{
 type FindFile = unsafe extern "system" fn(*const Index, *const Path, u8, u8) -> *mut c_void;
 /// `Node* (const Tree*, const Path*)`: a file or folder in a tree, or null.
 type FindNode = unsafe extern "system" fn(*const c_void, *const Path) -> *mut c_void;
+/// `Result* (Pak*, Result*, const Path*, unused, i32)`: opens a file from a pak.
+type OpenFile = unsafe extern "system" fn(usize, usize, usize, usize, usize) -> usize;
+/// `void (Lock*)`: locks for writing.
+type LockList = unsafe extern "system" fn(*mut c_void);
 
 const FIND_FILE: usize = 0x418_01b0;
 const FIND_NODE: usize = 0x418_3730;
 /// The call for one pak, inside the function that opens a file from it.
 const CALL: usize = 0x414_10ac;
+const OPEN_FILE: usize = 0x414_1060;
+/// The call for each pak in the list, which is locked for reading.
+const WALK_CALL: usize = 0x415_b683;
+const LOCK_LIST: usize = 0x412_6d80;
+/// Clear the list, add a pak, remove a pak.
+const LOCK_CALLS: [usize; 3] = [0x410_a252, 0x410_a3c3, 0x410_a901];
 /// Milliseconds an answer counts.
 const VALID: u64 = 1000;
 
@@ -32,6 +43,9 @@ static BASE: AtomicUsize = AtomicUsize::new(0);
 static CHECK: AtomicBool = AtomicBool::new(false);
 /// Answers compared with the game's.
 static CHECKED: AtomicU64 = AtomicU64::new(0);
+
+/// How often the list of paks was locked for writing.
+static CHANGES: AtomicU64 = AtomicU64::new(0);
 
 /// The files of a pak.
 #[repr(C)]
@@ -52,6 +66,7 @@ struct Path {
 struct Absent {
     folder: Vec<u8>,
     since: u64,
+    changes: u64,
     /// Whether this is at least the second file in the folder. For a single file, remembering is not worth it.
     again: bool,
     /// The pak that was asked first.
@@ -63,6 +78,8 @@ struct Absent {
 
 thread_local! {
     static ABSENT: RefCell<Option<Absent>> = const { RefCell::new(None) };
+    /// Whether this thread is going through the list.
+    static WALKING: Cell<bool> = const { Cell::new(false) };
 }
 
 impl Absent {
@@ -85,14 +102,33 @@ impl Absent {
 pub(crate) unsafe fn install(base: usize, check: bool) -> Result<(), patch::Error> {
     BASE.store(base, Ordering::Relaxed);
     CHECK.store(check, Ordering::Relaxed);
-    // SAFETY: same signature (caller for the rest).
-    unsafe {
-        patch::redirect(&[Redirect {
-            at: base.wrapping_add(CALL),
-            expected: base.wrapping_add(FIND_FILE),
-            replacement: find as *const () as usize,
-        }])
-    }
+    let call = |at: usize, expected: usize, replacement: usize| Redirect {
+        at: base.wrapping_add(at),
+        expected: base.wrapping_add(expected),
+        replacement,
+    };
+    let [clear, add, remove] = LOCK_CALLS.map(|at| call(at, LOCK_LIST, lock_list as *const () as usize));
+    let walk = call(WALK_CALL, OPEN_FILE, open_from_list as *const () as usize);
+    let find = call(CALL, FIND_FILE, find as *const () as usize);
+    // SAFETY: same signatures (caller for the rest).
+    unsafe { patch::redirect(&[clear, add, remove, walk, find]) }
+}
+
+unsafe extern "system" fn lock_list(lock: *mut c_void) {
+    let function = BASE.load(Ordering::Relaxed).wrapping_add(LOCK_LIST);
+    // SAFETY: the game's own call.
+    unsafe { mem::transmute::<usize, LockList>(function)(lock) };
+    // Nobody is going through the list now, and those who do later see the new number.
+    CHANGES.fetch_add(1, Ordering::Relaxed);
+}
+
+unsafe extern "system" fn open_from_list(pak: usize, result: usize, path: usize, third: usize, fourth: usize) -> usize {
+    let function = BASE.load(Ordering::Relaxed).wrapping_add(OPEN_FILE);
+    let before = WALKING.replace(true);
+    // SAFETY: the game's own call.
+    let opened = unsafe { mem::transmute::<usize, OpenFile>(function)(pak, result, path, third, fourth) };
+    WALKING.set(before);
+    opened
 }
 
 unsafe extern "system" fn find(index: *const Index, path: *const Path, in_root: u8, other: u8) -> *mut c_void {
@@ -104,7 +140,7 @@ unsafe extern "system" fn find(index: *const Index, path: *const Path, in_root: 
             mem::transmute::<usize, FindNode>(base.wrapping_add(FIND_NODE)),
         )
     };
-    if STARTED.load(Ordering::Relaxed) {
+    if STARTED.load(Ordering::Relaxed) || !WALKING.get() {
         // SAFETY: the original call.
         return unsafe { file(index, path, in_root, other) };
     }
@@ -142,10 +178,15 @@ unsafe fn find_with(
         };
         (index.tree, folder)
     };
+    let changes = CHANGES.load(Ordering::Relaxed);
     let known = ABSENT.with_borrow_mut(|absent| {
         absent
             .as_mut()
-            .filter(|absent| absent.folder == folder && now().wrapping_sub(absent.since) < VALID)
+            .filter(|absent| {
+                absent.folder == folder
+                    && absent.changes == changes
+                    && now().wrapping_sub(absent.since) < VALID
+            })
             .map(|absent| (absent.has(tree as usize), absent.again))
     });
     if let Some((true, _)) = known {
@@ -180,6 +221,7 @@ unsafe fn find_with(
                 *absent = Some(Absent {
                     folder: folder.to_vec(),
                     since: now(),
+                    changes,
                     again: false,
                     first: tree as usize,
                     trees: Vec::new(),
@@ -296,10 +338,11 @@ mod tests {
             }
         }
         assert_eq!(WALKS.get(), 128);
+        // Not a test of its own: `CHANGES` counts for all threads.
+        forgets_after_a_while_or_a_change();
     }
 
-    #[test]
-    fn forgets_after_a_while() {
+    fn forgets_after_a_while_or_a_change() {
         let mut tree = Tree::new();
         let ask = |tree: &Tree| {
             let index = Index {
@@ -320,5 +363,13 @@ mod tests {
         assert!(!ask(&tree), "remembered");
         thread::sleep(Duration::from_millis(VALID.wrapping_add(50)));
         assert!(ask(&tree));
+        CHANGES.fetch_add(1, Ordering::Relaxed);
+        let mut other = Tree::new();
+        assert!(!ask(&other));
+        assert!(!ask(&other));
+        other.insert("new/1");
+        assert!(!ask(&other), "remembered");
+        CHANGES.fetch_add(1, Ordering::Relaxed);
+        assert!(ask(&other), "the list of paks changed");
     }
 }

@@ -16,7 +16,7 @@ use windows_sys::{
         Security::SECURITY_ATTRIBUTES,
         Storage::FileSystem::{
             CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_BEGIN, FILE_FLAG_RANDOM_ACCESS, FILE_FLAG_SEQUENTIAL_SCAN,
-            OPEN_EXISTING, SetFilePointerEx,
+            FILE_SHARE_DELETE, OPEN_EXISTING, SetFilePointerEx,
         },
         System::{
             Memory::{
@@ -116,7 +116,9 @@ unsafe extern "system" fn create(
 ) -> HANDLE {
     // SAFETY: the original call.
     let open = || unsafe { CreateFileW(path, access, share, security, disposition, flags, template) };
+    // With `FILE_SHARE_DELETE`, someone could put another pak in its place.
     let plain = access == GENERIC_READ
+        && share & FILE_SHARE_DELETE == 0
         && security.is_null()
         && disposition == OPEN_EXISTING
         && flags & !(FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_RANDOM_ACCESS) == 0

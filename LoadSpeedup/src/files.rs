@@ -109,12 +109,12 @@ unsafe extern "system" fn attributes(path: *const u16) -> u32 {
         && time.wrapping_sub(*since) < VALID
     {
         match known {
-            Folder::Missing => answer = Some(ERROR_PATH_NOT_FOUND),
+            Folder::Missing if plain(name).is_some() => answer = Some(ERROR_PATH_NOT_FOUND),
             Folder::Seen => seen = true,
             Folder::Listed(names) if plain(name).is_some_and(|name| !names.contains(&name)) => {
                 answer = Some(ERROR_FILE_NOT_FOUND);
             }
-            Folder::Listed(_) | Folder::TooLarge => {}
+            Folder::Missing | Folder::Listed(_) | Folder::TooLarge => {}
         }
         if answer.is_none() && !seen {
             // SAFETY: the original call.
