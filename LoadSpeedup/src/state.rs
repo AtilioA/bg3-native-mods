@@ -35,10 +35,10 @@ pub(crate) fn client_state() -> u32 {
     }
 }
 
-/// The client only waits: network setup, Idle, `LoadMenu`, `SwapLevel`, the unload steps, `PrepareRunning`,
-/// `StartLoading`, `StopLoading`, `StartServer`.
+/// The client only waits: `Init`, `InitMenu`, `LoadModule`, network setup, Idle, `LoadMenu`, `SwapLevel`, the unload
+/// steps, `PrepareRunning`, `StartLoading`, `StopLoading`, `StartServer`.
 pub(crate) const fn client_waits(state: u32) -> bool {
-    matches!(state, 3..=6 | 9 | 13..=15 | 17 | 22..=24)
+    matches!(state, 1..=6 | 9 | 11 | 13..=15 | 17 | 22..=24)
 }
 
 /// As above, and `LoadLevel` and `LoadSession`, where the client waits for the server.

@@ -1,0 +1,63 @@
+//! To compare paths, the game makes every letter lower case with a search in a table of 1,414 letters. Of the ASCII
+//! characters, only A to Z are in it.
+
+use crate::patch::{self, Splice};
+
+/// `u32 (const char*)`: the first character of a UTF-8 text in lower case.
+const LOWER: usize = 0x414_8a30;
+const DECODE: usize = 0x414_8630;
+/// `sub rsp, 28h; call DECODE`
+const START: [u8; 9] = [0x48, 0x83, 0xec, 0x28, 0xe8, 0xf7, 0xfb, 0xff, 0xff];
+
+const ASCII: [u8; 19] = [
+    0x0f, 0xb6, 0x01, // movzx eax, byte ptr [rcx]
+    0x84, 0xc0, // test al, al
+    0x78, 0x0c, // js other
+    0x8d, 0x50, 0xbf, // lea edx, [rax-'A']
+    0x83, 0xfa, 25, // cmp edx, 25
+    0x77, 3, // ja done
+    0x83, 0xc8, 0x20, // or eax, 20h
+    0xc3, // done: ret; other:
+];
+
+/// # Safety
+/// `base` must be the supported executable, and its code must not have started.
+pub(crate) unsafe fn install(base: usize) -> Result<(), patch::Error> {
+    let mut code = ASCII.to_vec();
+    code.extend([0x48, 0x83, 0xec, 0x28]);
+    patch::call(&mut code, base.wrapping_add(DECODE));
+    // SAFETY: either the same result as the function, or its first instructions.
+    unsafe {
+        patch::splice(&[Splice {
+            at: base.wrapping_add(LOWER),
+            expected: &START,
+            code,
+        }])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::{ffi::c_void, mem, ptr};
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc};
+
+    #[test]
+    fn lowers_ascii_and_leaves_the_rest() {
+        // SAFETY: our own code in our own page. `mov eax, -1; ret` stands for the rest of the function.
+        unsafe {
+            let page = VirtualAlloc(ptr::null(), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+            let code = [&ASCII[..], &[0xb8, 0xff, 0xff, 0xff, 0xff, 0xc3]].concat();
+            ptr::copy_nonoverlapping(code.as_ptr(), page.cast(), code.len());
+            let lower = mem::transmute::<*mut c_void, unsafe extern "system" fn(*const u8) -> u32>(page);
+            for byte in 0..=u8::MAX {
+                let expected = if byte.is_ascii() {
+                    byte.to_ascii_lowercase().into()
+                } else {
+                    u32::MAX
+                };
+                assert_eq!(lower(&raw const byte), expected, "{byte}");
+            }
+        }
+    }
+}

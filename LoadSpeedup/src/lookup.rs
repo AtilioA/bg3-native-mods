@@ -1,8 +1,8 @@
 //! To open a file, the game asks every pak for it and walks the pak's folder tree from the top each time. Files are
-//! opened folder by folder, so this remembers which paks do not have the folder of the previous file.
+//! opened folder by folder, so this remembers which paks do not have the folders of the previous files.
 //!
 //! A new pak can get the address of an old one, so this only answers while the game goes through its list of paks, which
-//! nothing can change meanwhile, and forgets everything when the list has changed. It stops at the main menu.
+//! nothing can change meanwhile, and forgets everything when the list has changed.
 
 use core::{ffi::c_void, mem, slice};
 use std::{
@@ -13,7 +13,6 @@ use std::{
 use crate::{
     clock::now,
     patch::{self, Redirect},
-    state::STARTED,
 };
 
 /// `File* (Index*, const Path*, bool in_root, bool)`: the entry of a file in a pak, or null.
@@ -30,11 +29,15 @@ const FIND_NODE: usize = 0x418_3730;
 /// The call for one pak, inside the function that opens a file from it.
 const CALL: usize = 0x414_10ac;
 const OPEN_FILE: usize = 0x414_1060;
+/// The same calls where the game asks whether a file exists and how large it is, inside the walk of the list.
+const DIRECT_CALLS: [usize; 2] = [0x40e_61cf, 0x40e_7cef];
 /// The call for each pak in the list, which is locked for reading.
 const WALK_CALL: usize = 0x415_b683;
 const LOCK_LIST: usize = 0x412_6d80;
 /// Clear the list, add a pak, remove a pak.
 const LOCK_CALLS: [usize; 3] = [0x410_a252, 0x410_a3c3, 0x410_a901];
+/// Folders each thread remembers.
+const FOLDERS: usize = 8;
 /// Milliseconds an answer counts.
 const VALID: u64 = 1000;
 
@@ -62,7 +65,7 @@ struct Path {
     length: i32,
 }
 
-/// The paks without the folder of the last file, in the order the game asks them.
+/// The paks without a folder, in the order the game asks them.
 struct Absent {
     folder: Vec<u8>,
     since: u64,
@@ -77,7 +80,8 @@ struct Absent {
 }
 
 thread_local! {
-    static ABSENT: RefCell<Option<Absent>> = const { RefCell::new(None) };
+    /// The last one first.
+    static ABSENT: RefCell<Vec<Absent>> = const { RefCell::new(Vec::new()) };
     /// Whether this thread is going through the list.
     static WALKING: Cell<bool> = const { Cell::new(false) };
 }
@@ -110,8 +114,9 @@ pub(crate) unsafe fn install(base: usize, check: bool) -> Result<(), patch::Erro
     let [clear, add, remove] = LOCK_CALLS.map(|at| call(at, LOCK_LIST, lock_list as *const () as usize));
     let walk = call(WALK_CALL, OPEN_FILE, open_from_list as *const () as usize);
     let find = call(CALL, FIND_FILE, find as *const () as usize);
+    let [exists, size] = DIRECT_CALLS.map(|at| call(at, FIND_FILE, find_in_walk as *const () as usize));
     // SAFETY: same signatures (caller for the rest).
-    unsafe { patch::redirect(&[clear, add, remove, walk, find]) }
+    unsafe { patch::redirect(&[clear, add, remove, walk, find, exists, size]) }
 }
 
 unsafe extern "system" fn lock_list(lock: *mut c_void) {
@@ -131,6 +136,14 @@ unsafe extern "system" fn open_from_list(pak: usize, result: usize, path: usize,
     opened
 }
 
+unsafe extern "system" fn find_in_walk(index: *const Index, path: *const Path, in_root: u8, other: u8) -> *mut c_void {
+    let before = WALKING.replace(true);
+    // SAFETY: the game's own call.
+    let found = unsafe { find(index, path, in_root, other) };
+    WALKING.set(before);
+    found
+}
+
 unsafe extern "system" fn find(index: *const Index, path: *const Path, in_root: u8, other: u8) -> *mut c_void {
     let base = BASE.load(Ordering::Relaxed);
     // SAFETY: the unmodified functions of the supported build.
@@ -140,7 +153,7 @@ unsafe extern "system" fn find(index: *const Index, path: *const Path, in_root: 
             mem::transmute::<usize, FindNode>(base.wrapping_add(FIND_NODE)),
         )
     };
-    if STARTED.load(Ordering::Relaxed) || !WALKING.get() {
+    if !WALKING.get() {
         // SAFETY: the original call.
         return unsafe { file(index, path, in_root, other) };
     }
@@ -180,12 +193,11 @@ unsafe fn find_with(
     };
     let changes = CHANGES.load(Ordering::Relaxed);
     let known = ABSENT.with_borrow_mut(|absent| {
-        absent
-            .as_mut()
-            .filter(|absent| {
-                absent.folder == folder && absent.changes == changes && now().wrapping_sub(absent.since) < VALID
-            })
-            .map(|absent| (absent.has(tree as usize), absent.again))
+        let place = absent.iter().position(|absent| absent.folder == folder)?;
+        absent.get_mut(..=place)?.rotate_right(1);
+        let absent = absent.first_mut()?;
+        (absent.changes == changes && now().wrapping_sub(absent.since) < VALID)
+            .then(|| (absent.has(tree as usize), absent.again))
     });
     if let Some((true, _)) = known {
         if CHECK.load(Ordering::Relaxed) {
@@ -216,17 +228,22 @@ unsafe fn find_with(
     if missing || known.is_none() {
         ABSENT.with_borrow_mut(|absent| {
             if known.is_none() {
-                *absent = Some(Absent {
-                    folder: folder.to_vec(),
-                    since: now(),
-                    changes,
-                    again: false,
-                    first: tree as usize,
-                    trees: Vec::new(),
-                    next: 0,
-                });
+                absent.retain(|absent| absent.folder != folder);
+                absent.truncate(FOLDERS.wrapping_sub(1));
+                absent.insert(
+                    0,
+                    Absent {
+                        folder: folder.to_vec(),
+                        since: now(),
+                        changes,
+                        again: false,
+                        first: tree as usize,
+                        trees: Vec::new(),
+                        next: 0,
+                    },
+                );
             }
-            if let Some(absent) = absent.as_mut().filter(|_| missing) {
+            if let Some(absent) = absent.first_mut().filter(|_| missing) {
                 absent.trees.push(tree as usize);
                 absent.next = absent.trees.len();
             }

@@ -10,7 +10,7 @@ use std::{
     collections::HashMap,
     sync::{
         Mutex, PoisonError,
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+        atomic::{AtomicU32, AtomicUsize, Ordering},
     },
     time::Instant,
 };
@@ -23,6 +23,7 @@ use windows_sys::Win32::System::{
         VirtualProtect,
     },
     SystemServices::{IMAGE_DOS_HEADER, IMAGE_EXPORT_DIRECTORY},
+    Threading::GetCurrentThreadId,
 };
 use windows_sys::w;
 
@@ -39,6 +40,19 @@ const START_CALL: usize = 0x407_1b12;
 /// `NvAPI_DRS_LoadSettings` and `NvAPI_DRS_DestroySession`.
 const LOAD: u32 = 0x375d_bd6b;
 const DESTROY: u32 = 0xdad9_cff8;
+/// Functions that change settings: `SetSetting` (2), `SaveSettings`, `CreateProfile`, `CreateApplication`,
+/// `RestoreAllDefaults`, `RestoreProfileDefault`, `DeleteProfileSetting`. DLSS never asked for one. If it does, nothing
+/// is shared from then on.
+const WRITERS: [u32; 8] = [
+    0x577d_d202,
+    0x8a2c_f5f5,
+    0xfcbc_7e14,
+    0xcc17_6068,
+    0x4347_a9de,
+    0x5927_b094,
+    0xfa5f_6134,
+    0xe4a2_6362,
+];
 
 const STUB_LEN: usize = 32;
 const STUBS_SIZE: usize = 0x4000;
@@ -47,8 +61,8 @@ static GAME_START: AtomicUsize = AtomicUsize::new(0);
 static QUERY: AtomicUsize = AtomicUsize::new(0);
 static REAL_LOAD: AtomicUsize = AtomicUsize::new(0);
 static REAL_DESTROY: AtomicUsize = AtomicUsize::new(0);
-/// Whether DLSS is starting.
-static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The thread that starts DLSS, 0 if none does. Only its sessions are shared.
+static OWNER: AtomicU32 = AtomicU32::new(0);
 static SESSIONS: Sessions = Sessions::new();
 static SAVED: AtomicU32 = AtomicU32::new(0);
 static STUBS: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
@@ -118,10 +132,13 @@ unsafe extern "system" fn start(renderer: *mut c_void) -> u8 {
         let module = LoadLibraryExW(w!("nvapi64.dll"), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) as usize;
         Export::replace(module, query as *const () as usize)
     };
-    ACTIVE.store(export.is_some(), Ordering::Release);
+    if export.is_some() {
+        // SAFETY: always works.
+        OWNER.store(unsafe { GetCurrentThreadId() }, Ordering::Release);
+    }
     // SAFETY: the game's own call.
     let result = unsafe { mem::transmute::<usize, Start>(GAME_START.load(Ordering::Relaxed))(renderer) };
-    ACTIVE.store(false, Ordering::Release);
+    OWNER.store(0, Ordering::Release);
     let replaced = export.is_some();
     if let Some(export) = export {
         // SAFETY: the library stays loaded, the renderer uses it.
@@ -224,6 +241,9 @@ unsafe fn write_stub(at: usize, target: usize, through: usize) {
 unsafe extern "system" fn query(id: u32) -> usize {
     // SAFETY: the driver's own function.
     let real = unsafe { mem::transmute::<usize, Query>(QUERY.load(Ordering::Acquire))(id) };
+    if WRITERS.contains(&id) && OWNER.swap(0, Ordering::AcqRel) != 0 {
+        crate::log(format_args!("dlss: stopped sharing, {id:x} changes settings"));
+    }
     match id {
         _ if real == 0 => 0,
         LOAD => {
@@ -301,20 +321,26 @@ unsafe extern "system" fn swap_session() {
     );
 }
 
+/// Whether this thread is starting DLSS.
+fn sharing() -> bool {
+    // SAFETY: always works.
+    OWNER.load(Ordering::Acquire) == unsafe { GetCurrentThreadId() }
+}
+
 extern "system" fn resolve(session: usize) -> usize {
     SESSIONS.resolve(session)
 }
 
 /// Replaces `NvAPI_DRS_LoadSettings`.
 unsafe extern "system" fn load(session: usize) -> i32 {
-    if ACTIVE.load(Ordering::Acquire) && SESSIONS.share(session) {
+    if sharing() && SESSIONS.share(session) {
         SAVED.fetch_add(1, Ordering::Relaxed);
         return 0;
     }
     SESSIONS.forget(session);
     // SAFETY: the driver's own function.
     let status = unsafe { mem::transmute::<usize, Session>(REAL_LOAD.load(Ordering::Acquire))(session) };
-    if status == 0 && ACTIVE.load(Ordering::Acquire) {
+    if status == 0 && sharing() {
         let _ = SESSIONS
             .loaded
             .compare_exchange(0, session, Ordering::AcqRel, Ordering::Acquire);

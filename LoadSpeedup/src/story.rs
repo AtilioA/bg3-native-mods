@@ -93,7 +93,7 @@ fn key(source: &Path, compiler: [u32; 2]) -> io::Result<blake3::Hash> {
     for part in [BUILD.0, BUILD.1].into_iter().chain(compiler) {
         hasher.update(&part.to_le_bytes());
     }
-    hasher.update(&fs::read(source)?);
+    hasher.update_rayon(&fs::read(source)?);
     Ok(hasher.finalize())
 }
 
@@ -103,7 +103,12 @@ fn output(source: &Path) -> PathBuf {
     path.into()
 }
 
-/// Puts a kept story where the game expects it. False if there is none, or it is damaged.
+/// Hashes a story together with the key, so a story of other mods never has the right hash.
+fn seal(key: &blake3::Hash, story: &[u8]) -> blake3::Hash {
+    blake3::Hasher::new_keyed(key.as_bytes()).update_rayon(story).finalize()
+}
+
+/// Puts a kept story where the game expects it, unless it is there from the last load. False if there is none, or it is damaged.
 fn restore(folder: &Path, key: &blake3::Hash, target: &Path) -> io::Result<bool> {
     let path = folder.join(format!("{key}.osi"));
     let kept = match fs::read(&path) {
@@ -111,12 +116,15 @@ fn restore(folder: &Path, key: &blake3::Hash, target: &Path) -> io::Result<bool>
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
-    // The last 32 bytes are the hash of the rest, with the key, so a story of other mods never passes.
+    // The last 32 bytes are the hash of the rest.
     let Some((story, hash)) = kept.split_last_chunk::<32>() else {
         return Ok(false);
     };
-    if blake3::keyed_hash(key.as_bytes(), story) != *hash {
+    if seal(key, story) != *hash {
         return Ok(false);
+    }
+    if fs::read(target).is_ok_and(|there| there == story) {
+        return Ok(true);
     }
     fs::write(target, story)?;
     // Marks it as recently used.
@@ -132,7 +140,7 @@ fn keep(folder: &Path, key: &blake3::Hash, compiled: &Path) -> io::Result<()> {
     if !story.starts_with(b"\0Osiris save file") {
         return Err(io::Error::other("not a compiled story"));
     }
-    let hash = blake3::keyed_hash(key.as_bytes(), &story);
+    let hash = seal(key, &story);
     story.extend_from_slice(hash.as_bytes());
     let partial = folder.join("partial");
     fs::write(&partial, story)?;

@@ -12,7 +12,7 @@ name = "LoadSpeedup"
 crate-type = ["cdylib"]
 
 [dependencies]
-blake3 = { version = "1", default-features = false, features = ["std"] }
+blake3 = { version = "1", default-features = false, features = ["std", "rayon"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

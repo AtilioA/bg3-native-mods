@@ -136,6 +136,8 @@ mod tests {
                 crate::scripts::install_cleanup,
                 crate::stats::install_search,
                 crate::nodes::install,
+                crate::letters::install,
+                crate::surfaces::install,
                 crate::removal::install,
                 |base| crate::module::install(base, crate::module::Order::Overlap),
             ] {

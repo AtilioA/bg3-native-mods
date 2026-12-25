@@ -8,12 +8,13 @@
 //! Most of this can run at the same time. What cannot:
 //!
 //! * Stats are read as text first. Their formulas are parsed after that, and look up action resources and difficulty
-//!   classes in the data banks by name. Scripts of mods also run in between.
+//!   classes in the data banks by name. They never look at the two slowest banks, `Flags/` and one more.
 //! * After the stats, scripts of mods change data banks and templates.
 //! * Triggers among the templates look up their tags in that data bank.
 //!
 //! One long job of step 3 only reads the descriptions of recorded voices, for which it needs the language and the list
-//! of mods. It runs right after localization.
+//! of mods. It runs right after localization. Another loads the files of the shaders of materials, for which it needs the
+//! content. It runs right after that.
 //!
 //! So the stats job waits in two places, and templates wait for the tags. Of about 130 banks, tags are loaded first, and
 //! the slowest right after. Step 2 starts before step 1: a worker that waits for smaller jobs takes
@@ -54,6 +55,9 @@ const STATS_END: (usize, usize) = (0xee_04b2, 0xee_0980);
 const VOICES: (usize, usize) = (0x18b_7961, 0xf7_b0e0);
 /// Global pointer to the voices.
 const VOICES_POINTER: usize = 0x600_0350;
+const SHADERS: (usize, usize) = (0x18b_c491, 0x3cc_54b0);
+/// Global pointer to the shaders.
+const SHADERS_POINTER: usize = 0x604_a050;
 /// From the loader to the module, and the list of mods in that.
 const MODULE: [usize; 2] = [0x10, 0x140];
 const MODS: usize = 0x158;
@@ -83,7 +87,8 @@ pub(crate) enum Order {
     Normal,
     Overlap,
     /// Test only: the worst case of `Overlap`. Localization and all banks but the tags start only when templates and
-    /// content are done and the stats wait for them. If anything needs them earlier, the loaded data differs.
+    /// content are done and the stats wait for them, and the slow banks after the formulas. If anything needs them
+    /// earlier, the loaded data differs.
     Late,
 }
 
@@ -125,6 +130,8 @@ impl Jobs {
 struct Progress {
     localization: Jobs,
     banks: Jobs,
+    /// Those of them in `SLOW`.
+    slow: Jobs,
     /// Banks to load, the next one last.
     waiting: Vec<usize>,
     /// Test only: to load when the templates are done.
@@ -141,6 +148,8 @@ struct Progress {
     formulas: usize,
     /// Voices read early and not asked for yet.
     voices: bool,
+    /// The same for shaders.
+    shaders: bool,
     order: usize,
 }
 
@@ -149,6 +158,7 @@ impl Progress {
         Self {
             localization: Jobs::new(),
             banks: Jobs::new(),
+            slow: Jobs::new(),
             waiting: Vec::new(),
             held: Vec::new(),
             tags: Jobs::new(),
@@ -157,8 +167,14 @@ impl Progress {
             taken: 0,
             formulas: 0,
             voices: false,
+            shaders: false,
             order: 0,
         }
+    }
+
+    /// Whether all banks but the slow ones are loaded.
+    const fn formula_banks_done(&self) -> bool {
+        self.banks.done.wrapping_sub(self.slow.done) >= self.banks.queued.wrapping_sub(self.slow.queued)
     }
 
     /// The step to run now instead of `step`, or `None` to wait. `jobs`: how many are not done yet.
@@ -222,6 +238,7 @@ pub(crate) unsafe fn install(base: usize, order: Order) -> Result<(), patch::Err
         (FORMULAS, formulas),
         (STATS_END, stats_end),
         (VOICES, voices),
+        (SHADERS, shaders),
     ]
     .map(|((at, function), replacement)| Redirect {
         at: base.wrapping_add(at),
@@ -284,6 +301,12 @@ unsafe extern "system" fn step(loader: usize, step: *mut i32) -> u32 {
             // The last one is of another kind, with its own job.
             let count = progress.waiting.len().wrapping_add(1);
             progress.banks.queued = progress.banks.queued.wrapping_add(count);
+            let slow = progress
+                .waiting
+                .iter()
+                .filter(|&&bank| SLOW.contains(&kind(bank)))
+                .count();
+            progress.slow.queued = progress.slow.queued.wrapping_add(slow);
         }
         if let Some(next) = next {
             ptr::write(step, next);
@@ -359,10 +382,16 @@ unsafe fn load_bank(bank: usize) {
     unsafe {
         let functions = ptr::read(bank as *const *const Function);
         ptr::read(functions.add(1))(bank, module(loader).wrapping_add(MODS), 0);
-        if kind(bank) == TAGS {
-            change(|progress| progress.tags.done = progress.tags.queued);
-        }
-        bank_done();
+        let kind = kind(bank);
+        change(|progress| {
+            if kind == TAGS {
+                progress.tags.done = progress.tags.queued;
+            }
+            if SLOW.contains(&kind) {
+                progress.slow.done = progress.slow.done.wrapping_add(1);
+            }
+            progress.banks.done = progress.banks.done.wrapping_add(1);
+        });
         AtomicU32::from_ptr(loader.wrapping_add(UNFINISHED) as *mut u32).fetch_sub(1, Ordering::SeqCst);
     }
 }
@@ -411,15 +440,19 @@ unsafe extern "system" fn voices(a: usize, b: usize, c: usize) -> usize {
     unsafe { original(VOICES.1, a, b, c) }
 }
 
+unsafe extern "system" fn shaders(a: usize, b: usize, c: usize) -> usize {
+    if mem::take(&mut progress().shaders) {
+        return 0;
+    }
+    // SAFETY: the game's own call.
+    unsafe { original(SHADERS.1, a, b, c) }
+}
+
 unsafe extern "system" fn last_bank(a: usize, b: usize, c: usize) -> usize {
     // SAFETY: the game's own call.
     let result = unsafe { original(LAST_BANK.1, a, b, c) };
-    bank_done();
-    result
-}
-
-fn bank_done() {
     change(|progress| progress.banks.done = progress.banks.done.wrapping_add(1));
+    result
 }
 
 /// The job of the game for content; it counts itself as finished afterwards. The other two do that inside.
@@ -472,6 +505,12 @@ unsafe fn step_2(counted: bool) -> usize {
         }
         INSIDE.set(outer);
         change(|progress| progress.other.done = progress.other.done.wrapping_add(1));
+        if part >= 2 {
+            // Still in the job, so step 3 waits for this as well.
+            let manager = ptr::read(BASE.load(Ordering::Relaxed).wrapping_add(SHADERS_POINTER) as *const usize);
+            original(SHADERS.1, manager, module(loader), 0);
+            progress().shaders = true;
+        }
         if part >= 2 && !counted {
             unfinished.fetch_sub(1, Ordering::SeqCst);
         }
@@ -495,21 +534,37 @@ unsafe extern "system" fn formulas(a: usize, b: usize, c: usize) -> usize {
     change(|progress| progress.formulas = progress.formulas.wrapping_add(1));
     if LATE.load(Ordering::Relaxed) {
         wait(|progress| progress.order != 1 && progress.waiting.is_empty() && progress.other.all_done());
-        let held = mem::take(&mut progress().held);
-        for bank in held {
-            // SAFETY: its job left it to us.
-            unsafe { load_bank(bank) };
-        }
+        // SAFETY: the list holds banks. The jobs of these left them to us.
+        unsafe { load_held(|bank| !SLOW.contains(&kind(bank))) };
     }
     wait(|progress| {
         // The banks are queued only after the stats job has started, maybe not yet.
-        progress.order != 1 && progress.banks.all_done() && (inside.localization || progress.localization.all_done())
+        progress.order != 1
+            && progress.formula_banks_done()
+            && (inside.localization || progress.localization.all_done())
     });
     if inside.localization {
         crate::log(format_args!("module_overlap: stats inside the localization job"));
     }
     // SAFETY: the game's own call.
-    unsafe { original(FORMULAS.1, a, b, c) }
+    let result = unsafe { original(FORMULAS.1, a, b, c) };
+    // SAFETY: as above.
+    unsafe { load_held(|_| true) };
+    // Scripts of mods come next, and see everything.
+    wait(|progress| progress.banks.all_done());
+    result
+}
+
+/// Test only: loads the banks that were held back.
+///
+/// # Safety
+/// `now` gets banks, and may only call [`kind`].
+unsafe fn load_held(now: impl Fn(usize) -> bool) {
+    let held: Vec<usize> = progress().held.extract_if(.., |bank| now(*bank)).collect();
+    for bank in held {
+        // SAFETY: its job left it to us, and it is out of the list.
+        unsafe { load_bank(bank) };
+    }
 }
 
 unsafe extern "system" fn stats_end(a: usize, b: usize, c: usize) -> usize {
