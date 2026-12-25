@@ -12,28 +12,28 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-# Without and with the mod, 3 runs each, alternating (LoadProfiler/tools/ab.py).
-START = (20.11, 11.17)
-LOAD = (29.71, 15.09)
-# Start with generated mods, 3 runs each, alternating but for the last value (LoadProfiler/tools/scale.py).
-START_MODS = (20.53, 11.23)
-START_STATS = (23.53, 12.31)
-START_PAKS = (26.19, 13.93)
-START_TEMPLATES = (58.43, 12.14)
+# Without and with the mod, 5 runs each, alternating (LoadProfiler/tools/ab.py).
+START = (20.02, 11.15)
+LOAD = (29.84, 16.33)
+# Start with generated mods, 3 runs each (LoadProfiler/tools/scale.py). With and without come from different sessions.
+START_MODS = (20.53, 10.84)
+START_STATS = (23.53, 12.34)
+START_PAKS = (26.19, 13.61)
+START_TEMPLATES = (58.43, 12.18)
 # Time per stage in the runs of START and LOAD: name, without, with.
-START_STAGES = [("Before game data", 7.35, 5.64), ("Game data", 10.16, 3.80), ("Main menu", 2.67, 1.64)]
+START_STAGES = [("Before game data", 7.17, 5.54), ("Game data", 10.23, 3.96), ("Main menu", 2.62, 1.65)]
 LOAD_STAGES = [
-    ("Unload", 2.72, 0.55),
-    ("Session and story", 8.64, 4.52),
-    ("Build the level", 7.69, 6.54),
-    ("Textures and last steps", 10.67, 3.42),
+    ("Unload", 2.70, 1.78),
+    ("Session and story", 8.58, 4.57),
+    ("Build the level", 7.59, 6.49),
+    ("Textures and last steps", 10.97, 3.49),
 ]
 # What each fix saves: name, detail, seconds, "start" or "load", and whether it was timed with and without it.
 FIXES = [
     ("No tick limit while loading", "uncap", 4.3, "load", False),
     ("Keep the compiled story", "story_cache", 3.8, "load", True),
     ("Do not wait for background textures", "skip_textures", 3.8, "load", True),
-    ("Set up scripts once", "one_script_setup", 1.1, "load", False),
+    ("Set up scripts once (off by default)", "one_script_setup", 1.1, "load", False),
     ("DLSS in the background, faster name lookup", "dlss_thread, strings", 2.5, "start", True),
     ("More workers, fewer file operations", "workers, keep_paks, missing_folders", 1.8, "start", True),
     ("Skip paks without the folder", "pak_lookup", 1.2, "start", True),
@@ -79,7 +79,7 @@ def draw_overview():
         ("Start with 50,000 more templates", "and the 20,000 stats", START_TEMPLATES),
     ]
     note = (
-        "One PC, one save, 234 paks installed, files already in the Windows cache. Medians of 3 runs each.\n"
+        "One PC, one save, 234 paks installed, files already in the Windows cache. Medians of 5 runs each, 3 with extra mods.\n"
         "The extra stats, templates and paks are generated for the test: more than most mod lists have."
     )
     legend = [("Without the mod", {"color": OLD}), ("With the mod", {"color": NEW})]

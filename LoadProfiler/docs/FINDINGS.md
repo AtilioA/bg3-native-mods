@@ -261,17 +261,21 @@ Not checked: hours of play, visuals, other saves.
 | Crash, heap damaged (`c0000374`), 23:05 | **all off** | Same error as on 12-12 and 12-13, before the mod |
 
 - 35 rounds of starts to `LoadModule`, alternating: all off 34 of 35, on 35 of 35, on without `dlss_thread` 35 of 35. So the PC has a crash the switches do not cause. The hangs are not explained, and all of them had `dlss_thread` on.
-- Open, reported by the UI switching thread: 3 of 3 DX11 starts with the installed build (21:39, switches of the ini, including `one_script_setup` and `dlss_thread`) did not get Script Extender's debugger ready in 90-240 s. With all switches off it did, after about 193 s. `LoadSpeedup.log` ended after `script_cleanup: at the normal rate`, which is also where it ends in healthy starts to the menu. The normal period there was 16666 us, in all our runs 33333. To do: start with a period of 16666, and look at the screen or the client state to tell a hang from a slow debugger.
+- Reported by the UI switching thread: 3 of 3 starts with the build of 21:39, with `one_script_setup` on, did not get Script Extender's debugger ready in 90-240 s (with all switches off about 193 s). Not reproduced, see below. Its game ran at 60 ticks per second (`16666`): that is the rate of a start through Steam, with the game in front. A direct start runs at 30.
+- 2026-12-25, starts through Steam to the menu, all at 60 ticks per second and in front: 70 of 70 with the current build, 8 of 8 with the build of 21:39 and `one_script_setup`, 10 of 10 with all off. In the last 24 of these the debugger port (9998) was checked 6 s after the menu and was open each time.
+- `dlss_thread` was on in all 78 starts with the mod. The hangs of 12-24 stay unexplained, but did not come back.
 - Page heap (`NtGlobalFlag` set by a debugger at the start): no bad access in 12 starts with the mod and 11 without.
 - Next time: `MiniDumpWriteDump` with full memory, or the stacks of waiting threads can be missing.
 
 ### Switches after the reviews
 
-- `pak_lookup`: a new pak can get the address of an old one, and the game also opens single paks outside its list. Now it answers only inside the walk of the list (`0x415b683`, under the read lock) and forgets when the list is locked for writing (`0x410a252`, `0x410a3c3`, `0x410a901`). **Not run in the game yet.**
+- `pak_lookup`: a new pak can get the address of an old one, and the game also opens single paks outside its list. Now it answers only inside the walk of the list (`0x415b683`, under the read lock) and forgets when the list is locked for writing (`0x410a252`, `0x410a3c3`, `0x410a901`). `pak_lookup=check` over a start and a load: more than 8.3 million answers, none wrong.
 - `one_script_setup` stays off: `0x3878b80` and `0x387a830` use the Lua state without a null check.
-- `story_cache`: a lock file lets one game at a time compile, because all games compile to the same file. **Not run in the game yet.**
+- `story_cache`: a lock file lets one game at a time compile, because all games compile to the same file. Loads with the lock work; two games at once were not tried.
 - `keep_paks` leaves files opened with `FILE_SHARE_DELETE` alone, because they can be replaced while open.
 
-Medians of 3 without `pak_lookup`, `module_overlap` and `one_script_setup`: start 20.38 to 13.54 s (14.92 without `dlss_thread`), load 29.85 to 16.29 s.
+Medians of 5, alternating, with the switches of the ini: start 20.02 to 11.15 s (12.60 without `dlss_thread`), load 29.84 to 16.33 s. Each stage of the load ends at: client `LoadLevel` 2.70 / 1.78 s, server `LoadLevel` 11.28 / 6.35, `SwapLevel` 18.87 / 12.84, `Running` 29.84 / 16.33.
+
+Start with the mod and more mods, medians of 3: none 10.84 s, 20,000 stats 12.34, these and 50,000 templates 12.18, 750 paks 13.61.
 
 Exporting `Ext.Resource.GetAll` for every type crashes Script Extender, also with every switch off.
