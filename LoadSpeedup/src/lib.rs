@@ -16,6 +16,7 @@ mod stats;
 mod story;
 mod streaming;
 mod strings;
+mod tables;
 mod ticks;
 
 use core::{ffi::c_void, ptr};
@@ -85,6 +86,8 @@ struct Config {
     stats_search: bool,
     /// Do not go through all siblings of a node that has none inside.
     node_search: bool,
+    /// More slots for the tables of templates and stats.
+    bigger_tables: bool,
     /// Search faster for objects that go away.
     removal_search: bool,
     /// Load localization, data banks, stats, templates and content at the same time.
@@ -115,6 +118,7 @@ impl Config {
                 "stats_clear" => config.stats_clear = value == "1",
                 "stats_search" => config.stats_search = value == "1",
                 "node_search" => config.node_search = value == "1",
+                "bigger_tables" => config.bigger_tables = value == "1",
                 "removal_search" => config.removal_search = value == "1",
                 "module_overlap" => {
                     config.module_overlap = match value {
@@ -216,6 +220,9 @@ unsafe fn start(dll: &Path) {
         if config.node_search {
             log(format_args!("node_search: {:?}", nodes::install(base)));
         }
+        if config.bigger_tables {
+            log(format_args!("bigger_tables: {:?}", tables::install(base)));
+        }
         if config.removal_search {
             log(format_args!("removal_search: {:?}", removal::install(base)));
         }
@@ -274,6 +281,7 @@ mod tests {
             stats_clear: true,
             stats_search: true,
             node_search: true,
+            bigger_tables: true,
             removal_search: true,
             module_overlap: Order::Overlap,
             one_script_setup: true,
@@ -281,7 +289,7 @@ mod tests {
         };
         assert_eq!(
             Config::parse(
-                "workers = 12\r\nmissing_folders=1\r\nkeep_paks=1\r\nuncap=1\nstory_cache=1\nstats_clear=1\nstats_search=1\nnode_search=1\nremoval_search=1\npak_lookup=1\ndlss_thread=1\nstrings=1\nskip_textures=1\nshort_menu_wait=1\nmodule_overlap=1\none_script_setup=1\nscript_cleanup=1"
+                "workers = 12\r\nmissing_folders=1\r\nkeep_paks=1\r\nuncap=1\nstory_cache=1\nstats_clear=1\nstats_search=1\nnode_search=1\nbigger_tables=1\nremoval_search=1\npak_lookup=1\ndlss_thread=1\nstrings=1\nskip_textures=1\nshort_menu_wait=1\nmodule_overlap=1\none_script_setup=1\nscript_cleanup=1"
             ),
             all
         );
