@@ -27,6 +27,18 @@ impl<T: Copy + PartialEq> StyleCache<T> {
         Self { kept: Vec::new() }
     }
 
+    /// Number of interface modes currently cached.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.kept.len()
+    }
+
+    /// Whether no styles are currently cached.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.kept.is_empty()
+    }
+
     /// The styles kept for `key`.
     #[must_use]
     pub fn get(&self, key: Key) -> Option<T> {

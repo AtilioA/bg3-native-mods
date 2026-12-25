@@ -14,14 +14,14 @@ use core::{
 use std::{
     sync::{
         Mutex, OnceLock, PoisonError,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::Instant,
 };
 
 use crate::{
     cache::{GAMEPAD, Key, StyleCache},
-    doc::{CachedDoc, Checkout, DocCache, DocStorage},
+    doc::{CachedDoc, Checkout, DocCache, DocKind, DocStorage},
     game::{self, Build, game_ui, settings, tooltips, xaml_doc},
     log,
     patch::{self, Redirect},
@@ -52,6 +52,9 @@ static SCANS_REPLAYED: AtomicU32 = AtomicU32::new(0);
 static RESTYLES_SKIPPED: AtomicU32 = AtomicU32::new(0);
 static DOCS_REUSED: AtomicU32 = AtomicU32::new(0);
 static DOCS_PARSED: AtomicU32 = AtomicU32::new(0);
+static STYLE_DOCS_REUSED: AtomicU32 = AtomicU32::new(0);
+static STYLE_DOCS_PARSED: AtomicU32 = AtomicU32::new(0);
+static HAS_STYLE_DOCS: AtomicBool = AtomicBool::new(false);
 
 /// Pending cached document handoff from `parse_xaml_text` to `build_xaml_objects` for one `LoadXaml` frame.
 struct ActiveDoc {
@@ -250,7 +253,16 @@ fn destroy_doc(game: Game, doc: CachedDoc) {
 }
 
 fn clear_docs(game: Game) {
+    HAS_STYLE_DOCS.store(false, Ordering::Relaxed);
     let dropped = DOCS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    for doc in dropped {
+        destroy_doc(game, doc);
+    }
+}
+
+fn clear_style_docs(game: Game) {
+    HAS_STYLE_DOCS.store(false, Ordering::Relaxed);
+    let dropped = DOCS.lock().unwrap_or_else(PoisonError::into_inner).clear_styles();
     for doc in dropped {
         destroy_doc(game, doc);
     }
@@ -291,9 +303,11 @@ unsafe extern "system" fn rebuild(ui: *mut c_void) {
     let Some(key) = key else { return };
     let styles = if REUSING.replace(false) { "reused" } else { "loaded" };
     log::line(format_args!(
-        "{} styles {styles}, UI rebuilt in {} ms; restyles skipped: {}; mod pages checked: {} quick, {} in full",
+        "{} styles {styles}, UI rebuilt in {} ms; style docs: {} reused, {} parsed; restyles skipped: {}; mod pages checked: {} quick, {} in full",
         interface(key.mode),
         start.elapsed().as_millis(),
+        STYLE_DOCS_REUSED.swap(0, Ordering::Relaxed),
+        STYLE_DOCS_PARSED.swap(0, Ordering::Relaxed),
         RESTYLES_SKIPPED.swap(0, Ordering::Relaxed),
         PAGES_QUICK.swap(0, Ordering::Relaxed),
         PAGES_FULL.swap(0, Ordering::Relaxed),
@@ -487,6 +501,10 @@ unsafe extern "system" fn restore_state(machine: *mut c_void, snapshot: *mut c_v
     unsafe { original(machine, snapshot) };
     RESTORING.set(previous);
     if !previous {
+        // Free style-only documents once both interface modes are cached and `restore_state` has promoted any shared ones.
+        if HAS_STYLE_DOCS.load(Ordering::Relaxed) && CACHE.lock().unwrap_or_else(PoisonError::into_inner).len() >= 2 {
+            clear_style_docs(*game);
+        }
         log::line(format_args!(
             "pages restored in {} ms; docs: {} reused, {} parsed; scans replayed: {}",
             start.elapsed().as_millis(),
@@ -497,17 +515,21 @@ unsafe extern "system" fn restore_state(machine: *mut c_void, snapshot: *mut c_v
     }
 }
 
-/// Reuses or records a heap-backed parsed XAML document during `restoreState`.
+/// Reuses or records a heap-backed parsed XAML document during `restoreState` and `rebuild`.
 unsafe extern "system" fn parse_xaml_text(stack_parser: *mut c_void, stream: *mut c_void) {
     let Some(game) = GAME.get() else {
         return;
     };
     // SAFETY: the function this call site was verified to call.
     let original: game::ParseXamlText = unsafe { game.function(game.build.parse_xaml_text.target) };
-    if !RESTORING.get() {
+    let doc_kind = if RESTORING.get() || (REBUILD.get().is_some() && !SKIP_RESTYLE.get()) {
+        DocKind::Page
+    } else if REBUILD.get().is_some() {
+        DocKind::Style
+    } else {
         // SAFETY: same call the game made.
         return unsafe { original(stack_parser, stream) };
-    }
+    };
     // SAFETY: `parser_ctor` stored the caller's live `Uri*` at `+0`.
     let uri = unsafe { read::<*const c_void>(stack_parser, xaml_doc::URI_PTR) };
     // SAFETY: `uri` is a live Noesis `Uri`.
@@ -515,9 +537,16 @@ unsafe extern "system" fn parse_xaml_text(stack_parser: *mut c_void, stream: *mu
         // SAFETY: same call the game made.
         return unsafe { original(stack_parser, stream) };
     };
-    match DOCS.lock().unwrap_or_else(PoisonError::into_inner).checkout(&key) {
+    match DOCS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .checkout(&key, doc_kind)
+    {
         Checkout::Hit(doc) => {
-            DOCS_REUSED.fetch_add(1, Ordering::Relaxed);
+            match doc_kind {
+                DocKind::Page => DOCS_REUSED.fetch_add(1, Ordering::Relaxed),
+                DocKind::Style => STYLE_DOCS_REUSED.fetch_add(1, Ordering::Relaxed),
+            };
             ACTIVE_DOCS.with_borrow_mut(|stack| stack.push(ActiveDoc { stack_parser, doc, key }));
             return;
         }
@@ -547,11 +576,17 @@ unsafe extern "system" fn parse_xaml_text(stack_parser: *mut c_void, stream: *mu
     let replaced = DOCS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .insert_checked_out(key.clone(), doc);
+        .insert_checked_out(key.clone(), doc, doc_kind);
     if let Some(old) = replaced {
         destroy_doc(*game, old);
     }
-    DOCS_PARSED.fetch_add(1, Ordering::Relaxed);
+    match doc_kind {
+        DocKind::Page => DOCS_PARSED.fetch_add(1, Ordering::Relaxed),
+        DocKind::Style => {
+            HAS_STYLE_DOCS.store(true, Ordering::Relaxed);
+            STYLE_DOCS_PARSED.fetch_add(1, Ordering::Relaxed)
+        }
+    };
     ACTIVE_DOCS.with_borrow_mut(|stack| stack.push(ActiveDoc { stack_parser, doc, key }));
 }
 

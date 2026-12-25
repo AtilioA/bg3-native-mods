@@ -55,9 +55,19 @@ impl CachedDoc {
     }
 }
 
+/// Whether a cached document belongs to a style rebuild (freed once both modes are cached) or a restored page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocKind {
+    /// Loaded during a style dictionary rebuild.
+    Style,
+    /// Loaded during `restoreState` (HUD pages and their nested dictionaries).
+    Page,
+}
+
 #[derive(Debug)]
 struct Entry<T> {
     doc: T,
+    kind: DocKind,
     in_use: bool,
 }
 
@@ -91,12 +101,17 @@ impl<T: Copy + PartialEq> DocCache<T> {
     }
 
     /// Checks out a cached document if present and not currently in use.
-    pub fn checkout(&mut self, key: &[u8]) -> Checkout<T> {
+    ///
+    /// Checking out a `Style` entry as `DocKind::Page` promotes it so [`Self::clear_styles`] retains it.
+    pub fn checkout(&mut self, key: &[u8], kind: DocKind) -> Checkout<T> {
         let Some(entry) = self.entries.get_mut(key) else {
             return Checkout::Miss;
         };
         if entry.in_use {
             return Checkout::Busy;
+        }
+        if kind == DocKind::Page {
+            entry.kind = DocKind::Page;
         }
         entry.in_use = true;
         Checkout::Hit(entry.doc)
@@ -104,8 +119,15 @@ impl<T: Copy + PartialEq> DocCache<T> {
 
     /// Stores a newly parsed document as checked out (`in_use = true`). Returns any replaced idle document to destroy.
     #[must_use = "replaced documents must be destroyed"]
-    pub fn insert_checked_out(&mut self, key: Box<[u8]>, doc: T) -> Option<T> {
-        let old = self.entries.insert(key, Entry { doc, in_use: true })?;
+    pub fn insert_checked_out(&mut self, key: Box<[u8]>, doc: T, kind: DocKind) -> Option<T> {
+        let old = self.entries.insert(
+            key,
+            Entry {
+                doc,
+                kind,
+                in_use: true,
+            },
+        )?;
         if old.in_use {
             self.evicted.push(old.doc);
             None
@@ -127,6 +149,26 @@ impl<T: Copy + PartialEq> DocCache<T> {
             return Some(self.evicted.swap_remove(index));
         }
         None
+    }
+
+    /// Drops all style-only entries, keeping `DocKind::Page` entries intact.
+    #[must_use = "dropped documents must be destroyed"]
+    pub fn clear_styles(&mut self) -> Vec<T> {
+        let mut to_destroy = Vec::new();
+        let mut kept = BTreeMap::new();
+        for (key, entry) in core::mem::take(&mut self.entries) {
+            if entry.kind == DocKind::Style {
+                if entry.in_use {
+                    self.evicted.push(entry.doc);
+                } else {
+                    to_destroy.push(entry.doc);
+                }
+            } else {
+                kept.insert(key, entry);
+            }
+        }
+        self.entries = kept;
+        to_destroy
     }
 
     /// Drops all entries. Idle documents are returned to destroy immediately; in-use ones are destroyed on checkin.
@@ -158,15 +200,15 @@ mod tests {
     fn checkout_blocks_reentrant_use_until_checkin() {
         let mut cache = DocCache::new();
         let key: Box<[u8]> = b"/MainUI;component/Pages/HotBar.xaml".as_slice().into();
-        assert_eq!(cache.insert_checked_out(key.clone(), 1_u32), None);
+        assert_eq!(cache.insert_checked_out(key.clone(), 1_u32, DocKind::Page), None);
         assert_eq!(
-            cache.checkout(&key),
+            cache.checkout(&key, DocKind::Page),
             Checkout::Busy,
             "in-use document must not be checked out twice"
         );
         assert_eq!(cache.checkin(&key, 1), None);
-        assert_eq!(cache.checkout(&key), Checkout::Hit(1));
-        assert_eq!(cache.checkout(&key), Checkout::Busy);
+        assert_eq!(cache.checkout(&key, DocKind::Page), Checkout::Hit(1));
+        assert_eq!(cache.checkout(&key, DocKind::Page), Checkout::Busy);
         assert_eq!(cache.checkin(&key, 1), None);
     }
 
@@ -175,14 +217,39 @@ mod tests {
         let mut cache = DocCache::new();
         let a: Box<[u8]> = b"a.xaml".as_slice().into();
         let b: Box<[u8]> = b"b.xaml".as_slice().into();
-        assert_eq!(cache.insert_checked_out(a.clone(), 10_u32), None);
+        assert_eq!(cache.insert_checked_out(a.clone(), 10_u32, DocKind::Page), None);
         assert_eq!(cache.checkin(&a, 10), None);
-        assert_eq!(cache.insert_checked_out(b.clone(), 20_u32), None);
+        assert_eq!(cache.insert_checked_out(b.clone(), 20_u32, DocKind::Page), None);
 
         // `a` is idle (destroyed immediately), `b` is still checked out (deferred).
         assert_eq!(cache.clear(), vec![10]);
-        assert_eq!(cache.checkout(&a), Checkout::Miss);
+        assert_eq!(cache.checkout(&a, DocKind::Page), Checkout::Miss);
         assert_eq!(cache.checkin(&b, 20), Some(20));
         assert_eq!(cache.checkin(&b, 20), None);
+    }
+
+    #[test]
+    fn clear_styles_drops_only_style_docs_and_respects_page_promotion() {
+        let mut cache = DocCache::new();
+        let style_only: Box<[u8]> = b"Theme/DefaultShared.Styles.xaml".as_slice().into();
+        let promoted: Box<[u8]> = b"/Core;component/Library/Tooltips.xaml".as_slice().into();
+        let page: Box<[u8]> = b"/MainUI;component/Pages/HotBar.xaml".as_slice().into();
+
+        assert_eq!(
+            cache.insert_checked_out(style_only.clone(), 1_u32, DocKind::Style),
+            None
+        );
+        assert_eq!(cache.checkin(&style_only, 1), None);
+        assert_eq!(cache.insert_checked_out(promoted.clone(), 2_u32, DocKind::Style), None);
+        assert_eq!(cache.checkin(&promoted, 2), None);
+        assert_eq!(cache.checkout(&promoted, DocKind::Page), Checkout::Hit(2));
+        assert_eq!(cache.checkin(&promoted, 2), None);
+        assert_eq!(cache.insert_checked_out(page.clone(), 3_u32, DocKind::Page), None);
+        assert_eq!(cache.checkin(&page, 3), None);
+
+        assert_eq!(cache.clear_styles(), vec![1]);
+        assert_eq!(cache.checkout(&style_only, DocKind::Style), Checkout::Miss);
+        assert_eq!(cache.checkout(&promoted, DocKind::Page), Checkout::Hit(2));
+        assert_eq!(cache.checkout(&page, DocKind::Page), Checkout::Hit(3));
     }
 }
