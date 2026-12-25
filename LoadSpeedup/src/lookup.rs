@@ -1,5 +1,7 @@
 //! To open a file, the game asks every pak for it and walks the pak's folder tree from the top each time. Files are
 //! opened folder by folder, so this remembers which paks do not have the folder of the previous file.
+//!
+//! Only until the main menu: paks change when a save needs other mods, and a new one can get the address of an old one.
 
 use core::{ffi::c_void, mem, slice};
 use std::{
@@ -10,6 +12,7 @@ use std::{
 use crate::{
     clock::now,
     patch::{self, Redirect},
+    state::STARTED,
 };
 
 /// `File* (Index*, const Path*, bool in_root, bool)`: the entry of a file in a pak, or null.
@@ -21,7 +24,7 @@ const FIND_FILE: usize = 0x418_01b0;
 const FIND_NODE: usize = 0x418_3730;
 /// The call for one pak, inside the function that opens a file from it.
 const CALL: usize = 0x414_10ac;
-/// Milliseconds an answer counts. Paks are only added or removed while the game starts or changes its mods.
+/// Milliseconds an answer counts.
 const VALID: u64 = 1000;
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
@@ -101,6 +104,10 @@ unsafe extern "system" fn find(index: *const Index, path: *const Path, in_root: 
             mem::transmute::<usize, FindNode>(base.wrapping_add(FIND_NODE)),
         )
     };
+    if STARTED.load(Ordering::Relaxed) {
+        // SAFETY: the original call.
+        return unsafe { file(index, path, in_root, other) };
+    }
     // SAFETY: the game's own arguments.
     unsafe { find_with(index, path, in_root, other, file, node) }
 }

@@ -11,7 +11,7 @@ use windows_sys::Win32::System::{
 };
 
 /// `bg3_dx11.exe` 4.78.54.485: link time and image size.
-const BUILD: (u32, u32) = (0x6afd_b17e, 0x065b_6000);
+pub(crate) const BUILD: (u32, u32) = (0x6afd_b17e, 0x065b_6000);
 /// `mov eax, 6; cmp ebx, eax; cmovg ebx, eax`
 const WORKER_LIMIT: usize = 0x410_7265;
 const WORKER_LIMIT_CODE: [u8; 10] = [0xb8, 6, 0, 0, 0, 0x3b, 0xd8, 0x0f, 0x4f, 0xd8];
@@ -134,7 +134,6 @@ mod tests {
                 crate::scripts::install_cleanup,
                 crate::stats::install_search,
                 crate::nodes::install,
-                crate::tables::install,
                 crate::removal::install,
                 |base| crate::module::install(base, crate::module::Order::Overlap),
             ] {

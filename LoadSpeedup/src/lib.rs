@@ -16,7 +16,6 @@ mod stats;
 mod story;
 mod streaming;
 mod strings;
-mod tables;
 mod ticks;
 
 use core::{ffi::c_void, ptr};
@@ -86,8 +85,6 @@ struct Config {
     stats_search: bool,
     /// Do not go through all siblings of a node that has none inside.
     node_search: bool,
-    /// More slots for the tables of templates and stats.
-    bigger_tables: bool,
     /// Search faster for objects that go away.
     removal_search: bool,
     /// Load localization, data banks, stats, templates and content at the same time.
@@ -118,9 +115,8 @@ impl Default for Config {
             stats_clear: true,
             stats_search: true,
             node_search: true,
-            bigger_tables: true,
             removal_search: false,
-            module_overlap: Order::Overlap,
+            module_overlap: Order::Normal,
             one_script_setup: true,
             script_cleanup: true,
         }
@@ -148,7 +144,6 @@ impl Config {
                 "stats_clear" => config.stats_clear = value != "0",
                 "stats_search" => config.stats_search = value != "0",
                 "node_search" => config.node_search = value != "0",
-                "bigger_tables" => config.bigger_tables = value != "0",
                 "removal_search" => config.removal_search = value == "1",
                 "module_overlap" => {
                     config.module_overlap = match value {
@@ -235,7 +230,8 @@ unsafe fn start(dll: &Path) {
         if config.strings {
             log(format_args!("strings: {:?}", strings::install(base)));
         }
-        if config.skip_textures || config.short_menu_wait {
+        // `pak_lookup` needs to know when the menu appears.
+        if config.skip_textures || config.short_menu_wait || config.pak_lookup {
             log(format_args!(
                 "skip_textures, short_menu_wait: {:?}",
                 streaming::install(base, config.skip_textures, config.short_menu_wait)
@@ -249,9 +245,6 @@ unsafe fn start(dll: &Path) {
         }
         if config.node_search {
             log(format_args!("node_search: {:?}", nodes::install(base)));
-        }
-        if config.bigger_tables {
-            log(format_args!("bigger_tables: {:?}", tables::install(base)));
         }
         if config.removal_search {
             log(format_args!("removal_search: {:?}", removal::install(base)));
@@ -306,7 +299,6 @@ mod tests {
             stats_clear: false,
             stats_search: false,
             node_search: false,
-            bigger_tables: false,
             removal_search: false,
             module_overlap: Order::Normal,
             one_script_setup: false,

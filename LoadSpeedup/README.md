@@ -15,7 +15,7 @@ The first load after the installation or after a change of story scripts takes a
 
 With the game closed, put `LoadSpeedup.dll` in the game's `bin` folder as `LoadSpeedup.asi` (needs Ultimate ASI Loader), and copy [`LoadSpeedup.ini`](LoadSpeedup.ini) next to it.
 
-The ini has one switch per change. Everything is on by default except `removal_search`, also without the ini. To turn a change off, set it to `0`. To uninstall, delete both files and `%LOCALAPPDATA%\BG3LoadSpeedup`. `LoadSpeedup.log` shows which switches took effect.
+The ini has one switch per change. Everything is on by default except `removal_search` and `module_overlap`, also without the ini. To turn a change off, set it to `0`. To uninstall, delete both files and `%LOCALAPPDATA%\BG3LoadSpeedup`. `LoadSpeedup.log` shows which switches took effect.
 
 ## Switches
 
@@ -27,10 +27,9 @@ The ini has one switch per change. Everything is on by default except `removal_s
 | `uncap` | The game runs 30 ticks per second, also while a loading step only waits for ticks. This allows up to 500 during those steps, then goes back to the previous limit. `server` or `client` lifts only one |
 | `stats_search` | The stats keep every name once. To find out whether a name is new, the game compares it with all names one at a time; this skips ahead 8 at a time |
 | `node_search` | To look inside an entry of a data file that has nothing inside, the game goes through all entries after it. This stops at the first one. It matters for mods with thousands of simple templates in one file |
-| `bigger_tables` | The game finds templates and stats in tables with 37 and 13 slots, however many there are. This gives them 4,099 and 16,411 |
 | `removal_search` | When objects go away, the game looks for each one in a long list, one entry at a time. This skips ahead 4 at a time |
 | `story_cache` | The game compiles the story scripts again on every load (about 4 s), although the result depends only on the scripts. This keeps the last 3 results, 32 MB each, in `%LOCALAPPDATA%\BG3LoadSpeedup` |
-| `pak_lookup` | To open a file the game asks each pak and walks its folder tree from the top. This remembers for 1 second which paks do not have the folder of the previous file. `check` asks the game anyway and logs any difference |
+| `pak_lookup` | To open a file the game asks each pak and walks its folder tree from the top. This remembers for 1 second which paks do not have the folder of the previous file. It stops when the main menu appears, because paks can change after that. `check` asks the game anyway and logs any difference |
 | `dlss_thread` | Starts NVIDIA DLSS (about 2.2 s) on another thread. Whatever needs it waits until it is ready |
 | `strings` | The game keeps about 1.5 million names in 65535 chains. This remembers up to 16 entries of each chain, so a search starts near its target. Those names are never freed |
 | `skip_textures` | Loading screens wait until nothing has streamed in for 7 steps in a row, virtual textures included, and those stream all the time. This leaves them out, as the game itself does for teleports. Surfaces may be blurry for a moment |

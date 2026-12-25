@@ -1,5 +1,6 @@
 //! With mods that contain Osiris goals, the game compiles the complete story again on every load, saves the result to
-//! a file, and deletes everything else from that step. The same source always gives the same file, so this keeps it.
+//! a file, deletes the story engine and loads the file into a new one. The same source always gives the same file, except
+//! for the date in its header, which the game never reads. So this keeps the file.
 
 use core::{ffi::c_void, mem, ptr, slice};
 use std::{
@@ -16,7 +17,10 @@ use windows_sys::Win32::System::{
     Diagnostics::Debug::IMAGE_NT_HEADERS64, LibraryLoader::GetModuleHandleW, SystemServices::IMAGE_DOS_HEADER,
 };
 
-use crate::patch::{self, Redirect};
+use crate::{
+    image::BUILD,
+    patch::{self, Redirect},
+};
 
 /// `bool (Story*, const std::wstring& source, const std::wstring& log)`: compiles, and writes `source` + `.osi`. The
 /// game does not load the story if this returns false.
@@ -82,11 +86,11 @@ fn osiris_build() -> Option<[u32; 2]> {
     }
 }
 
-/// Identifies the compiler and its input.
+/// Identifies the game, the compiler and its input.
 fn key(source: &Path, compiler: [u32; 2]) -> io::Result<blake3::Hash> {
     let mut hasher = blake3::Hasher::new();
     hasher.update(VERSION);
-    for part in compiler {
+    for part in [BUILD.0, BUILD.1].into_iter().chain(compiler) {
         hasher.update(&part.to_le_bytes());
     }
     hasher.update(&fs::read(source)?);

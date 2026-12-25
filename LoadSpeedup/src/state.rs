@@ -1,7 +1,7 @@
 //! What the game is doing.
 
 use core::ptr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Global pointer to the client, its state machine, and the state in that.
 const CLIENT: usize = 0x5fd_b270;
@@ -9,6 +9,8 @@ const CLIENT_MACHINE: usize = 0x90;
 const CLIENT_STATE: usize = 0x08;
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
+/// Whether the main menu was about to appear at least once.
+pub(crate) static STARTED: AtomicBool = AtomicBool::new(false);
 
 /// # Safety
 /// `base` must be the supported executable.

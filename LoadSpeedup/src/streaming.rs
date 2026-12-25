@@ -7,7 +7,10 @@
 use core::{ffi::c_void, mem};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::patch::{self, Redirect};
+use crate::{
+    patch::{self, Redirect},
+    state::STARTED,
+};
 
 /// `Result* (Wait*, Result*, float seconds, u16 what)`
 type Ready = unsafe extern "system" fn(*mut c_void, *mut c_void, f32, u16) -> *mut c_void;
@@ -42,6 +45,7 @@ pub(crate) unsafe fn install(base: usize, skip_textures: bool, short_menu_wait: 
 }
 
 unsafe extern "system" fn menu_ready(wait: *mut c_void, result: *mut c_void, seconds: f32, what: u16) -> *mut c_void {
+    STARTED.store(true, Ordering::Relaxed);
     if SHORT_MENU_WAIT.load(Ordering::Relaxed) {
         let minimum = wait.cast::<f32>();
         // SAFETY: the game reads and writes this struct in the call below; only this thread uses it.
