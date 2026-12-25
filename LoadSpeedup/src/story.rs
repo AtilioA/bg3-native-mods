@@ -123,15 +123,14 @@ fn restore(folder: &Path, key: &blake3::Hash, target: &Path) -> io::Result<bool>
     if seal(key, story) != *hash {
         return Ok(false);
     }
-    if fs::read(target).is_ok_and(|there| there == story) {
-        return Ok(true);
-    }
-    fs::write(target, story)?;
     // Marks it as recently used.
     let _ = fs::File::options()
         .write(true)
         .open(&path)
         .and_then(|file| file.set_modified(SystemTime::now()));
+    if !fs::read(target).is_ok_and(|there| there == story) {
+        fs::write(target, story)?;
+    }
     Ok(true)
 }
 

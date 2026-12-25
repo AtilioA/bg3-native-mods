@@ -1,16 +1,17 @@
 //! Starting DLSS loads the driver's settings, a file of 2 MB, seven times on the main thread, 0.15 to 0.2 seconds each.
-//! Every part of DLSS makes its own session for that and only reads from it. This loads them once: later sessions use the
-//! first one.
+//! Every part of DLSS makes its own session for that and only reads from it. This loads them once: later sessions of the
+//! thread that starts DLSS use the first one.
 //!
-//! The driver's functions come from `nvapi_QueryInterface(id)`. While DLSS starts, it is replaced in the export table of
-//! `nvapi64.dll`, and the functions it returns get a small stub in front that swaps the session, their first argument.
+//! The driver's functions come from `nvapi_QueryInterface(id)`. It is replaced in the export table of `nvapi64.dll`, and
+//! stays replaced, because the parts of DLSS also ask for functions after the start. Only the functions that load, read
+//! and destroy settings are wrapped. If anyone asks for a function that is not known here, it may need or change the
+//! settings, so all sessions then load their own.
 
-use core::{arch::naked_asm, ffi::c_void, mem, ptr};
+use core::{ffi::c_void, mem, ptr};
 use std::{
-    collections::HashMap,
     sync::{
-        Mutex, PoisonError,
-        atomic::{AtomicU32, AtomicUsize, Ordering},
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicUsize, Ordering},
     },
     time::Instant,
 };
@@ -18,10 +19,7 @@ use std::{
 use windows_sys::Win32::System::{
     Diagnostics::Debug::IMAGE_NT_HEADERS64,
     LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
-    Memory::{
-        MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualAlloc,
-        VirtualProtect,
-    },
+    Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc, VirtualProtect},
     SystemServices::{IMAGE_DOS_HEADER, IMAGE_EXPORT_DIRECTORY},
     Threading::GetCurrentThreadId,
 };
@@ -32,83 +30,107 @@ use crate::patch::{self, Redirect};
 /// `bool (Renderer*)`: starts DLSS and stores whether it is available.
 type Start = unsafe extern "system" fn(*mut c_void) -> u8;
 type Query = unsafe extern "system" fn(u32) -> usize;
+type Initialize = unsafe extern "system" fn() -> i32;
 type Session = unsafe extern "system" fn(usize) -> i32;
+/// No function has more arguments; newer drivers have a fifth one in `GetSetting`. Those it does not have are passed on
+/// unread.
+type Read = unsafe extern "system" fn(usize, usize, usize, usize, usize, usize, usize, usize) -> i32;
 
 const START: usize = 0x40b_d270;
 const START_CALL: usize = 0x407_1b12;
 
+const INITIALIZE: u32 = 0x0150_e828;
 /// `NvAPI_DRS_LoadSettings` and `NvAPI_DRS_DestroySession`.
 const LOAD: u32 = 0x375d_bd6b;
 const DESTROY: u32 = 0xdad9_cff8;
-/// Functions that change settings: `SetSetting` (2), `SaveSettings`, `CreateProfile`, `CreateApplication`,
-/// `RestoreAllDefaults`, `RestoreProfileDefault`, `DeleteProfileSetting`. DLSS never asked for one. If it does, nothing
-/// is shared from then on.
-const WRITERS: [u32; 8] = [
-    0x577d_d202,
-    0x8a2c_f5f5,
-    0xfcbc_7e14,
-    0xcc17_6068,
-    0x4347_a9de,
-    0x5927_b094,
-    0xfa5f_6134,
-    0xe4a2_6362,
+/// `NvAPI_DRS_GetBaseProfile`, `GetSetting`, `FindApplicationByName` and `GetProfileInfo`: the session comes first. The
+/// first writes a profile to its second argument, the third to its third. The others read the profile in the second.
+const READS: [u32; 4] = [0xda84_66a0, 0x73bf_8338, 0xeee5_66b2, 0x61cd_6fd6];
+/// Everything else DLSS asked for. These never got a session that loaded settings.
+const OTHERS: [u32; 18] = [
+    INITIALIZE,
+    0x0694_d52e, // makes a session
+    0x2926_aaad,
+    0x2ddf_b66e,
+    0x33c7_358c,
+    0x4b70_8b54,
+    0x52b1_499a,
+    0x5380_ad1a,
+    0x593e_8644,
+    0x5d63_7d8f,
+    0x6086_bd93,
+    0x842b_066e,
+    0xa782_ea46,
+    0xad29_8d3f,
+    0xadd6_04d1,
+    0xd826_5d24,
+    0xe5ac_921f,
+    0xf2c7_1d48,
 ];
 
-const STUB_LEN: usize = 32;
-const STUBS_SIZE: usize = 0x4000;
+const JUMP_LEN: usize = 16;
 
 static GAME_START: AtomicUsize = AtomicUsize::new(0);
 static QUERY: AtomicUsize = AtomicUsize::new(0);
 static REAL_LOAD: AtomicUsize = AtomicUsize::new(0);
 static REAL_DESTROY: AtomicUsize = AtomicUsize::new(0);
-/// The thread that starts DLSS, 0 if none does. Only its sessions are shared.
-static OWNER: AtomicU32 = AtomicU32::new(0);
-static SESSIONS: Sessions = Sessions::new();
-static SAVED: AtomicU32 = AtomicU32::new(0);
-static STUBS: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
+static REAL_READS: [AtomicUsize; READS.len()] = [const { AtomicUsize::new(0) }; READS.len()];
+/// Locked during every call that uses a session, so two threads never use the shared one at once.
+static SESSIONS: Mutex<Sessions> = Mutex::new(Sessions::new());
 
-/// Sessions that use the settings of another one. Read without a lock, because every driver function asks.
 struct Sessions {
-    loaded: AtomicUsize,
-    empty: [AtomicUsize; 16],
+    /// The thread that starts DLSS, 0 if none does. Only its sessions are shared.
+    owner: u32,
+    /// Someone asked for a function that is not known.
+    stopped: bool,
+    /// The session with the settings, 0 if there is none. It stays until the game exits.
+    loaded: usize,
+    /// Sessions that use the settings of `loaded`, and whether they have their own by now.
+    users: Vec<(usize, bool)>,
+    /// Profiles of `loaded` that its users got. They are valid only there.
+    profiles: Vec<usize>,
+    saved: u32,
 }
 
 impl Sessions {
     const fn new() -> Self {
         Self {
-            loaded: AtomicUsize::new(0),
-            empty: [const { AtomicUsize::new(0) }; 16],
+            owner: 0,
+            stopped: false,
+            loaded: 0,
+            users: Vec::new(),
+            profiles: Vec::new(),
+            saved: 0,
         }
     }
 
-    /// The session that has the settings of `session`; anything else stays as it is.
-    fn resolve(&self, session: usize) -> usize {
-        if session != 0 && self.empty.iter().any(|empty| empty.load(Ordering::Acquire) == session) {
-            self.loaded.load(Ordering::Acquire)
-        } else {
-            session
+    /// The session that has the settings of `session`. `profile`: the one to read, or 0.
+    fn resolve(&self, session: usize, profile: usize) -> usize {
+        match self.users.iter().find(|user| user.0 == session) {
+            Some((_, own)) if !own || self.profiles.contains(&profile) => self.loaded,
+            _ => session,
         }
     }
 
     /// Lets `session` use the loaded one, if there is one and it is another.
-    fn share(&self, session: usize) -> bool {
-        let loaded = self.loaded.load(Ordering::Acquire);
-        session != 0
-            && loaded != 0
-            && loaded != session
-            && (self.resolve(session) != session
-                || self.empty.iter().any(|empty| {
-                    empty
-                        .compare_exchange(0, session, Ordering::AcqRel, Ordering::Acquire)
-                        .is_ok()
-                }))
+    fn share(&mut self, session: usize) -> bool {
+        if self.stopped || session == 0 || self.loaded == 0 || self.loaded == session {
+            return false;
+        }
+        if !self.users.contains(&(session, false)) {
+            self.users.push((session, false));
+        }
+        self.saved = self.saved.wrapping_add(1);
+        true
     }
 
-    fn forget(&self, session: usize) {
-        for empty in &self.empty {
-            let _ = empty.compare_exchange(session, 0, Ordering::AcqRel, Ordering::Acquire);
-        }
+    fn forget(&mut self, session: usize) {
+        self.users.retain(|user| user.0 != session);
     }
+}
+
+fn sessions() -> MutexGuard<'static, Sessions> {
+    SESSIONS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// # Safety
@@ -127,27 +149,29 @@ pub(crate) unsafe fn install(base: usize) -> Result<(), patch::Error> {
 
 unsafe extern "system" fn start(renderer: *mut c_void) -> u8 {
     let started = Instant::now();
-    // SAFETY: loads the driver's library from the system folder, or nothing. DLSS loads it too.
-    let export = unsafe {
-        let module = LoadLibraryExW(w!("nvapi64.dll"), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) as usize;
-        Export::replace(module, query as *const () as usize)
-    };
-    if export.is_some() {
-        // SAFETY: always works.
-        OWNER.store(unsafe { GetCurrentThreadId() }, Ordering::Release);
+    if QUERY.load(Ordering::Acquire) == 0 {
+        // SAFETY: loads the driver's library from the system folder, or nothing. DLSS loads it too. Initializing it
+        // once more keeps the shared session valid until the game exits.
+        unsafe {
+            let module = LoadLibraryExW(w!("nvapi64.dll"), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) as usize;
+            if Export::replace(module, query as *const () as usize).is_some() {
+                let initialize = query(INITIALIZE);
+                if initialize != 0 && mem::transmute::<usize, Initialize>(initialize)() == 0 {
+                    // `stopped` counts even if it was set before this.
+                    sessions().owner = GetCurrentThreadId();
+                }
+            }
+        }
     }
     // SAFETY: the game's own call.
     let result = unsafe { mem::transmute::<usize, Start>(GAME_START.load(Ordering::Relaxed))(renderer) };
-    OWNER.store(0, Ordering::Release);
-    let replaced = export.is_some();
-    if let Some(export) = export {
-        // SAFETY: the library stays loaded, the renderer uses it.
-        unsafe { export.write(export.original) };
-    }
+    let mut sessions = sessions();
+    sessions.owner = 0;
     crate::log(format_args!(
-        "dlss: started in {} ms, replaced {replaced}, {} loads of the driver settings saved",
+        "dlss: started in {} ms, {} loads of the driver settings saved, {} sessions still share them",
         started.elapsed().as_millis(),
-        SAVED.load(Ordering::Relaxed),
+        sessions.saved,
+        sessions.users.len(),
     ));
     result
 }
@@ -155,6 +179,7 @@ unsafe extern "system" fn start(renderer: *mut c_void) -> u8 {
 /// An entry of an export table.
 struct Export {
     entry: *mut u32,
+    #[cfg(test)]
     original: u32,
 }
 
@@ -181,13 +206,14 @@ impl Export {
                 .find(|&entry| ptr::read(entry) == offset)?;
             let export = Self {
                 entry,
+                #[cfg(test)]
                 original: offset,
             };
             QUERY.store(real, Ordering::Release);
             let stub = allocate_above(module)?;
-            write_stub(stub, replacement, 0);
+            write_jump(stub, replacement);
             let mut previous = 0;
-            VirtualProtect(stub as *const c_void, STUB_LEN, PAGE_EXECUTE_READ, &raw mut previous);
+            VirtualProtect(stub as *const c_void, JUMP_LEN, PAGE_EXECUTE_READ, &raw mut previous);
             (previous != 0 && export.write(u32::try_from(stub.checked_sub(module)?).ok()?)).then_some(export)
         }
     }
@@ -213,39 +239,43 @@ fn allocate_above(module: usize) -> Option<usize> {
     (1..0xf000_usize).step_by(16).find_map(|step| {
         let at = module.checked_add(step.checked_mul(0x1_0000)?)?;
         // SAFETY: asks for new memory; null if the address is taken.
-        let memory = unsafe { VirtualAlloc(at as *const c_void, STUB_LEN, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        let memory = unsafe { VirtualAlloc(at as *const c_void, JUMP_LEN, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
         (!memory.is_null()).then_some(memory as usize)
     })
 }
 
-/// `mov rax, target; mov r11, through; jmp r11`, or only the jump to `target` if there is nothing to go through.
+/// `mov rax, target; jmp rax`
 ///
 /// # Safety
-/// `at` must be `STUB_LEN` writable bytes.
-unsafe fn write_stub(at: usize, target: usize, through: usize) {
-    let mut code = [0xcc_u8; STUB_LEN];
-    let bytes = [0x48, 0xb8]
-        .into_iter()
-        .chain(target.to_le_bytes())
-        .chain([0x49, 0xbb])
-        .chain(if through == 0 { target } else { through }.to_le_bytes())
-        .chain([0x41, 0xff, 0xe3]);
+/// `at` must be `JUMP_LEN` writable bytes.
+unsafe fn write_jump(at: usize, target: usize) {
+    let mut code = [0xcc_u8; JUMP_LEN];
+    let bytes = [0x48, 0xb8].into_iter().chain(target.to_le_bytes()).chain([0xff, 0xe0]);
     for (to, byte) in code.iter_mut().zip(bytes) {
         *to = byte;
     }
     // SAFETY: writable (caller).
-    unsafe { ptr::write_unaligned(at as *mut [u8; STUB_LEN], code) };
+    unsafe { ptr::write_unaligned(at as *mut [u8; JUMP_LEN], code) };
 }
 
-/// Replaces `nvapi_QueryInterface` while DLSS starts.
+/// Replaces `nvapi_QueryInterface`.
 unsafe extern "system" fn query(id: u32) -> usize {
     // SAFETY: the driver's own function.
     let real = unsafe { mem::transmute::<usize, Query>(QUERY.load(Ordering::Acquire))(id) };
-    if WRITERS.contains(&id) && OWNER.swap(0, Ordering::AcqRel) != 0 {
-        crate::log(format_args!("dlss: stopped sharing, {id:x} changes settings"));
+    if real == 0 {
+        return 0;
+    }
+    let wrappers: [Read; READS.len()] = [read::<0>, read::<1>, read::<2>, read::<3>];
+    if let Some(((_, place), wrapper)) = READS
+        .iter()
+        .zip(&REAL_READS)
+        .zip(wrappers)
+        .find(|((read, _), _)| **read == id)
+    {
+        place.store(real, Ordering::Release);
+        return wrapper as usize;
     }
     match id {
-        _ if real == 0 => 0,
         LOAD => {
             REAL_LOAD.store(real, Ordering::Release);
             load as *const () as usize
@@ -254,106 +284,90 @@ unsafe extern "system" fn query(id: u32) -> usize {
             REAL_DESTROY.store(real, Ordering::Release);
             destroy as *const () as usize
         }
-        _ => stub_for(real).unwrap_or(real),
+        _ => {
+            if !OTHERS.contains(&id) {
+                stop_sharing(id);
+            }
+            real
+        }
     }
 }
 
-/// Code that swaps the session and continues at `real`.
-fn stub_for(real: usize) -> Option<usize> {
-    static MEMORY: AtomicUsize = AtomicUsize::new(0);
-    let mut stubs = STUBS.lock().unwrap_or_else(PoisonError::into_inner);
-    let stubs = stubs.get_or_insert_default();
-    if let Some(&stub) = stubs.get(&real) {
-        return Some(stub);
+/// Lets every session load its own settings. Profiles they already have still lead to the shared ones.
+fn stop_sharing(id: u32) {
+    let mut sessions = sessions();
+    if mem::replace(&mut sessions.stopped, true) {
+        return;
     }
-    if MEMORY.load(Ordering::Relaxed) == 0 {
-        // SAFETY: asks for new memory; null if that fails.
-        let memory = unsafe {
-            VirtualAlloc(
-                ptr::null(),
-                STUBS_SIZE,
-                MEM_RESERVE | MEM_COMMIT,
-                PAGE_EXECUTE_READWRITE,
-            )
-        };
-        MEMORY.store(memory as usize, Ordering::Relaxed);
+    let load = REAL_LOAD.load(Ordering::Acquire);
+    for (user, own) in &mut sessions.users {
+        // SAFETY: the driver's own function, for a session that asked for this and is not destroyed. `load` stored it
+        // before it shared anything.
+        *own = unsafe { mem::transmute::<usize, Session>(load)(*user) } == 0;
     }
-    let offset = stubs
-        .len()
-        .checked_mul(STUB_LEN)
-        .filter(|&offset| offset < STUBS_SIZE)?;
-    let stub = MEMORY
-        .load(Ordering::Relaxed)
-        .checked_add(offset)
-        .filter(|&stub| stub != offset)?;
-    // SAFETY: an unused part of our own memory.
-    unsafe { write_stub(stub, real, swap_session as *const () as usize) };
-    stubs.insert(real, stub);
-    Some(stub)
+    crate::log(format_args!(
+        "dlss: function {id:x} is not known, {} sessions loaded their own settings",
+        sessions.users.iter().filter(|user| user.1).count()
+    ));
 }
 
-/// Continues at `rax` with every argument unchanged, except a session that uses the settings of another.
-#[unsafe(naked)]
-unsafe extern "system" fn swap_session() {
-    naked_asm!(
-        "push rax",
-        "push rdx",
-        "push r8",
-        "push r9",
-        "sub rsp, 0x68",
-        "movaps [rsp + 0x20], xmm0",
-        "movaps [rsp + 0x30], xmm1",
-        "movaps [rsp + 0x40], xmm2",
-        "movaps [rsp + 0x50], xmm3",
-        "call {resolve}",
-        "mov rcx, rax",
-        "movaps xmm0, [rsp + 0x20]",
-        "movaps xmm1, [rsp + 0x30]",
-        "movaps xmm2, [rsp + 0x40]",
-        "movaps xmm3, [rsp + 0x50]",
-        "add rsp, 0x68",
-        "pop r9",
-        "pop r8",
-        "pop rdx",
-        "pop rax",
-        "jmp rax",
-        resolve = sym resolve,
-    );
-}
-
-/// Whether this thread is starting DLSS.
-fn sharing() -> bool {
-    // SAFETY: always works.
-    OWNER.load(Ordering::Acquire) == unsafe { GetCurrentThreadId() }
-}
-
-extern "system" fn resolve(session: usize) -> usize {
-    SESSIONS.resolve(session)
+/// Replaces the functions in `READS`.
+unsafe extern "system" fn read<const N: usize>(
+    session: usize,
+    second: usize,
+    third: usize,
+    fourth: usize,
+    fifth: usize,
+    sixth: usize,
+    seventh: usize,
+    eighth: usize,
+) -> i32 {
+    let mut sessions = sessions();
+    let real = REAL_READS.get(N).map_or(0, |real| real.load(Ordering::Acquire));
+    let (profile, found) = match N {
+        0 => (0, second),
+        2 => (0, third),
+        _ => (second, 0),
+    };
+    let target = sessions.resolve(session, profile);
+    // SAFETY: the driver's own function, with the caller's arguments; `query` stored it before it returned this one.
+    // On success it has written a profile to `found`, if it writes one.
+    unsafe {
+        let status = mem::transmute::<usize, Read>(real)(target, second, third, fourth, fifth, sixth, seventh, eighth);
+        if status == 0 && target != session && found != 0 {
+            let profile = ptr::read_unaligned(found as *const usize);
+            if !sessions.profiles.contains(&profile) {
+                sessions.profiles.push(profile);
+            }
+        }
+        status
+    }
 }
 
 /// Replaces `NvAPI_DRS_LoadSettings`.
 unsafe extern "system" fn load(session: usize) -> i32 {
-    if sharing() && SESSIONS.share(session) {
-        SAVED.fetch_add(1, Ordering::Relaxed);
+    let mut sessions = sessions();
+    // SAFETY: always works.
+    let sharing = sessions.owner == unsafe { GetCurrentThreadId() };
+    if sharing && sessions.share(session) {
         return 0;
     }
-    SESSIONS.forget(session);
+    sessions.forget(session);
     // SAFETY: the driver's own function.
     let status = unsafe { mem::transmute::<usize, Session>(REAL_LOAD.load(Ordering::Acquire))(session) };
-    if status == 0 && sharing() {
-        let _ = SESSIONS
-            .loaded
-            .compare_exchange(0, session, Ordering::AcqRel, Ordering::Acquire);
+    if status == 0 && sharing && sessions.loaded == 0 {
+        sessions.loaded = session;
     }
     status
 }
 
 /// Replaces `NvAPI_DRS_DestroySession`. The session the others use stays until the game exits.
 unsafe extern "system" fn destroy(session: usize) -> i32 {
-    if session != 0 && session == SESSIONS.loaded.load(Ordering::Acquire) {
+    let mut sessions = sessions();
+    if session != 0 && session == sessions.loaded {
         return 0;
     }
-    SESSIONS.forget(session);
+    sessions.forget(session);
     // SAFETY: the driver's own function.
     unsafe { mem::transmute::<usize, Session>(REAL_DESTROY.load(Ordering::Acquire))(session) }
 }
@@ -364,35 +378,26 @@ mod tests {
 
     #[test]
     fn shares_the_first_session() {
-        let sessions = Sessions::new();
+        let mut sessions = Sessions::new();
         assert!(!sessions.share(1), "nothing loaded yet");
-        sessions.loaded.store(1, Ordering::Release);
+        sessions.loaded = 1;
         assert!(!sessions.share(1), "reloading the first one is real");
-        assert!(sessions.share(2));
-        assert_eq!([0, 1, 2, 3].map(|session| sessions.resolve(session)), [0, 1, 1, 3]);
+        assert!(sessions.share(2) && sessions.share(2));
+        assert_eq!([0, 1, 2, 3].map(|session| sessions.resolve(session, 0)), [0, 1, 1, 3]);
         sessions.forget(2);
-        assert_eq!(sessions.resolve(2), 2);
-        for session in 10..26 {
-            assert!(sessions.share(session));
-        }
-        assert!(!sessions.share(26), "full: loads its own");
-        assert!(sessions.share(10), "already shared");
+        assert_eq!(sessions.resolve(2, 0), 2);
     }
 
     #[test]
-    fn stub_keeps_the_other_arguments() {
-        extern "system" fn target(session: usize, x: f64, third: usize, y: f32, fifth: usize, sixth: usize) -> usize {
-            assert_eq!((x, y), (2.5, 4.5));
-            session * 1000 + third * 100 + fifth * 10 + sixth
-        }
-        SESSIONS.loaded.store(7, Ordering::Release);
-        assert!(SESSIONS.share(5));
-        let stub = stub_for(target as *const () as usize).unwrap();
-        assert_eq!(stub_for(target as *const () as usize), Some(stub));
-        // SAFETY: the stub continues at `target`.
-        let call: extern "system" fn(usize, f64, usize, f32, usize, usize) -> usize = unsafe { mem::transmute(stub) };
-        assert_eq!(call(5, 2.5, 3, 4.5, 2, 1), 7321);
-        assert_eq!(call(6, 2.5, 3, 4.5, 2, 1), 6321);
+    fn profiles_stay_with_the_session_they_came_from() {
+        let mut sessions = Sessions::new();
+        sessions.loaded = 1;
+        assert!(sessions.share(2));
+        sessions.profiles.push(10);
+        sessions.stopped = true;
+        sessions.users[0].1 = true;
+        assert_eq!([0, 10, 11].map(|profile| sessions.resolve(2, profile)), [2, 1, 2]);
+        assert!(!sessions.share(3));
     }
 
     /// Changes the export table of a loaded library and restores it.

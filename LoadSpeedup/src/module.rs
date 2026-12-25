@@ -13,8 +13,8 @@
 //! * Triggers among the templates look up their tags in that data bank.
 //!
 //! One long job of step 3 only reads the descriptions of recorded voices, for which it needs the language and the list
-//! of mods. It runs right after localization. Another loads the files of the shaders of materials, for which it needs the
-//! content. It runs right after that.
+//! of mods. It runs right after localization. Another loads the icon atlases, for which it needs the textures in the content.
+//! It runs right after that, and scripts of mods wait for it.
 //!
 //! So the stats job waits in two places, and templates wait for the tags. Of about 130 banks, tags are loaded first, and
 //! the slowest right after. Step 2 starts before step 1: a worker that waits for smaller jobs takes
@@ -55,9 +55,9 @@ const STATS_END: (usize, usize) = (0xee_04b2, 0xee_0980);
 const VOICES: (usize, usize) = (0x18b_7961, 0xf7_b0e0);
 /// Global pointer to the voices.
 const VOICES_POINTER: usize = 0x600_0350;
-const SHADERS: (usize, usize) = (0x18b_c491, 0x3cc_54b0);
-/// Global pointer to the shaders.
-const SHADERS_POINTER: usize = 0x604_a050;
+const ATLASES: (usize, usize) = (0x18b_c491, 0x3cc_54b0);
+/// Global pointer to the icon atlases.
+const ATLASES_POINTER: usize = 0x604_a050;
 /// From the loader to the module, and the list of mods in that.
 const MODULE: [usize; 2] = [0x10, 0x140];
 const MODS: usize = 0x158;
@@ -148,8 +148,8 @@ struct Progress {
     formulas: usize,
     /// Voices read early and not asked for yet.
     voices: bool,
-    /// The same for shaders.
-    shaders: bool,
+    /// The same for icon atlases.
+    atlases: bool,
     order: usize,
 }
 
@@ -167,7 +167,7 @@ impl Progress {
             taken: 0,
             formulas: 0,
             voices: false,
-            shaders: false,
+            atlases: false,
             order: 0,
         }
     }
@@ -229,6 +229,10 @@ pub(crate) unsafe fn install(base: usize, order: Order) -> Result<(), patch::Err
     if std::thread::available_parallelism().map_or(1, usize::from) < CPUS {
         return Err(patch::Error::TooFewCpus);
     }
+    // The game's own option for fewer workers. Too few of them would wait for each other.
+    if std::env::args_os().any(|argument| argument.to_string_lossy().to_lowercase().contains("cpulimit")) {
+        return Err(patch::Error::TooFewCpus);
+    }
     BASE.store(base, Ordering::Relaxed);
     LATE.store(order == Order::Late, Ordering::Relaxed);
     let calls = [
@@ -238,7 +242,7 @@ pub(crate) unsafe fn install(base: usize, order: Order) -> Result<(), patch::Err
         (FORMULAS, formulas),
         (STATS_END, stats_end),
         (VOICES, voices),
-        (SHADERS, shaders),
+        (ATLASES, atlases),
     ]
     .map(|((at, function), replacement)| Redirect {
         at: base.wrapping_add(at),
@@ -440,12 +444,12 @@ unsafe extern "system" fn voices(a: usize, b: usize, c: usize) -> usize {
     unsafe { original(VOICES.1, a, b, c) }
 }
 
-unsafe extern "system" fn shaders(a: usize, b: usize, c: usize) -> usize {
-    if mem::take(&mut progress().shaders) {
+unsafe extern "system" fn atlases(a: usize, b: usize, c: usize) -> usize {
+    if mem::take(&mut progress().atlases) {
         return 0;
     }
     // SAFETY: the game's own call.
-    unsafe { original(SHADERS.1, a, b, c) }
+    unsafe { original(ATLASES.1, a, b, c) }
 }
 
 unsafe extern "system" fn last_bank(a: usize, b: usize, c: usize) -> usize {
@@ -504,13 +508,13 @@ unsafe fn step_2(counted: bool) -> usize {
             original(CONTENT.1, module(loader), 0, 0);
         }
         INSIDE.set(outer);
-        change(|progress| progress.other.done = progress.other.done.wrapping_add(1));
         if part >= 2 {
             // Still in the job, so step 3 waits for this as well.
-            let manager = ptr::read(BASE.load(Ordering::Relaxed).wrapping_add(SHADERS_POINTER) as *const usize);
-            original(SHADERS.1, manager, module(loader), 0);
-            progress().shaders = true;
+            let manager = ptr::read(BASE.load(Ordering::Relaxed).wrapping_add(ATLASES_POINTER) as *const usize);
+            original(ATLASES.1, manager, module(loader), 0);
+            progress().atlases = true;
         }
+        change(|progress| progress.other.done = progress.other.done.wrapping_add(1));
         if part >= 2 && !counted {
             unfinished.fetch_sub(1, Ordering::SeqCst);
         }

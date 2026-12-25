@@ -85,8 +85,10 @@ struct Config {
     short_menu_wait: bool,
     /// Clear only what is needed when a stats line is split.
     stats_clear: bool,
-    /// Search the list of names in the stats faster.
+    /// Search the lists of names and texts in the stats faster.
     stats_search: bool,
+    /// Give the table of parsed formulas in the stats more rows.
+    stats_table: bool,
     /// Do not go through all siblings of a node that has none inside.
     node_search: bool,
     /// Make ASCII letters in paths lower case without a search.
@@ -121,6 +123,7 @@ impl Default for Config {
             short_menu_wait: true,
             stats_clear: true,
             stats_search: true,
+            stats_table: true,
             node_search: true,
             letter_case: true,
             removal_search: false,
@@ -152,6 +155,7 @@ impl Config {
                 "short_menu_wait" => config.short_menu_wait = value != "0",
                 "stats_clear" => config.stats_clear = value != "0",
                 "stats_search" => config.stats_search = value != "0",
+                "stats_table" => config.stats_table = value != "0",
                 "node_search" => config.node_search = value != "0",
                 "letter_case" => config.letter_case = value != "0",
                 "removal_search" => config.removal_search = value == "1",
@@ -257,6 +261,9 @@ unsafe fn start(dll: &Path) {
         if config.stats_search {
             log(format_args!("stats_search: {:?}", stats::install_search(base)));
         }
+        if config.stats_table {
+            log(format_args!("stats_table: {:?}", stats::install_table(base)));
+        }
         if config.node_search {
             log(format_args!("node_search: {:?}", nodes::install(base)));
         }
@@ -316,6 +323,7 @@ mod tests {
             short_menu_wait: false,
             stats_clear: false,
             stats_search: false,
+            stats_table: false,
             node_search: false,
             letter_case: false,
             removal_search: false,

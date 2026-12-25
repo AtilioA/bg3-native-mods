@@ -1,6 +1,6 @@
 """Time the start and a load with whole load orders. Usage: orders.py ROUNDS CASE,... SAVE|- VARIANT... | restore
 
-Cases: `minimal` (no mods, no Script Extender, no other native mods; the Mods folder is empty), `current` (as it is),
+Cases: `minimal` (no mods, no Script Extender, of the native mods only IGMMDisabler; the Mods folder is empty), `current` (as it is),
 `heavy` (ORDER) and `heavier` (the same and EXTRA). Every change is noted in out/orders before it is made. All of it is
 undone at the end, also after errors, and by `restore` after a crash of this script.
 """
@@ -43,7 +43,9 @@ EXTRA_ELSEWHERE = [
     VORTEX / "Tag Framework-6545-1-2-2-3-1754443106/TagFramework.pak",
     run.OUT / "LargerDamageHealTextHigh.pak",
 ]
-NATIVE = ("DWrite.dll", "NativeMods", "FasterKeyboardAndControllerUISwitching.asi", "IGMMDisabler.asi", "LooseOverPak.asi")
+# Not IGMMDisabler: without it the game installs mods from mod.io in the empty folder.
+NATIVE = ("DWrite.dll", "NativeMods", "FasterKeyboardAndControllerUISwitching.asi", "LooseOverPak.asi")
+INSTALLED = run.OUT / "mods-the-game-installed"
 PARKED = ".parked-by-orders"
 
 
@@ -114,7 +116,10 @@ def undo():
         parked = path.with_name(path.name + PARKED)
         if parked.exists():
             if path == run.PAKS and path.exists():
-                path.rmdir()  # ours, and empty
+                for file in path.iterdir():  # ours; the game may have put something there
+                    INSTALLED.mkdir(exist_ok=True)
+                    shutil.move(file, INSTALLED / file.name)
+                path.rmdir()
             for attempt in range(20):  # Windows can keep a DLL locked for a moment after the game is gone
                 try:
                     os.rename(parked, path)

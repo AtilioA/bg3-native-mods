@@ -19,7 +19,7 @@ RVAs as in FINDINGS.md, which has the measurements. The tables below were writte
 | Level load | One long server tick of about 7 serial jobs: `0x755700` 1.6 s, scripts `0x5df420` 1.2, `0x2397190` 0.9, `0x238c7a0` 0.74, `0x2394860` 0.70, `0x402ff80` 0.4. One hot loop so far, `0x3f17d00`, 0.33 s: `removal_search`, no gain measured beyond the spread |
 | End of the load | Streaming with all cores busy, not waiting |
 | Menu shown late | The menu state `0x1849b30` waits at least 0.5 s after everything is ready, and the page `MainMenu.xaml` 0.9 s before its first button: `short_menu_wait`. Left: the empty splash page closes with a 0.3 s animation, only with MinimalMainMenu |
-| Steps of module loading wait for each other | Built: `module_overlap`, 0.9 s. Formulas no longer wait for the two slowest banks, and shaders `0x3cc54b0` follow the content. Left in the last step: client thread about 0.4 s |
+| Steps of module loading wait for each other | Built: `module_overlap`, 0.9 s. Formulas no longer wait for the two slowest banks, and the icon atlases `0x3cc54b0` (earlier called shaders) follow the content. Left in the last step: client thread about 0.4 s |
 | First start or load after a restart of the PC | Built for the load: `read_ahead`, 19.4 to 17.0 s. Left: 0.7 s of the start |
 | Before module loading | Menu XAML on the UI thread about 0.8 s. First 1.2 s: Script Extender's pattern search holds the loader lock; a faster search is on `perf/pattern-scan` of bg3se, 0.8 s |
 | All saves are read during `Init` (`0x17d1d70` from `0x1847cd1`, 0.29 s for 426 saves), and again in the menu | Not built: without the first one, the Continue button would appear late |
