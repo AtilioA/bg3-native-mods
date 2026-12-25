@@ -29,7 +29,7 @@ const OSIRIS: usize = 0x10;
 /// Compiled stories to keep, about 32 MB each: one for every set of mods in use.
 const KEEP: usize = 3;
 /// Changes when the format of the cache changes.
-const VERSION: &[u8] = b"LoadSpeedup story 1";
+const VERSION: &[u8] = b"LoadSpeedup story 2";
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 
