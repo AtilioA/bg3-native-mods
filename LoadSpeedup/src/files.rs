@@ -78,8 +78,10 @@ fn plain(name: &[u16]) -> Option<String> {
 fn only_read(folder: &[u16]) -> bool {
     let folder = String::from_utf16_lossy(folder).to_ascii_lowercase().replace('/', "\\");
     folder.rsplit_once("\\data\\").is_some_and(|(_, inside)| {
-        let first = inside.split('\\').next();
+        let mut parts = inside.split('\\');
+        let first = parts.next();
         first.is_some_and(|first| ["public", "mods", "generated", "localization"].contains(&first))
+            && !parts.any(|part| part == "..")
     })
 }
 

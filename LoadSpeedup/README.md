@@ -15,13 +15,13 @@ The first load after the installation or after a change of story scripts takes a
 
 With the game closed, put `LoadSpeedup.dll` in the game's `bin` folder as `LoadSpeedup.asi` (needs Ultimate ASI Loader), and copy [`LoadSpeedup.ini`](LoadSpeedup.ini) next to it.
 
-The ini has one switch per change. Everything is on by default except `removal_search` and `module_overlap`, also without the ini. To turn a change off, set it to `0`. To uninstall, delete both files and `%LOCALAPPDATA%\BG3LoadSpeedup`. `LoadSpeedup.log` shows which switches took effect.
+The ini has one switch per change. The last four in the ini are off by default: they are faster, but something could go wrong that is rare and hard to notice. To turn a change off, set it to `0`. To uninstall, delete both files and `%LOCALAPPDATA%\BG3LoadSpeedup`. `LoadSpeedup.log` shows which switches took effect.
 
 ## Switches
 
 | Switch | What it does |
 |---|---|
-| `workers` | Limit of each worker pool, 6-24. The game uses 6; `0` keeps that. It never uses more than the CPU has cores, minus 3 |
+| `workers` | Limit of each worker pool, 6-16. The game uses 6; `0` keeps that. It never uses more than the CPU has cores, minus 3 |
 | `missing_folders` | For the data folders inside the game's `Data`, remembers for 1 second which ones do not exist and which files the others contain, instead of asking Windows for every file |
 | `keep_paks` | Keeps one view of each pak, instead of one map and unmap per file, and keeps paks open that the game reopens for each file. They stay open until the game exits, so a pak cannot be replaced or deleted while the game runs |
 | `uncap` | The game runs 30 ticks per second, also while a loading step only waits for ticks. This allows up to 500 during those steps, then goes back to the previous limit. `server` or `client` lifts only one |

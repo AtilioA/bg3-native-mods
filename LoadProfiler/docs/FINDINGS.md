@@ -207,3 +207,46 @@ Idea, not built: `read_ahead`. Note the pak ranges read during one start and one
 | 1000 | 6.17-6.46 us per file | 1.04-1.14 |
 
 With 234 paks that is too little to see in the boot time. Not timed in the game.
+
+## Session K: many mods, `node_search`, save safety
+
+### More stats, templates and paks
+
+`tools/scale.py`, start to the main menu, medians of 3. "With" has all switches of that day, including `module_overlap`.
+
+| Added | Without | With |
+|---|---|---|
+| Nothing (46 mods) | 20.53 | 11.23 |
+| 20,000 stats | 23.53 | 12.31 |
+| 750 paks that are not enabled | 26.19 | 13.93 |
+| 20,000 stats and 50,000 templates | 58.43 | 51.85, with `node_search` 12.14 |
+
+- LSF files are lists of nodes. To look inside a node that has nothing inside, the game walks all siblings after it (`0x40fb84a`). That grows with the square of the number of templates in a file. `node_search` stops at the first one. In 45,793 LSF files with 7.25 million links, all siblings share one parent.
+- `removal_search` gave nothing beyond the spread again (4 runs each).
+
+### Removed: `bigger_tables`
+
+The game finds the templates of a folder in a table with 37 slots (`0x3f80572`) and stats in one with 13 (`0xed8262`).
+
+- Templates: the game numbers them (`template+0x1c`) in the order of the slots. More slots change the numbers, so they may no longer match another player's game. Do not change that table.
+- Stats alone: 12.57 s without, 12.37 s with it, in the case with 20,000 stats and 50,000 templates. That is within the spread.
+
+### `story_cache` and saves
+
+- An earlier version did not return the compiler's result. The game skips loading the story if it is 0. Fixed; `VERSION` 2.
+- After the compile the game deletes the `COsiris` object, makes a new one (`0x3821490`) and loads the file into it. `COsiris::Load` clears all data first. Only the file is left of the compile.
+- Two compiles of the same source differ only in the date in the header (bytes 32-38). The game does not read it: the check before the merge (`0x2aaea10`) returns the game version in the save.
+
+### The same save, loaded with and without the mod
+
+Two loads each, exported by Lua on the server right after `Running`: 7,986 story databases with 35,118 rows, and 20,960 entities with their component names and about 45 components of characters and items. Loads with the mod differ from loads without it only where two loads without it differ as well:
+
+- 3 databases with handles of looping effects
+- random UUIDs of functors, handles of boost sources
+- `LockDC` of 3 locks: never initialised by the game, a random number on every load
+
+In the main menu, 117,000 entries (stats, static data, tables, templates) are the same with `node_search` too.
+
+Not checked: saves made with the mod and loaded without it, hours of play, visuals, other saves.
+
+Exporting `Ext.Resource.GetAll` for every type crashes Script Extender, also with every switch off.

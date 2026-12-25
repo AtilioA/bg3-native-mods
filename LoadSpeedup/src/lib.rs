@@ -57,7 +57,7 @@ fn log(text: fmt::Arguments<'_>) {
 #[derive(Debug, PartialEq, Eq)]
 #[expect(clippy::struct_excessive_bools, reason = "independent switches")]
 struct Config {
-    /// Upper limit for each worker pool; the game uses 6.
+    /// Upper limit for each worker pool; the game uses 6 and has room for 16.
     workers: Option<u8>,
     /// Remember folders that do not exist, instead of asking Windows for every file in them.
     missing_folders: bool,
@@ -106,7 +106,7 @@ impl Default for Config {
                 client: true,
             },
             story_cache: true,
-            pak_lookup: true,
+            pak_lookup: false,
             pak_lookup_check: false,
             dlss_thread: true,
             strings: true,
@@ -117,7 +117,7 @@ impl Default for Config {
             node_search: true,
             removal_search: false,
             module_overlap: Order::Normal,
-            one_script_setup: true,
+            one_script_setup: false,
             script_cleanup: true,
         }
     }
@@ -130,7 +130,7 @@ impl Config {
         for (name, value) in text.lines().filter_map(|line| line.split_once('=')) {
             let value = value.trim();
             match name.trim() {
-                "workers" => config.workers = value.parse().ok().filter(|count| (6..=24).contains(count)),
+                "workers" => config.workers = value.parse().ok().filter(|count| (6..=16).contains(count)),
                 "missing_folders" => config.missing_folders = value != "0",
                 "keep_paks" => config.keep_paks = value != "0",
                 "pak_lookup" => {

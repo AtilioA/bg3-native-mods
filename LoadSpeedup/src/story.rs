@@ -8,7 +8,8 @@ use std::{
     ffi::OsString,
     fs, io,
     os::windows::ffi::OsStringExt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
+    process,
     sync::atomic::{AtomicUsize, Ordering},
     time::{Instant, SystemTime},
 };
@@ -33,7 +34,7 @@ const OSIRIS: usize = 0x10;
 /// Compiled stories to keep, about 32 MB each: one for every set of mods in use.
 const KEEP: usize = 3;
 /// Changes when the format of the cache changes.
-const VERSION: &[u8] = b"LoadSpeedup story 2";
+const VERSION: &[u8] = b"LoadSpeedup story 3";
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 
@@ -111,11 +112,11 @@ fn restore(folder: &Path, key: &blake3::Hash, target: &Path) -> io::Result<bool>
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
-    // The last 32 bytes are the hash of the rest.
+    // The last 32 bytes are the hash of the rest, with the key, so a story of other mods never passes.
     let Some((story, hash)) = kept.split_last_chunk::<32>() else {
         return Ok(false);
     };
-    if blake3::hash(story) != *hash {
+    if blake3::keyed_hash(key.as_bytes(), story) != *hash {
         return Ok(false);
     }
     fs::write(target, story)?;
@@ -132,10 +133,11 @@ fn keep(folder: &Path, key: &blake3::Hash, compiled: &Path) -> io::Result<()> {
     if !story.starts_with(b"\0Osiris save file") {
         return Err(io::Error::other("not a compiled story"));
     }
-    let hash = blake3::hash(&story);
+    let hash = blake3::keyed_hash(key.as_bytes(), &story);
     story.extend_from_slice(hash.as_bytes());
     fs::create_dir_all(folder)?;
-    let partial = folder.join("partial");
+    // Another game may be running.
+    let partial = folder.join(format!("partial-{}", process::id()));
     fs::write(&partial, story)?;
     fs::rename(partial, folder.join(format!("{key}.osi")))?;
     let mut kept: Vec<_> = fs::read_dir(folder)?
@@ -190,6 +192,12 @@ fn cached(folder: &Path, source: &Path, compiler: [u32; 2], original: impl FnOnc
     result
 }
 
+/// Whether the path goes through the `Temp` folder of the user's game data.
+fn in_game_temp(path: &Path) -> bool {
+    let parts: Vec<_> = path.components().map(Component::as_os_str).collect();
+    parts.windows(2).any(|pair| *pair == ["Baldur's Gate 3", "Temp"])
+}
+
 unsafe extern "system" fn compile(story: *const c_void, source: *const c_void, log: *const c_void) -> u8 {
     let function = BASE.load(Ordering::Relaxed).wrapping_add(COMPILE);
     // SAFETY: the unmodified function of the supported build, with the game's arguments.
@@ -197,7 +205,7 @@ unsafe extern "system" fn compile(story: *const c_void, source: *const c_void, l
     // SAFETY: the first argument is a story, the second a string.
     let (osiris, source) = unsafe { (ptr::read(story.byte_add(OSIRIS).cast::<usize>()), read_path(source)) };
     // The same function also builds stories for mod authors. There the result stays in use, so leave it alone.
-    let for_loading = source.components().any(|part| part.as_os_str() == "Temp");
+    let for_loading = in_game_temp(&source);
     match (osiris, for_loading, osiris_build(), env::var_os("LOCALAPPDATA")) {
         (1.., true, Some(compiler), Some(root)) => {
             cached(&Path::new(&root).join("BG3LoadSpeedup"), &source, compiler, original)
@@ -209,7 +217,7 @@ unsafe extern "system" fn compile(story: *const c_void, source: *const c_void, l
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::Cell, process, thread, time::Duration};
+    use std::{cell::Cell, thread, time::Duration};
 
     #[test]
     fn compiles_once_per_source() {
@@ -251,6 +259,12 @@ mod tests {
             assert!(load(text, 1, true, false));
         }
         assert_eq!(fs::read_dir(&folder).unwrap().count(), KEEP);
+        let [d, e] = ["d", "e"].map(|text| {
+            fs::write(&source, text).unwrap();
+            folder.join(format!("{}.osi", key(&source, [1, 0]).unwrap()))
+        });
+        fs::copy(d, e).unwrap();
+        assert!(load("e", 1, true, false), "a story of other mods is not used");
         assert!(!load("e", 1, true, false));
         for entry in fs::read_dir(&folder).unwrap() {
             let path = entry.unwrap().path();
