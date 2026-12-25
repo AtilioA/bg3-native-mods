@@ -25,7 +25,8 @@ RVAs as in FINDINGS.md, which has the measurements. The tables below were writte
 | All saves are read during `Init` (`0x17d1d70` from `0x1847cd1`, 0.29 s for 426 saves), and again in the menu | Not built: without the first one, the Continue button would appear late |
 | Many templates | Built: `node_search`. 50,000 templates: start 51.9 to 12.1 s |
 | Surfaces: linear search per tile at the end of a load (`0x1be5cce`, `0x1be5ee5`) | Built, no gain in 4 loads each, removed |
-| Small tables of templates and stats | Built, measured, removed: FINDINGS session K |
+| Small tables of templates and stats | Stats: built, `stats_table`. Templates: do not, FINDINGS session K |
+| Stats of many mods, one thread | Built: `stats_table`, `stats_search`, 1.4 s with 119 mods. Left there: scripts of mods in `StatsLoaded` 1-2 s, UI of UI mods 1 s before the menu, step `0x755d60` 1 s, in which `0xef0a40` and `0xf05f10` copy a whole array for each new entry (at most 0.3 s) |
 | Story generated and merged again for each load (`0x2aac6e0` 0.50 s, `0x2aac030` 1.34 s) | Skipping it when nothing changed could save 1.5-1.8 s. Not built: a mistake there ends up in the save |
 | Paks opened per file (`0x4141060`) | 0.25-0.32 s in LoadLevel. Not looked into |
 | Allocator (X2) | About 5% of the time. Ruled out |

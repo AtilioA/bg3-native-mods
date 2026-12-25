@@ -233,7 +233,7 @@ With 234 paks that is too little to see in the boot time. Not timed in the game.
 The game finds the templates of a folder in a table with 37 slots (`0x3f80572`) and stats in one with 13 (`0xed8262`).
 
 - Templates: the game numbers them (`template+0x1c`) in the order of the slots. More slots change the numbers, so they may no longer match another player's game. Do not change that table.
-- Stats alone: 12.57 s without, 12.37 s with it, in the case with 20,000 stats and 50,000 templates. That is within the spread.
+- Stats alone: 12.57 s without, 12.37 s with it, in the case with 20,000 stats and 50,000 templates. That is within the spread. With 119 real mods it does matter: session L, `stats_table`.
 
 ### `story_cache` and saves
 
@@ -290,3 +290,33 @@ The build before it (`beb4fb5`, `dlss_thread` on), medians of 5: start 20.02 to 
 Start with the mod and more mods, medians of 3: none 10.84 s, 20,000 stats 12.34, these and 50,000 templates 12.18, 750 paks 13.61.
 
 Exporting `Ext.Resource.GetAll` for every type crashes Script Extender, also with every switch off.
+
+## Session L: load orders, 2026-12-25
+
+`tools/orders.py`, build `eeb6204`, 7 runs each, alternating, all switches of the ini against all off. Every run is in `LoadSpeedup/docs/runs.jsonl`. No run failed.
+
+| Load order | Start without | with | Load without | with |
+|---|---|---|---|---|
+| No mods, no Script Extender | 26.06 (25.74-26.84) | 6.87 (6.77-10.43) | 23.88 (21.60-25.58) | 14.91 (14.28-15.12) |
+| 45 mods | 20.12 (20.01-20.29) | 10.31 (10.10-11.79) | 29.76 (28.62-31.12) | 15.33 (15.21-16.23) |
+| 119 mods | 27.49 (27.26-29.42) | 14.15 (14.06-14.60) | 35.18 (31.84-36.04) | 18.86 (18.68-19.96) |
+
+- `modsettings.lsx` lists one entry more: the game itself.
+- Without mods the menu loads its 3D scene and waits about 14 s for its textures. MinimalMainMenu removes it in the other two; it works from the Mods folder without being listed.
+- The first button of the menu, which these times do not include: about 1.75 s after the menu is ready without the mod, 0.6-0.95 s with it, from frames of the window.
+
+### What took long with 119 mods
+
+One thread reads the stats. 44 % of its samples while reading were in the walk of one table (`0xee0664`, `0xee30e4`), which the game makes with 13 rows; 24 % while parsing formulas were in a search over texts (`0x410f6e0` from `0x102ea5a`), 15 % in another (`0xee4a40`). `stats_table` and `stats_search`: menu after 15.6-16.1 s before, 14.3 s after (3 and 2 runs).
+
+`stats_table` does not have the problem of the table of templates: nothing goes through the rows, the order comes from a list beside the table (`+0x3d8`).
+
+### Checks of this build
+
+- Data in the menu, same comparison as in session K. 45 mods: 117,000 entries, also with `module_overlap=late`. 119 mods: 179,372. All the same but one: `ParameterValue` of a `ScriptMaterialParameterOverride`, which the game never sets. Compared before the last change, which is only in `nvidia.rs`.
+- DLSS and DLAA selected: settings kept with and without `dlss_settings`, also before that last change.
+- 40 starts of 9 s with all switches and 40 with none, alternating, before the stats changes: no crash.
+
+### Failures while starting
+
+Two more crashes in the heap, both 4-6 s after the start, in a thread that was just starting: 07:36 (`c0000374`) with the first version of `dlss_settings`, 07:59 (`c0000005`) with 119 mods while a sampler suspended all threads. The cause is not known. The same error came with all switches off (12-24, 23:05) and before the mod (12-12, 12-13).

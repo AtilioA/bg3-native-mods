@@ -1,33 +1,41 @@
-"""Draw the charts in docs/: speedup, speedup-minimal(-dark), mods(-dark), stages, and fixes.
+"""Draw the charts in docs/.
 
 Run with: uv run --no-project --with matplotlib python tools/graph.py
 
-Seconds, medians. The measurements are described in LoadProfiler/docs/FINDINGS.md.
+`speedup`, `start-minimal`, `load-minimal` and `stages` come from docs/runs.jsonl, written by LoadProfiler/tools/run.py
+and measured with LoadProfiler/tools/orders.py. The other numbers are described in LoadProfiler/docs/FINDINGS.md.
 """
 
+import json
 import pathlib
+import statistics
 
 import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-# Without and with the mod, 5 runs each, alternating (LoadProfiler/tools/ab.py).
-START = (19.93, 12.63)
-LOAD = (29.86, 16.25)
-# Start with generated mods, 3 runs each (LoadProfiler/tools/scale.py). With and without come from different sessions.
+DOCS = pathlib.Path(__file__).parent.parent / "docs"
+# Case in runs.jsonl, and name.
+ORDERS = [("minimal", "No other mods"), ("current", "45 mods"), ("heavy", "119 mods")]
+# Name, side and state where the stage starts. The last one ends at the end of the start or load.
+START_STAGES = [
+    ("Before game data", None, None),
+    ("Game data", "client", "LoadModule"),
+    ("Main menu", "client", "LoadMenu"),
+]
+LOAD_STAGES = [
+    ("Unload", "client", "StartServer"),
+    ("Session and story", "server", "LoadSession"),
+    ("Build the level", "server", "LoadLevel"),
+    ("Textures and last steps", "server", "Sync"),
+]
+# Start with generated mods, 3 runs each (LoadProfiler/tools/scale.py), with a version before `stats_table`. With and
+# without come from different sessions.
 START_MODS = (20.53, 12.50)
 START_STATS = (23.53, 13.38)
 START_PAKS = (26.19, 14.96)
 START_TEMPLATES = (58.43, 13.37)
-# Time per stage in the runs of START and LOAD: name, without, with.
-START_STAGES = [("Before game data", 7.19, 7.00), ("Game data", 10.16, 4.01), ("Main menu", 2.58, 1.62)]
-LOAD_STAGES = [
-    ("Unload", 2.83, 1.75),
-    ("Session and story", 9.18, 4.57),
-    ("Build the level", 7.87, 6.36),
-    ("Textures and last steps", 9.98, 3.57),
-]
 # What each fix saves: name, detail, seconds, "start" or "load", and whether it was timed with and without it.
 FIXES = [
     ("No tick limit while loading", "uncap", 4.3, "load", False),
@@ -35,17 +43,16 @@ FIXES = [
     ("Do not wait for background textures", "skip_textures", 3.8, "load", True),
     ("Read files ahead, first load after a restart", "read_ahead", 2.4, "load", True),
     ("Set up scripts once (off by default)", "one_script_setup", 1.1, "load", False),
-    ("DLSS in the background (off by default)", "dlss_thread", 1.5, "start", True),
+    ("Load the driver settings for DLSS once", "dlss_settings", 1.4, "start", True),
     ("Faster name lookup", "strings", 1.0, "start", False),
     ("More workers, fewer file operations", "workers, keep_paks, missing_folders", 1.8, "start", True),
     ("Skip paks without the folder", "pak_lookup", 1.2, "start", True),
     ("Load game data in parallel", "module_overlap", 1.0, "start", True),
-    ("Faster stats search and file lists", "stats_search and others", 0.5, "start", True),
+    ("Faster stats search and file lists", "stats_search and others, 1.4 s more with 119 mods", 0.5, "start", True),
     ("Show the menu sooner", "short_menu_wait", 0.4, "start", True),
 ]
 BACKGROUND, TEXT, MUTED, OLD, NEW = "#14161b", "#f2efe8", "#9a9ca5", "#5b606e", "#e0a84a"
 SECOND = "#5fa8d3"
-DOCS = pathlib.Path(__file__).parent.parent / "docs"
 
 
 def page(height, title, subtitle, note, legend, axes_box):
@@ -72,58 +79,88 @@ def save(figure, name):
     plt.close(figure)
 
 
-def draw_overview():
-    rows = [
-        ("Start to main menu", "46 mods", START),
-        ("Load a save", "", LOAD),
-        ("Start with 750 more paks", "", START_PAKS),
-        ("Start with 20,000 more stats", "", START_STATS),
-        ("Start with 50,000 more templates", "and the 20,000 stats", START_TEMPLATES),
+def read_runs():
+    """Runs by load order and variant (`on` or `off`)."""
+    runs = {}
+    for line in (DOCS / "runs.jsonl").read_text(encoding="utf-8").splitlines():
+        run = json.loads(line)
+        assert not run.get("error"), run
+        case, variant = run["label"].removeprefix("order ").split("|")
+        runs.setdefault((case, variant), []).append(run)
+    return runs
+
+
+def medians(runs, case, what):
+    """Seconds without and with the mod."""
+    return tuple(statistics.median(run[what] for run in runs[case, variant]) for variant in ("off", "on"))
+
+
+def stage_times(run, stages, end):
+    """Seconds per stage. A state can appear in the start and in the load; the load has the last one."""
+    starts = [
+        max((time for time, *state in run["states"] if state == [side, name] and time < end), default=0) for _, side, name in stages
     ]
+    return [after - before for before, after in zip(starts, [*starts[1:], end], strict=True)]
+
+
+def draw_overview(runs):
+    count = {len(group) for group in runs.values()}
     note = (
-        "One PC, one save, 234 paks installed, files already in the Windows cache. Medians of 5 runs each, 3 with extra mods.\n"
-        "The extra stats, templates and paks are generated for the test: more than most mod lists have."
+        f"One PC, one save, files already in the Windows cache. Medians of {' or '.join(map(str, sorted(count)))} runs each, alternating.\n"
+        "Without other mods the menu loads its 3D scene, which takes long. The two mod lists have a mod that removes it.\n"
+        "The times end when the menu or the level is ready. After that, the first menu button also appears about 1 s sooner."
     )
     legend = [("Without the mod", {"color": OLD}), ("With the mod", {"color": NEW})]
     figure, axes = page(
-        9.4, "Baldur's Gate 3: starting the game and loading a save", "Shorter is better.", note, legend, [0.31, 0.11, 0.60, 0.70]
+        11.2, "Baldur's Gate 3: starting the game and loading a save", "Shorter is better.", note, legend, [0.19, 0.09, 0.72, 0.75]
     )
-    for i, (title, detail, (old, new)) in enumerate(rows):
-        print(f"{title}: {old:.1f} -> {new:.1f} s, {old / new:.1f}x")
-        y = -i * 1.25
-        axes.barh(y + 0.21, old, 0.36, color=OLD)
-        axes.barh(y - 0.21, new, 0.36, color=NEW)
-        axes.text(old + 0.6, y + 0.21, f"{old:.1f} s", va="center", color=MUTED, fontsize=14)
-        axes.text(new + 0.6, y - 0.21, f"{new:.1f} s", va="center", color=TEXT, fontsize=15, weight="bold")
-        axes.text(new + 7, y - 0.21, f"{old / new:.1f}× faster", va="center", color=NEW, fontsize=14, weight="bold")
-        axes.text(-1, y + (0.13 if detail else 0), title, ha="right", va="center", color=TEXT, fontsize=14.5)
-        axes.text(-1, y - 0.17, detail, ha="right", va="center", color=MUTED, fontsize=11.5)
-    axes.set_xlim(0, 66)
-    axes.set_ylim(-5.5, 0.5)
+    longest = max(run[what] for group in runs.values() for run in group for what in ("menu", "load"))
+    y = 0
+    for heading, what in (("Start to main menu", "menu"), ("Load a save", "load")):
+        axes.text(0, y + 0.72, heading, color=TEXT, fontsize=16, weight="bold", va="center")
+        for case, name in ORDERS:
+            old, new = medians(runs, case, what)
+            print(f"{heading}, {case}: {old:.1f} -> {new:.1f} s, {old / new:.1f}x")
+            axes.barh(y + 0.21, old, 0.36, color=OLD)
+            axes.barh(y - 0.21, new, 0.36, color=NEW)
+            axes.text(old + 0.4, y + 0.21, f"{old:.1f} s", va="center", color=MUTED, fontsize=14)
+            axes.text(new + 0.4, y - 0.21, f"{new:.1f} s", va="center", color=TEXT, fontsize=15, weight="bold")
+            axes.text(new + 4, y - 0.21, f"{old / new:.1f}× faster", va="center", color=NEW, fontsize=14, weight="bold")
+            axes.text(-0.6, y, name, ha="right", va="center", color=TEXT, fontsize=14.5)
+            y -= 1.25
+        y -= 0.75
+    axes.set_xlim(0, longest * 1.08)
+    axes.set_ylim(y + 1.4, 1)
     save(figure, "speedup.png")
 
 
-def draw_stages():
+def draw_stages(runs):
     note = (
-        "Medians. Building the level is real work on one processor core, spread over hundreds of functions, so it hardly changes.\n"
+        "Medians per stage. Building the level is real work on one processor core, spread over hundreds of functions, so it hardly changes.\n"
         "Most of what is gone elsewhere was waiting, or work the game did twice."
     )
     figure, axes = page(
-        8.2, "Where the time goes", "Seconds per stage, without and with the mod.", note, [], [0.17, 0.13, 0.78, 0.70]
+        8.2, "Where the time goes", "Seconds per stage with 45 mods, without and with the mod.", note, [], [0.17, 0.13, 0.78, 0.70]
     )
     colors = ["#4f7cac", "#c9803f", "#7a9e5f", "#a5668b"]
     y = 0
-    for title, stages, totals in (("Start", START_STAGES, START), ("Load a save", LOAD_STAGES, LOAD)):
-        for column, name in ((1, "Without"), (2, "With the mod")):
+    for title, stages, what in (("Start", START_STAGES, "menu"), ("Load a save", LOAD_STAGES, "load")):
+        for variant, name in (("off", "Without"), ("on", "With the mod")):
+            group = runs["current", variant]
+            # The load ends when the client runs, the last state.
+            ends = [run["menu"] if what == "menu" else run["states"][-1][0] for run in group]
+            rows = [stage_times(run, stages, end) for run, end in zip(group, ends, strict=True)]
             left = 0
-            for (stage, *_), seconds, color in zip(stages, [s[column] for s in stages], colors, strict=False):
+            for (stage, *_), values, color in zip(stages, zip(*rows, strict=True), colors, strict=False):
+                seconds = statistics.median(values)
                 axes.barh(y, seconds, 0.62, left=left, color=color, edgecolor=BACKGROUND, linewidth=2)
                 if seconds > 0.9:
                     axes.text(left + seconds / 2, y, f"{seconds:.1f}", ha="center", va="center", color="white", fontsize=13)
-                if column == 1:
+                if variant == "off":
                     axes.text(left + 0.1, y + 0.43, stage, color=color, fontsize=12.5, weight="bold", va="bottom")
                 left += seconds
-            axes.text(left + 0.3, y, f"{totals[column - 1]:.1f} s", va="center", color=TEXT, fontsize=15, weight="bold")
+            total = statistics.median(run[what] for run in group)
+            axes.text(left + 0.3, y, f"{total:.1f} s", va="center", color=TEXT, fontsize=15, weight="bold")
             axes.text(-0.3, y, name, ha="right", va="center", color=TEXT, fontsize=14)
             y -= 0.8
         axes.text(-4.9, y + 2.05, title, color=TEXT, fontsize=16, weight="bold", va="bottom")
@@ -136,7 +173,7 @@ def draw_stages():
 def draw_fixes():
     note = (
         "Solid: timed with and without it. Striped: estimated from other timings or a profile. Do not add them up: some overlap.\n"
-        "node_search is not here: with 50,000 more templates it saves about 40 s at the start, with 46 mods about 0.3 s per load."
+        "node_search is not here: with 50,000 more templates it saves about 40 s at the start, with 45 mods about 0.3 s per load."
     )
     legend = [
         ("Loading a save", {"color": NEW}),
@@ -144,7 +181,7 @@ def draw_fixes():
         ("Estimated", {"facecolor": BACKGROUND, "edgecolor": MUTED, "hatch": "////"}),
     ]
     figure, axes = page(
-        9.9, "What each fix saves", "Seconds saved with 46 mods. Longer is better.", note, legend, [0.42, 0.10, 0.53, 0.70]
+        9.9, "What each fix saves", "Seconds saved with 45 mods. Longer is better.", note, legend, [0.42, 0.10, 0.53, 0.70]
     )
     for i, (title, detail, seconds, kind, timed) in enumerate(FIXES):
         y = -i - (0.35 if kind == "start" else 0)
@@ -195,14 +232,16 @@ def draw_minimal(name, title, rows, *, dark):
 
 
 def main():
-    draw_overview()
-    draw_stages()
+    runs = read_runs()
+    draw_overview(runs)
+    draw_stages(runs)
     draw_fixes()
     for dark, end in ((False, ".png"), (True, "-dark.png")):
-        rows = [("Start to\nmain menu", START), ("Load\na save", LOAD)]
-        draw_minimal("speedup-minimal" + end, "Loading times", rows, dark=dark)
+        for name, title, what in (("start", "Start to main menu", "menu"), ("load", "Load a save", "load")):
+            rows = [(order, medians(runs, case, what)) for case, order in ORDERS]
+            draw_minimal(f"{name}-minimal{end}", title, rows, dark=dark)
         rows = [
-            ("46 mods", START_MODS),
+            ("45 mods", START_MODS),
             ("+20,000\nstats", START_STATS),
             ("+750\npaks", START_PAKS),
             ("+50,000\ntemplates", START_TEMPLATES),

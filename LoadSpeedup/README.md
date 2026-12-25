@@ -2,12 +2,17 @@
 
 Native mod for Baldur's Gate 3 that shortens starting the game and loading saves. Only for `bg3_dx11.exe` 4.78.54.485. On any other version, and with `bg3.exe` (Vulkan), it does nothing.
 
-Measured on one PC with 46 active mods and MinimalMainMenu, 5 runs each, medians, with the switches as in the ini:
+Measured on one PC, medians of 7 runs each, with the switches as in the ini:
 
-| | Without | With |
+| | Start until the main menu | Load a save from the menu |
 |---|---|---|
-| Start until the main menu | 19.9 s | 12.6 s |
-| Load a save from the menu | 29.8 s | 16.3 s |
+| No other mods | 26.1 s, with the mod **6.9 s** | 23.9 s, with the mod **14.9 s** |
+| 45 mods | 20.1 s, with the mod **10.3 s** | 29.8 s, with the mod **15.3 s** |
+| 119 mods | 27.5 s, with the mod **14.2 s** | 35.2 s, with the mod **18.9 s** |
+
+![Chart of these times](docs/speedup.png)
+
+Without other mods the menu loads its 3D scene. MinimalMainMenu, in both mod lists, removes it. Once the menu is ready, its first button also appears about 1 s sooner. More charts and all runs are in [docs](docs).
 
 The first load after the installation or after a change of story scripts takes about 4 s longer, because the story has to be compiled.
 
