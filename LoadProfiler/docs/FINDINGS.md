@@ -261,6 +261,7 @@ Not checked: hours of play, visuals, other saves.
 | Crash, heap damaged (`c0000374`), 23:05 | **all off** | Same error as on 12-12 and 12-13, before the mod |
 
 - 35 rounds of starts to `LoadModule`, alternating: all off 34 of 35, on 35 of 35, on without `dlss_thread` 35 of 35. So the PC has a crash the switches do not cause. The hangs are not explained, and all of them had `dlss_thread` on.
+- Open, reported by the UI switching thread: 3 of 3 DX11 starts with the installed build (21:39, switches of the ini, including `one_script_setup` and `dlss_thread`) did not get Script Extender's debugger ready in 90-240 s. With all switches off it did, after about 193 s. `LoadSpeedup.log` ended after `script_cleanup: at the normal rate`, which is also where it ends in healthy starts to the menu. The normal period there was 16666 us, in all our runs 33333. To do: start with a period of 16666, and look at the screen or the client state to tell a hang from a slow debugger.
 - Page heap (`NtGlobalFlag` set by a debugger at the start): no bad access in 12 starts with the mod and 11 without.
 - Next time: `MiniDumpWriteDump` with full memory, or the stacks of waiting threads can be missing.
 
