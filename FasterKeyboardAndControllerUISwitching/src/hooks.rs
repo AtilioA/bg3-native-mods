@@ -12,19 +12,22 @@ use core::{
     ptr,
 };
 use std::{
+    collections::BTreeSet,
     sync::{
         Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use crate::{
     cache::{GAMEPAD, Key, StyleCache},
+    config::Config,
     doc::{CachedDoc, Checkout, DocCache, DocKind, DocStorage},
     game::{self, Build, game_ui, settings, tooltips, xaml_doc},
     log,
     patch::{self, Redirect},
+    preparse::{Coordinator, RawUri, WorkerFns},
     scan::{InlineUri, RecordedDependency, ScanCache, uri_key},
     xaml,
 };
@@ -46,6 +49,8 @@ static GAME: OnceLock<Game> = OnceLock::new();
 static CACHE: Mutex<StyleCache<Styles>> = Mutex::new(StyleCache::new());
 static SCANS: Mutex<ScanCache> = Mutex::new(ScanCache::new());
 static DOCS: Mutex<DocCache<CachedDoc>> = Mutex::new(DocCache::new());
+/// Pages found intact since the UI files were last read again. Mods name the same pages many times.
+static INTACT_PAGES: Mutex<BTreeSet<Box<[u8]>>> = Mutex::new(BTreeSet::new());
 static PAGES_QUICK: AtomicU32 = AtomicU32::new(0);
 static PAGES_FULL: AtomicU32 = AtomicU32::new(0);
 static SCANS_REPLAYED: AtomicU32 = AtomicU32::new(0);
@@ -55,6 +60,10 @@ static DOCS_PARSED: AtomicU32 = AtomicU32::new(0);
 static STYLE_DOCS_REUSED: AtomicU32 = AtomicU32::new(0);
 static STYLE_DOCS_PARSED: AtomicU32 = AtomicU32::new(0);
 static HAS_STYLE_DOCS: AtomicBool = AtomicBool::new(false);
+static CONFIG: OnceLock<Config> = OnceLock::new();
+
+/// How long the UI must be unchanged before the styles of the other interface are prepared.
+const PREPARE_AFTER: Duration = Duration::from_secs(2);
 
 /// Pending cached document handoff from `parse_xaml_text` to `build_xaml_objects` for one `LoadXaml` frame.
 struct ActiveDoc {
@@ -76,6 +85,15 @@ thread_local! {
     static RESTORING: Cell<bool> = const { Cell::new(false) };
     /// Stack of active `LoadXaml` calls currently holding a checked-out cached document.
     static ACTIVE_DOCS: RefCell<Vec<ActiveDoc>> = const { RefCell::new(Vec::new()) };
+    /// The styles of the other interface may be worth preparing since this moment.
+    static PREPARE_SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// The background batch, until all of its results are in.
+    static PREPARING: RefCell<Option<Coordinator>> = const { RefCell::new(None) };
+}
+
+/// Sets the options. Call before [`install`].
+pub(crate) fn set_config(config: Config) {
+    let _ = CONFIG.set(config);
 }
 
 /// Redirects the game's calls to this module.
@@ -94,6 +112,7 @@ pub(crate) unsafe fn install(build: &'static Build, base: usize) -> Result<(), S
         build.unsubscribe_styles,
         build.parser_ctor,
         build.parser_dtor,
+        build.uri_ctor,
     ] {
         let at = game.address(site.at);
         // SAFETY: inside the mapped executable, whose size was checked.
@@ -102,7 +121,7 @@ pub(crate) unsafe fn install(build: &'static Build, base: usize) -> Result<(), S
             return Err(format!("unexpected code at {:#x}", site.at));
         }
     }
-    let groups: [(&[game::CallSite], usize); 14] = [
+    let groups: [(&[game::CallSite], usize); 15] = [
         (&build.rebuild, rebuild as game::Rebuild as usize),
         (&[build.load_styles], load_styles as game::LoadStyles as usize),
         (&build.load_sub_styles, load_sub_styles as game::LoadSubStyles as usize),
@@ -125,6 +144,7 @@ pub(crate) unsafe fn install(build: &'static Build, base: usize) -> Result<(), S
             &[build.build_xaml_objects],
             build_xaml_objects as game::BuildXamlObjects as usize,
         ),
+        (&[build.canvas_update], canvas_update as game::CanvasUpdate as usize),
         (&[build.tooltips_init], tooltips_init as game::Tooltips as usize),
     ];
     let calls: Vec<Redirect> = groups
@@ -283,8 +303,10 @@ unsafe extern "system" fn rebuild(ui: *mut c_void) {
     let (key, flags) = unsafe { (game.key(ui), read::<u8>(ui, game_ui::RELOAD_FLAGS)) };
     // Only a switch may reuse styles. Any other rebuild is there to read them again.
     let switching = flags & game_ui::RELOAD_MODE_SWITCH != 0 && flags & game_ui::RELOAD_EVERYTHING == 0;
+    stop_preparing(*game, switching);
     if !switching {
         SCANS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        INTACT_PAGES.lock().unwrap_or_else(PoisonError::into_inner).clear();
         clear_docs(*game);
     }
     update_cache(|cache| match key {
@@ -300,6 +322,7 @@ unsafe extern "system" fn rebuild(ui: *mut c_void) {
     SKIP_RESTYLE.set(false);
     SKIP_SCAN.set(false);
     REBUILD.set(None);
+    PREPARE_SINCE.set(Some(Instant::now()));
     let Some(key) = key else { return };
     let styles = if REUSING.replace(false) { "reused" } else { "loaded" };
     log::line(format_args!(
@@ -379,9 +402,12 @@ unsafe extern "system" fn mod_styles_live(ui: *mut c_void, collection: *mut c_vo
     };
     // SAFETY: the function this call site was verified to call.
     let original: game::ModStyles = unsafe { game.function(game.build.mod_styles_live.target) };
+    stop_preparing(*game, false);
     SCANS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    INTACT_PAGES.lock().unwrap_or_else(PoisonError::into_inner).clear();
     clear_docs(*game);
     update_cache(|cache| cache.drop_except(game.live_styles()));
+    PREPARE_SINCE.set(Some(Instant::now()));
     // SAFETY: same call the game made.
     unsafe { original(ui, collection) };
 }
@@ -653,6 +679,105 @@ unsafe extern "system" fn build_xaml_objects(
     }
 }
 
+unsafe extern "system" fn canvas_update(canvas: *mut c_void, time: *const c_void) {
+    let Some(game) = GAME.get() else {
+        return;
+    };
+    // SAFETY: the function this call site was verified to call.
+    let original: game::CanvasUpdate = unsafe { game.function(game.build.canvas_update.target) };
+    // SAFETY: same call the game made.
+    unsafe { original(canvas, time) };
+    if CONFIG.get().is_none_or(|config| config.preparse_other_mode) {
+        PREPARING.with_borrow_mut(|batch| prepare(*game, batch));
+    }
+}
+
+/// Does this frame's share of preparing the styles of the other interface.
+fn prepare(game: Game, slot: &mut Option<Coordinator>) {
+    let Some(batch) = slot else {
+        if PREPARE_SINCE
+            .get()
+            .is_some_and(|since| since.elapsed() >= PREPARE_AFTER)
+        {
+            PREPARE_SINCE.set(None);
+            let kept = CACHE.lock().unwrap_or_else(PoisonError::into_inner).only_key();
+            // SAFETY: functions of this build that match the types.
+            *slot = kept.map(|key| unsafe {
+                Coordinator::start(
+                    Key {
+                        mode: if key.mode == GAMEPAD { 0 } else { GAMEPAD },
+                        ..key
+                    },
+                    WorkerFns {
+                        uri_ctor: game.function(game.build.uri_ctor.target),
+                        parser_ctor: game.function(game.build.parser_ctor.target),
+                        parse_text: game.function(game.build.parse_xaml_text.target),
+                    },
+                )
+            });
+        }
+        return;
+    };
+    receive_docs(game, batch, !batch.is_cancelled());
+    if let Some(uri) = batch.next_uri() {
+        let start = Instant::now();
+        let scan = SKIP_SCAN.replace(true);
+        // SAFETY: the constructor of this build, and the game's own provider on its UI thread.
+        let bytes = unsafe {
+            RawUri::new(game.function(game.build.uri_ctor.target), &uri)
+                .and_then(|raw| read_file(game.global(game.build.xaml_provider), raw.as_ptr()))
+        };
+        SKIP_SCAN.set(scan);
+        if let Some(bytes) = bytes {
+            let parse = !DOCS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(uri.as_bytes());
+            batch.submit(uri, bytes, parse, start.elapsed().as_micros());
+        }
+    }
+    if batch.is_done() {
+        if !batch.is_cancelled() {
+            log::line(format_args!("{}", batch.summary()));
+        }
+        *slot = None;
+    }
+}
+
+/// Keeps or destroys the documents that the worker has finished.
+fn receive_docs(game: Game, batch: &mut Coordinator, keep: bool) {
+    while let Some(finished) = batch.receive() {
+        let Some(doc) = finished.doc else { continue };
+        // SAFETY: a parser object that only we own.
+        let rejected = unsafe { read::<*const c_void>(doc.as_ptr(), xaml_doc::ROOT) }.is_null();
+        let unwanted = if keep && !rejected {
+            HAS_STYLE_DOCS.store(true, Ordering::Relaxed);
+            batch.note_cached();
+            DOCS.lock().unwrap_or_else(PoisonError::into_inner).insert_idle(
+                finished.uri.into_bytes().into(),
+                doc,
+                DocKind::Style,
+            )
+        } else {
+            Some(doc)
+        };
+        if let Some(doc) = unwanted {
+            destroy_doc(game, doc);
+        }
+    }
+}
+
+/// Ends the background batch. `keep` says whether what is ready may still be used.
+fn stop_preparing(game: Game, keep: bool) {
+    PREPARE_SINCE.set(None);
+    PREPARING.with_borrow_mut(|slot| {
+        if let Some(batch) = slot {
+            receive_docs(game, batch, keep && !batch.is_cancelled());
+            batch.cancel();
+        }
+    });
+}
+
 /// Guards the game against its own crash when switches follow each other quickly.
 ///
 /// The tooltip manager subscribes to the canvas of the current UI. It should unsubscribe before that canvas is destroyed,
@@ -735,9 +860,9 @@ unsafe extern "system" fn page_check(out: *mut *const c_void, uri: *const c_void
     // SAFETY: the function this call site was verified to call.
     let original: game::PageCheck = unsafe { game.function(game.build.page_check.target) };
     let scan = SKIP_SCAN.replace(true);
-    // SAFETY: the game's provider and the URI it passed.
-    let page = unsafe { read_file(game.global(game.build.xaml_provider), uri) };
-    let result = if page.is_some_and(|page| xaml::is_intact_page(&page)) {
+    // SAFETY: the game passes a valid URI.
+    let key = unsafe { uri_key(uri) };
+    let result = if key.is_some_and(|key| is_known_intact(*game, key, uri)) {
         PAGES_QUICK.fetch_add(1, Ordering::Relaxed);
         // SAFETY: the game's out-pointer for the page.
         unsafe { ptr::write(out, (&raw const CHECKED_PAGE).cast()) };
@@ -750,6 +875,21 @@ unsafe extern "system" fn page_check(out: *mut *const c_void, uri: *const c_void
     };
     SKIP_SCAN.set(scan);
     result
+}
+
+/// Whether the page at `uri`, whose text is `key`, is intact. Each page is only read once.
+fn is_known_intact(game: Game, key: Box<[u8]>, uri: *const c_void) -> bool {
+    let known = || INTACT_PAGES.lock().unwrap_or_else(PoisonError::into_inner);
+    if known().contains(&key) {
+        return true;
+    }
+    // SAFETY: the game's provider and the URI it passed.
+    let page = unsafe { read_file(game.global(game.build.xaml_provider), uri) };
+    let intact = page.is_some_and(|page| xaml::is_intact_page(&page));
+    if intact {
+        known().insert(key);
+    }
+    intact
 }
 
 /// Reads a UI file through the game.

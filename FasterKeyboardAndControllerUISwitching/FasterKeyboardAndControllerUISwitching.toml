@@ -1,0 +1,7 @@
+# Faster Keyboard and Controller UI Switching configuration.
+# Place this file next to FasterKeyboardAndControllerUISwitching.dll (or .asi).
+
+# Pre-parse the inactive interface's style XAML on a low-priority background
+# thread once the UI is idle, cutting first-switch freeze time further.
+# Set to false to do zero background work before a switch.
+preparse_other_mode = true

@@ -10,7 +10,7 @@ pub type Rva = u32;
 pub struct CallSite {
     /// Address of the `call` instruction.
     pub at: Rva,
-    /// The function it calls in the unmodified game.
+    /// The function it calls in the vanilla game.
     pub target: Rva,
 }
 
@@ -55,6 +55,10 @@ pub struct Build {
     pub parser_ctor: CallSite,
     /// Destroys a `XamlParser` object (not redirected, called on document cache eviction).
     pub parser_dtor: CallSite,
+    /// Per-frame `MainCanvas::Update` call inside `GameUI::Update` (drives idle pre-parsing, 1 file/frame).
+    pub canvas_update: CallSite,
+    /// Constructs a `Noesis::Uri` from a C string (not redirected, called for pre-parse file opens).
+    pub uri_ctor: CallSite,
     /// Connects the tooltip manager to the current UI, on the first frame after a rebuild.
     pub tooltips_init: CallSite,
     /// Function that disconnects the tooltip manager from the previous UI.
@@ -109,6 +113,8 @@ pub const BUILDS: [Build; 2] = [
         build_xaml_objects: call(0x476_b481, 0x476_b4c0),
         parser_ctor: call(0x476_b454, 0x476_b8d0),
         parser_dtor: call(0x476_b48c, 0x476_b7a0),
+        canvas_update: call(0x121_0874, 0x20c_2fd0),
+        uri_ctor: call(0x121_2861, 0x45c_1a80),
         tooltips_init: call(0x139_5ed3, 0x139_5390),
         tooltips_reset: call(0x139_5eb6, 0x139_5690),
         unsubscribe: 0x78_4720,
@@ -146,6 +152,8 @@ pub const BUILDS: [Build; 2] = [
         build_xaml_objects: call(0x478_58a1, 0x478_58e0),
         parser_ctor: call(0x478_5874, 0x478_5cf0),
         parser_dtor: call(0x478_58ac, 0x478_5bc0),
+        canvas_update: call(0x121_18e4, 0x20c_3ec0),
+        uri_ctor: call(0x121_38c1, 0x45d_bea0),
         tooltips_init: call(0x139_6f23, 0x139_63e0),
         tooltips_reset: call(0x139_6f06, 0x139_66e0),
         unsubscribe: 0x78_57c0,
@@ -259,6 +267,10 @@ pub type BuildXamlObjects =
 pub type ParserCtor = unsafe extern "system" fn(*mut c_void, *const c_void, u8) -> *mut c_void;
 /// `void (XamlParser*)`
 pub type ParserDtor = unsafe extern "system" fn(*mut c_void);
+/// `void (MainCanvas*, const GameTime*)`
+pub type CanvasUpdate = unsafe extern "system" fn(*mut c_void, *const c_void);
+/// `Uri* (Uri*, const char*)`
+pub type UriCtor = unsafe extern "system" fn(*mut c_void, *const c_char) -> *mut c_void;
 /// `void (TooltipManager*)`
 pub type Tooltips = unsafe extern "system" fn(*mut c_void);
 /// `void (ResourceDictionary*)`
@@ -291,6 +303,7 @@ impl Build {
                 self.restore_state,
                 self.parse_xaml_text,
                 self.build_xaml_objects,
+                self.canvas_update,
                 self.tooltips_init,
             ],
         ]

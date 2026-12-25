@@ -32,7 +32,7 @@ impl DocStorage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CachedDoc(ptr::NonNull<DocStorage>);
 
-// SAFETY: documents are created, read, and destroyed exclusively on the game's UI thread inside our hooks.
+// SAFETY: one owner at a time; the game's allocator lets another thread free what a worker allocated.
 unsafe impl Send for CachedDoc {}
 
 impl CachedDoc {
@@ -98,6 +98,29 @@ impl<T: Copy + PartialEq> DocCache<T> {
             entries: BTreeMap::new(),
             evicted: Vec::new(),
         }
+    }
+
+    /// Whether `key` is already cached.
+    #[must_use]
+    pub fn contains(&self, key: &[u8]) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    /// Inserts an idle pre-parsed document if `key` is not already present; otherwise returns `Some(doc)` to destroy.
+    #[must_use = "duplicate documents must be destroyed"]
+    pub fn insert_idle(&mut self, key: Box<[u8]>, doc: T, kind: DocKind) -> Option<T> {
+        if self.entries.contains_key(&key) {
+            return Some(doc);
+        }
+        self.entries.insert(
+            key,
+            Entry {
+                doc,
+                kind,
+                in_use: false,
+            },
+        );
+        None
     }
 
     /// Checks out a cached document if present and not currently in use.

@@ -10,9 +10,69 @@ use quick_xml::{
 /// Root elements that UI mods use for pages. Anything else is left for the game to judge.
 const PAGE_ROOTS: [&[u8]; 4] = [b"UIWidget", b"Page", b"UserControl", b"Grid"];
 
+/// Root elements allowed when pre-parsing style dictionaries and state machines.
+const STYLE_ROOTS: [&[u8]; 6] = [
+    b"ResourceDictionary",
+    b"StateMachine",
+    b"UIWidget",
+    b"Page",
+    b"UserControl",
+    b"Grid",
+];
+
 /// Whether `page` is certainly a complete page. `false` only means "let the game decide".
 #[must_use]
 pub fn is_intact_page(page: &[u8]) -> bool {
+    validate_and_scan(page, &PAGE_ROOTS, None)
+}
+
+/// Validates a style dictionary or state machine XAML file and extracts any `<ResourceDictionary Source="..."/>` URIs.
+#[must_use]
+pub fn extract_dictionary_sources(xaml: &[u8]) -> Option<Vec<String>> {
+    let mut sources = Vec::new();
+    validate_and_scan(xaml, &STYLE_ROOTS, Some(&mut sources)).then_some(sources)
+}
+
+/// Resolves a `<ResourceDictionary Source="..."/>` URI relative to `base`.
+#[must_use]
+pub fn resolve_uri(base: &str, source: &str) -> Option<String> {
+    let source = source.trim();
+    let source = source.strip_prefix("pack://application:,,,").unwrap_or(source);
+    // Any other scheme is left to the game: asking it for a file that does not exist shows an error message.
+    if source.is_empty() || source.contains(':') {
+        return None;
+    }
+    if source.starts_with('/') {
+        return Some(source.to_owned());
+    }
+    // Preserve any `/Assembly;component/` prefix while resolving relative segments.
+    let (prefix, base_path) = if let Some(idx) = base.find(";component/") {
+        let split = idx.checked_add(";component/".len())?;
+        (base.get(..split)?, base.get(split..)?)
+    } else {
+        ("", base)
+    };
+    let mut parts: Vec<&str> = match base_path.rfind('/') {
+        Some(slash) => base_path.get(..slash)?.split('/').filter(|s| !s.is_empty()).collect(),
+        None => Vec::new(),
+    };
+    for seg in source.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(seg),
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let joined = parts.join("/");
+    Some(format!("{prefix}{joined}"))
+}
+
+fn validate_and_scan(page: &[u8], allowed_roots: &[&[u8]], mut sources: Option<&mut Vec<String>>) -> bool {
     let Ok(page) = str::from_utf8(page) else {
         return false;
     };
@@ -29,11 +89,25 @@ pub fn is_intact_page(page: &[u8]) -> bool {
                 if depth == 0 {
                     roots = roots.saturating_add(1);
                 }
-                let root_ok = depth > 0 || PAGE_ROOTS.contains(&tag.local_name().as_ref());
+                let local = tag.local_name();
+                let root_ok = depth > 0 || allowed_roots.contains(&local.as_ref());
                 if matches!(event, Event::Start(_)) {
                     depth = depth.saturating_add(1);
                 }
-                root_ok && is_intact_element(&reader, tag)
+                let ok = root_ok && is_intact_element(&reader, tag);
+                if ok
+                    && let Some(out) = sources.as_deref_mut()
+                    && local.as_ref() == b"ResourceDictionary"
+                {
+                    for attr in tag.attributes().flatten() {
+                        if attr.key.local_name().as_ref() == b"Source"
+                            && let Ok(val) = attr.unescape_value()
+                        {
+                            out.push(val.into_owned());
+                        }
+                    }
+                }
+                ok
             }
             Event::End(_) => {
                 depth = depth.saturating_sub(1);
@@ -71,7 +145,49 @@ fn is_intact_element(reader: &NsReader<&[u8]>, tag: &BytesStart<'_>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_intact_page;
+    use super::{extract_dictionary_sources, is_intact_page, resolve_uri};
+
+    #[test]
+    fn extracts_and_resolves_dictionary_sources() {
+        let xaml = br#"<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="DefaultTheme_c.Styles.xaml"/>
+                <ResourceDictionary Source="/Core;component/Library/CCLib_c.xaml"/>
+                <ResourceDictionary Source="../Theme/Controller.Fonts.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>"#;
+        let sources = extract_dictionary_sources(xaml).unwrap();
+        assert_eq!(
+            sources,
+            vec![
+                "DefaultTheme_c.Styles.xaml",
+                "/Core;component/Library/CCLib_c.xaml",
+                "../Theme/Controller.Fonts.xaml",
+            ]
+        );
+        assert_eq!(
+            resolve_uri("Theme/DefaultTheme_c.xaml", "DefaultTheme_c.Styles.xaml").as_deref(),
+            Some("Theme/DefaultTheme_c.Styles.xaml")
+        );
+        assert_eq!(
+            resolve_uri("Theme/DefaultTheme_c.xaml", "/Core;component/Library/CCLib_c.xaml").as_deref(),
+            Some("/Core;component/Library/CCLib_c.xaml")
+        );
+        assert_eq!(
+            resolve_uri("/Core;component/Library/Libs_Controller.xaml", "CCLib_c.xaml").as_deref(),
+            Some("/Core;component/Library/CCLib_c.xaml")
+        );
+        assert_eq!(
+            resolve_uri("Theme/Scaling/ScaledMedium_c.xaml", "../Controller.Fonts.xaml").as_deref(),
+            Some("Theme/Controller.Fonts.xaml")
+        );
+        let base = "/Core;component/Library/Libs_Controller.xaml";
+        assert_eq!(
+            resolve_uri(base, "pack://application:,,,/Core;component/Library/Tooltips.xaml").as_deref(),
+            Some("/Core;component/Library/Tooltips.xaml")
+        );
+        assert_eq!(resolve_uri(base, "file:///C:/Tooltips.xaml"), None);
+    }
 
     #[test]
     fn accepts_pages() {

@@ -1,11 +1,13 @@
 //! Baldur's Gate 3 native mod that makes switching between the keyboard and the gamepad UI faster.
 
 pub mod cache;
+pub mod config;
 pub mod doc;
 pub mod game;
 mod hooks;
 mod log;
 pub mod patch;
+mod preparse;
 pub mod scan;
 pub mod xaml;
 
@@ -36,6 +38,9 @@ pub unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_vo
             DisableThreadLibraryCalls(module);
             if let Some(path) = module_path(module) {
                 log::open(&path.with_file_name("FasterKeyboardAndControllerUISwitching.log"));
+                hooks::set_config(config::Config::load(
+                    &path.with_file_name("FasterKeyboardAndControllerUISwitching.toml"),
+                ));
             }
             start();
         }

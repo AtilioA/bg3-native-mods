@@ -33,6 +33,15 @@ impl<T: Copy + PartialEq> StyleCache<T> {
         self.kept.len()
     }
 
+    /// The settings of the only set that is kept, if there is exactly one.
+    #[must_use]
+    pub fn only_key(&self) -> Option<Key> {
+        match self.kept[..] {
+            [(key, _)] => Some(key),
+            _ => None,
+        }
+    }
+
     /// Whether no styles are currently cached.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
@@ -131,7 +140,9 @@ mod tests {
     #[test]
     fn mod_change_keeps_only_the_live_set() {
         let mut cache = both();
+        assert_eq!(cache.only_key(), None);
         assert_eq!(cache.drop_except(Some(10)), [20]);
+        assert_eq!(cache.only_key(), Some(KBM));
         assert_eq!(cache.get(KBM), Some(10));
         assert_eq!(cache.drop_except(None), [10]);
         assert_eq!(cache.get(KBM), None);

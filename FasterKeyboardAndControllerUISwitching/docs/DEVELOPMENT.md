@@ -17,7 +17,9 @@ RVAs for `bg3_dx11.exe` 4.78.54.485. `src/game.rs` has both executables.
 | dependency scan | Skipped during a rebuild and a page check; recorded on first open and replayed on later opens for restored pages. |
 | restyle view | Skipped for the doomed old view during a rebuild (before `styles_ready`), and unsubscribed from the new dictionary's change event. |
 | restore state, parse XAML text, build XAML objects | Caches parsed XAML documents (`0x476bd80` output) per URI during `restoreState` so later switches skip re-parsing XML while still building fresh widget trees. |
-| page check | Reads the file and checks the XML (`src/xaml.rs`). Missing, broken or unusual pages go to the original function. |
+| page check | Reads each file once and checks the XML (`src/xaml.rs`). Mods name the same pages many times. Missing, broken or unusual pages go to the original function. |
+| parse XAML text, during a rebuild | Keeps the parsed style documents until both modes are cached, as many files belong to both. |
+| canvas update, every frame | Drives `src/preparse.rs`: two seconds after a rebuild, reads the other mode's style files, one per frame, and has a thread parse them. Never open a file that does not exist: the game then shows a "Missing XAML" message. |
 | tooltip manager init | Drops a subscription to a canvas that is gone and runs the reset that was skipped, see below. |
 
 Call sites are patched, not function entries (`src/patch.rs`). Before writing anything, every site must be a `call` to the expected function, otherwise nothing is changed.
@@ -37,6 +39,20 @@ If a switch starts while the first frame of the previous one is still being laid
 3. Add a `Build` to `BUILDS` in `src/game.rs`.
 4. `cargo test -- --ignored` checks the tables against the installed game and installs the mod into a mapped, not running, copy.
 5. Test in the game: `python tools/session.py SAVE_FOLDER 24 out/shot`, then `python tools/stress.py PID SAVE_FOLDER out/stress` with a few seeds.
+
+## Where the first switch spends its time
+
+First switch to gamepad after a launch, at the main menu, DX11, median of 3 launches (2026-12-25, `tools/first_switch.py` has the method for many samples in one session):
+
+| Build | ms |
+|---|---|
+| no mod | 2070 |
+| 1.1.0 | 575 |
+| + shared documents kept | 484 |
+| + background parsing | 412 |
+| + pages checked once | 396 |
+
+About 300 of the last 350 ms are the game building objects from the documents (`0x476B4C0`), which has to stay on the UI thread, see `research/BACKGROUND-STYLES.md`.
 
 ## Not included
 

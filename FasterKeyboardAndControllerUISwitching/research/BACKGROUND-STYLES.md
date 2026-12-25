@@ -1,6 +1,6 @@
 # Building styles off the UI thread (research, 2026-12-24)
 
-RVAs for `bg3_dx11.exe` 4.78.54.485, Noesis 3.1.6. Nothing here has run inside the game yet.
+RVAs for `bg3_dx11.exe` 4.78.54.485, Noesis 3.1.6. The text phase runs in the game since 2026-12-25 (`src/preparse.rs`).
 
 ## Where a style build spends its time
 Six stack-sampled switches (`prototype/results/profile-nocache.json`), about 570 ms each inside dictionary loads:
@@ -21,6 +21,8 @@ Six stack-sampled switches (`prototype/results/profile-nocache.json`), about 570
 - An early harness version crashed once; it read past the end of the thread's TLS array. No crash in 10 runs after the fix.
 - Mods' own files were not in the test set. The game's file provider was not tested off the UI thread.
 
+- The game's allocator (`0x40EA530`, free `0x41705C0`) is global and finds a block by its address, so the UI thread can free what a worker allocated.
+
 ## Object phase: keep on the UI thread
 - About 11,500 StaticResource lookups per mode need the objects of earlier files.
 - About 22% of its time is game code (`ls:` controls), which has not been checked for threads.
@@ -30,5 +32,5 @@ Six stack-sampled switches (`prototype/results/profile-nocache.json`), about 570
 - Noesis documents views as tied to one thread and does not say whether LoadXaml may run elsewhere.
 
 ## Plan
-1. During a switch, workers parse ahead while the UI thread builds objects. No work before the switch.
+1. Done: a worker parses the other mode's files while the UI is idle, before the switch. It can be turned off.
 2. Only if that is not enough: build the other mode's objects in ~2 ms slices during play, never on a loading screen.
