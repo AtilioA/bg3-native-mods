@@ -18,7 +18,6 @@ mod stats;
 mod story;
 mod streaming;
 mod strings;
-mod surfaces;
 mod ticks;
 
 use core::{ffi::c_void, ptr};
@@ -92,8 +91,6 @@ struct Config {
     node_search: bool,
     /// Make ASCII letters in paths lower case without a search.
     letter_case: bool,
-    /// Remember where surfaces are in the level's list.
-    surface_search: bool,
     /// Search faster for objects that go away.
     removal_search: bool,
     /// Load localization, data banks, stats, templates and content at the same time.
@@ -126,7 +123,6 @@ impl Default for Config {
             stats_search: true,
             node_search: true,
             letter_case: true,
-            surface_search: true,
             removal_search: false,
             module_overlap: Order::Overlap,
             one_script_setup: false,
@@ -158,7 +154,6 @@ impl Config {
                 "stats_search" => config.stats_search = value != "0",
                 "node_search" => config.node_search = value != "0",
                 "letter_case" => config.letter_case = value != "0",
-                "surface_search" => config.surface_search = value != "0",
                 "removal_search" => config.removal_search = value == "1",
                 "module_overlap" => {
                     config.module_overlap = match value {
@@ -268,9 +263,6 @@ unsafe fn start(dll: &Path) {
         if config.letter_case {
             log(format_args!("letter_case: {:?}", letters::install(base)));
         }
-        if config.surface_search {
-            log(format_args!("surface_search: {:?}", surfaces::install(base)));
-        }
         if config.removal_search {
             log(format_args!("removal_search: {:?}", removal::install(base)));
         }
@@ -326,7 +318,6 @@ mod tests {
             stats_search: false,
             node_search: false,
             letter_case: false,
-            surface_search: false,
             removal_search: false,
             module_overlap: Order::Normal,
             one_script_setup: false,

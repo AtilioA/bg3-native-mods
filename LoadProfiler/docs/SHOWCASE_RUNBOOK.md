@@ -43,7 +43,7 @@ One round is one run of each variant. Take the switch lists literally:
 | Name | Setting |
 |---|---|
 | `without` | `ab.select("off")`, then delete `LoadSpeedup.asi` and `LoadSpeedup.ini` from `bin`, so the mod is really absent. Copy the DLL back before the next variant |
-| `with` | `workers=12,missing_folders=1,keep_paks=1,uncap=1,story_cache=1,stats_clear=1,pak_lookup=1,dlss_thread=1,strings=1,skip_textures=1` |
+| `with` | `workers=12,missing_folders=1,keep_paks=1,uncap=1,story_cache=1,stats_clear=1,pak_lookup=1,dlss_settings=1,strings=1,skip_textures=1` |
 | `with_no_skip` | the same without `skip_textures=1` |
 
 - Do not use `new_ui=1`. The installed UISwitchCache stays in place for all three, so LoadSpeedup is the only difference.

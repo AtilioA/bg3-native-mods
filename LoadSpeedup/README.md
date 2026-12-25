@@ -15,7 +15,7 @@ The first load after the installation or after a change of story scripts takes a
 
 With the game closed, put `LoadSpeedup.dll` in the game's `bin` folder as `LoadSpeedup.asi` (needs Ultimate ASI Loader), and copy [`LoadSpeedup.ini`](LoadSpeedup.ini) next to it.
 
-The ini has one switch per change. The last three in the ini are off by default: `dlss_thread` was on in three hangs that are not explained, `one_script_setup` could crash the game if something needs a script very early, and `removal_search` has no measured gain. To turn a change off, set it to `0`. To uninstall, delete both files and `%LOCALAPPDATA%\BG3LoadSpeedup`. `LoadSpeedup.log` shows which switches took effect.
+The ini has one switch per change. The last two in the ini are off by default: `one_script_setup` could crash the game if something needs a script very early, and `removal_search` has no measured gain. To turn a change off, set it to `0`. To uninstall, delete both files and `%LOCALAPPDATA%\BG3LoadSpeedup`. `LoadSpeedup.log` shows which switches took effect.
 
 ## Switches
 
@@ -30,14 +30,15 @@ The ini has one switch per change. The last three in the ini are off by default:
 | `node_search` | To look inside an entry of a data file that has nothing inside, the game goes through all entries after it. This stops at the first one. It matters for mods with thousands of simple templates in one file |
 | `removal_search` | When objects go away, the game looks for each one in a long list, one entry at a time. This skips ahead 4 at a time |
 | `story_cache` | The game compiles the story scripts again on every load (about 4 s), although the result depends only on the scripts. This keeps the last 3 results, 32 MB each, in `%LOCALAPPDATA%\BG3LoadSpeedup` |
-| `pak_lookup` | To open a file the game asks each pak and walks its folder tree from the top. This remembers for 1 second which paks do not have the folder of the previous file. It forgets this whenever the game adds or removes a pak, and stops when the main menu appears. `check` asks the game anyway and logs any difference |
-| `dlss_thread` | Starts NVIDIA DLSS (about 2.2 s) on another thread, unless DLSS or DLAA is selected in the settings |
+| `pak_lookup` | To open a file the game asks each pak and walks its folder tree from the top. This remembers for 1 second which paks do not have the folder of the previous file. It forgets this whenever the game adds or removes a pak. `check` asks the game anyway and logs any difference |
+| `dlss_settings` | While DLSS starts, each of its parts loads the NVIDIA driver's settings again, a file of 2 MB, seven times in all. This loads them once and shares them, only on the thread that starts DLSS and only as long as nothing asks to change them |
 | `strings` | The game keeps about 1.5 million names in 65535 chains. This remembers up to 16 entries of each chain, so a search starts near its target. Those names are never freed |
 | `skip_textures` | Loading screens wait until nothing has streamed in for 7 steps in a row, virtual textures included, and those stream all the time. This leaves them out, as the game itself does for teleports. Surfaces may be blurry for a moment |
-| `short_menu_wait` | The main menu stays hidden for at least 0.5 s after it is ready. This makes it 0.1 s; the 7 quiet steps still count |
-| `module_overlap` | The game loads its data in steps and waits for each to finish. This runs localization, data banks, content, templates and stats at the same time, and waits only where one needs another. Off with fewer than 8 logical processors |
+| `short_menu_wait` | The main menu stays hidden for at least 0.5 s after it is ready, and its page waits another 0.9 s before it shows the first button. This makes both 0.1 s; the 7 quiet steps still count, and the buttons keep their animations |
+| `module_overlap` | The game loads its data in steps and waits for each to finish. This runs localization, data banks, content, templates and stats at the same time, and waits only where one needs another. The files of the shaders follow right after the content. Off with fewer than 8 logical processors |
 | `one_script_setup` | When a session starts, the game sets up the server's scripts (about 1.1 s), then throws the result away and does it again when the first scripted object appears. This skips the first one. Script counts and memory were the same after a load and a reload |
 | `script_cleanup` | The game collects some script garbage in every tick. `uncap` makes many more ticks, so this keeps the collection at its normal rate |
+| `letter_case` | To compare paths, the game looks up the lower case of every letter in a table of all languages. This answers directly for ASCII |
 | `stats_clear` | For every stats line, and every pattern it compares the line with, the game clears 130 KB and uses a fraction of it. This clears only what is read |
 
 `story_cache` compares the whole script source, the game version and Osiris.dll. After any change to the mod list the first load compiles as usual. A damaged file is ignored.

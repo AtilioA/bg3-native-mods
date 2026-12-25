@@ -10,7 +10,7 @@ RVAs as in FINDINGS.md, which has the measurements. The tables below were writte
 | New | Built: `story_cache`, `stats_clear`, `pak_lookup` |
 | B1 Merge Flags files | **Best next step for boot.** With the switches Flags still takes about 1.9 s and the next bank 0.6 s, so at most about 1.3 s is left. Higher risk: override order |
 | B7 Stats | Still 2.7 s with the switches, templates 1.7 s, so about 1 s is left |
-| NGX (DLSS) start | Built: `dlss_thread`, off by default. It deleted the DLSS and DLAA settings, fixed since, see FINDINGS |
+| NGX (DLSS) start | Built: `dlss_settings`, 1.4 s. It replaces `dlss_thread`, which could crash the start, see FINDINGS |
 | Wait for virtual textures | Built: `skip_textures`. Compared over 3 runs: load 20.8 to 16.9 s, no blur seen in one outdoor save in a small window. Open: larger window, other places |
 | Name table | Built: `strings` |
 | Lua garbage collection while loading | About 0.5 s; the 2.5 s noted earlier was the game running its scripts. Stopping it costs 260 MB more memory. Removed |
@@ -18,15 +18,16 @@ RVAs as in FINDINGS.md, which has the measurements. The tables below were writte
 | Story | 2.1 s per load: merge `0x2aac030` 1.05, load from the save 0.54, generate 0.45. Osiris.dll's own time is flat, top function 0.09 s |
 | Level load | One long server tick of about 7 serial jobs: `0x755700` 1.6 s, scripts `0x5df420` 1.2, `0x2397190` 0.9, `0x238c7a0` 0.74, `0x2394860` 0.70, `0x402ff80` 0.4. One hot loop so far, `0x3f17d00`, 0.33 s: `removal_search`, no gain measured beyond the spread |
 | End of the load | Streaming with all cores busy, not waiting |
-| Menu shown late | The menu state `0x1849b30` waits at least 0.5 s after everything is ready: `short_menu_wait` |
-| Steps of module loading wait for each other | Built: `module_overlap`, 0.9 s. Left in the last step: shaders `0x3cc54b0` about 0.6 s, client thread about 0.4 s |
+| Menu shown late | The menu state `0x1849b30` waits at least 0.5 s after everything is ready, and the page `MainMenu.xaml` 0.9 s before its first button: `short_menu_wait`. Left: the empty splash page closes with a 0.3 s animation, only with MinimalMainMenu |
+| Steps of module loading wait for each other | Built: `module_overlap`, 0.9 s. Formulas no longer wait for the two slowest banks, and shaders `0x3cc54b0` follow the content. Left in the last step: client thread about 0.4 s |
 | First start or load after a restart of the PC | Built for the load: `read_ahead`, 19.4 to 17.0 s. Left: 0.7 s of the start |
-| Before module loading | Menu XAML on the UI thread about 0.8 s, job `0x17d1d70` 0.29 s, first 2 s of the process. Not looked into |
+| Before module loading | Menu XAML on the UI thread about 0.8 s. First 1.2 s: Script Extender's pattern search holds the loader lock; a faster search is on `perf/pattern-scan` of bg3se, 0.8 s |
+| All saves are read during `Init` (`0x17d1d70` from `0x1847cd1`, 0.29 s for 426 saves), and again in the menu | Not built: without the first one, the Continue button would appear late |
 | Many templates | Built: `node_search`. 50,000 templates: start 51.9 to 12.1 s |
+| Surfaces: linear search per tile at the end of a load (`0x1be5cce`, `0x1be5ee5`) | Built, no gain in 4 loads each, removed |
 | Small tables of templates and stats | Built, measured, removed: FINDINGS session K |
 | Story generated and merged again for each load (`0x2aac6e0` 0.50 s, `0x2aac030` 1.34 s) | Skipping it when nothing changed could save 1.5-1.8 s. Not built: a mistake there ends up in the save |
 | Paks opened per file (`0x4141060`) | 0.25-0.32 s in LoadLevel. Not looked into |
-| Shader job `0x3cc54b0` right after the content | 0.22-0.25 s of the start. Needs `module_overlap`-like checks |
 | Allocator (X2) | About 5% of the time. Ruled out |
 | S2 Fade | Stays at the game's 0.5 s, by choice |
 

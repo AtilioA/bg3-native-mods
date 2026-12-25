@@ -9,6 +9,7 @@ import ctypes as c
 import hashlib
 import json
 import pathlib
+import re
 import struct
 import subprocess
 import sys
@@ -20,6 +21,8 @@ import trigger
 OUT = pathlib.Path(__file__).parents[1] / "out"
 BIN = pathlib.Path(r"C:\Program Files (x86)\Steam\steamapps\common\Baldurs Gate 3\bin")
 SAVES = pathlib.Path.home() / "AppData/Local/Larian Studios/Baldur's Gate 3/PlayerProfiles/Public/Savegames/Story"
+MODS = SAVES.parents[1] / "modsettings.lsx"
+PAKS = SAVES.parents[3] / "Mods"
 LINK_TIME = 0x6AFDB17E
 # global pointer, offset of the state machine, offset of its state
 SIDES = {"client": (0x5FDB270, 0x90, 0x08), "server": (0x5FF13F0, 0xA0, 0x10)}
@@ -179,6 +182,10 @@ def main():
     row = {"label": args.label, "at": time.strftime("%F %T"), "save": args.save, "exe": digest(BIN / name), "created": game.created}
     for file in ("LoadSpeedup.asi", "LoadSpeedup.ini", "speedhack_config.json", "version.dll"):
         row[file] = digest(BIN / file)
+    row["mods"] = MODS.read_text(encoding="utf-8").count('id="ModuleShortDesc"')
+    row["paks"] = len(list(PAKS.glob("*.pak")))
+    switches = BIN / "LoadSpeedup.ini"
+    row["switches"] = re.findall(r"(?m)^\w+=\S*", switches.read_text(encoding="utf-8")) if switches.exists() else None
     threading.Thread(target=game.watch, daemon=True).start()
     try:
         row["menu"] = game.wait("client", "Menu", 120)

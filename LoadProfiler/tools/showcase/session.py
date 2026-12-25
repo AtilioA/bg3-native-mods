@@ -17,7 +17,7 @@ import summary
 # isort: on
 
 SWITCHES = (
-    "workers=12,missing_folders=1,keep_paks=1,uncap=1,story_cache=1,stats_clear=1,pak_lookup=1,dlss_thread=1,strings=1"
+    "workers=12,missing_folders=1,keep_paks=1,uncap=1,story_cache=1,stats_clear=1,pak_lookup=1,dlss_settings=1,strings=1"
 )
 WITH = SWITCHES + ",skip_textures=1"
 EVERYTHING = WITH + ",one_script_setup=1,script_cleanup=1,new_ui=1,new_se=1"
