@@ -1,4 +1,4 @@
-# LoadSpeedup (prototype)
+# LoadSpeedup (beta)
 
 Native mod for Baldur's Gate 3 that shortens starting the game and loading saves. Only for `bg3_dx11.exe` 4.78.54.485. On any other version, and with `bg3.exe` (Vulkan), it does nothing.
 
