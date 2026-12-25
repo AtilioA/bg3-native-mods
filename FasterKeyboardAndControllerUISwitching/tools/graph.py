@@ -208,7 +208,7 @@ def draw_minimal(path, *, dark):
         ax.spines[side].set_visible(False)
     ax.spines["bottom"].set_color(spine)
     ax.spines["bottom"].set_linewidth(0.9)
-    ax.set_title("Stutter per UI switch", loc="left", color=fg, fontsize=13, weight="bold", pad=10)
+    ax.set_title("Freeze per UI switch (1.1.0)", loc="left", color=fg, fontsize=13, weight="bold", pad=10)
     leg = ax.legend(frameon=False, loc="upper right", fontsize=10)
     for text in leg.get_texts():
         text.set_color(fg)

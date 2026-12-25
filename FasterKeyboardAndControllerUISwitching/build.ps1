@@ -24,9 +24,16 @@ try {
             Invoke-Cargo test --locked '--' --ignored
         }
     }
-    # Keep local folder names out of the published file.
-    $cargoHome = $env:CARGO_HOME ?? "$HOME\.cargo"
-    Invoke-Cargo build --release --locked --config "target.x86_64-pc-windows-msvc.rustflags=['--remap-path-prefix=$cargoHome=cargo']"
+    # Keep local folder names and build timestamps out of the published DLL so builds are reproducible.
+    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$HOME\.cargo" }
+    $flags = @(
+        "--remap-path-prefix=$cargoHome=cargo",
+        "--remap-path-prefix=$PSScriptRoot=src",
+        "-C",
+        "link-arg=/Brepro"
+    )
+    $quotedFlags = ($flags | ForEach-Object { "'$_'" }) -join ', '
+    Invoke-Cargo build --release --locked --config "target.x86_64-pc-windows-msvc.rustflags=[$quotedFlags]"
     $target = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).target_directory
     New-Item dist -ItemType Directory -Force | Out-Null
     Copy-Item "$target\x86_64-pc-windows-msvc\release\FasterKeyboardAndControllerUISwitching.dll" dist\

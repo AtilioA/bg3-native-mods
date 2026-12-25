@@ -15,7 +15,7 @@ The first switch to gamepad after starting the game is faster too, because the m
 
 Nothing is added to loading screens, and saves are not touched.
 
-It also fixes a crash of the unmodified game: switching again while the previous switch is still finishing could crash it a moment later.
+It also fixes a crash of the vanilla game: switching again while the previous switch is still finishing could crash it a moment later.
 
 ## Install
 
@@ -47,10 +47,8 @@ Requires Rust 1.94+ with the MSVC toolchain.
 ```powershell
 .\build.ps1            # checks and builds
 .\build.ps1 -Install   # also copies the DLL to the game (close it first)
-.\release.ps1          # packages dist\
+.\release.ps1          # packages user release and clean core source zips in dist\
 ```
-
-[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) explains the hooks and how to support a new game version.
 
 ## License
 
