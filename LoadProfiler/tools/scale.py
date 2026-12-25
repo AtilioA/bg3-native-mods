@@ -1,11 +1,11 @@
-"""Time the start of the game with more mods. Usage: scale.py build | run ROUNDS VARIANT... | profile CASE VARIANT OUT SECONDS | restore
+"""Time the start of the game with more mods. Usage: scale.py build | run ROUNDS CASE,CASE|all VARIANT... | profile CASE VARIANT OUT SECONDS | restore
 
 `build` makes test mods in out/scale from MUStressTest.pak (generated on this PC): `stats` has STATS stats only,
 `templates` the same stats and TEMPLATES templates that use them, so the difference between the two is the templates.
 `paks` is PAKS tiny paks that are installed but not enabled. `none` adds nothing. All 160,000 stats and 100,000
 templates of the source are too much: the game needed more than 90 s, or never reached the menu.
 
-`run` alternates all of them with all variants (see ab.py) and puts the mod list, the Mods folder and the game folder
+`run` alternates the cases with all variants (see ab.py) and puts the mod list, the Mods folder and the game folder
 back at the end, also after errors. `profile` samples one start with load-profiler. `restore` does that after a crash of this script.
 """
 
@@ -198,14 +198,15 @@ def main():
     if sys.argv[1] == "profile":
         assert not SAVED.exists(), "a saved mod list is left over; run restore first"
         return profile(*sys.argv[2:])
-    rounds, variants = int(sys.argv[2]), sys.argv[3:]
+    rounds, variants = int(sys.argv[2]), sys.argv[4:]
+    cases = CASES if sys.argv[3] == "all" else tuple(sys.argv[3].split(","))
     assert not SAVED.exists(), "a saved mod list is left over; run restore first"
     rows = {}
     try:
         shutil.copy2(SETTINGS, SAVED)
         ab.install()
         for number in range(rounds):
-            for case in CASES if number % 2 == 0 else CASES[::-1]:
+            for case in cases if number % 2 == 0 else cases[::-1]:
                 for variant in variants if number % 2 == 0 else variants[::-1]:
                     assert not run.games(), "someone else started the game"
                     select(case)
