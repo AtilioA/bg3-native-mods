@@ -171,10 +171,10 @@ pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Er
 
 /// `memset` for those calls: `value` is always 0.
 unsafe extern "system" fn clear(slots: *mut c_void, _value: i32, size: usize) -> *mut c_void {
-    // SAFETY: the memory the game asked to clear.
-    let bytes = unsafe { slice::from_raw_parts_mut(slots.cast::<u8>(), size) };
-    for slot in bytes.chunks_mut(SLOT) {
-        slot.iter_mut().take(START).for_each(|byte| *byte = 0);
+    for slot in (0..size).step_by(SLOT) {
+        let length = START.min(size.saturating_sub(slot));
+        // SAFETY: inside the memory the game asked to clear.
+        unsafe { slots.cast::<u8>().wrapping_add(slot).write_bytes(0, length) };
     }
     slots
 }

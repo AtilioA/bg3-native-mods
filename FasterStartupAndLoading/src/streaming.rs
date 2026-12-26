@@ -86,7 +86,6 @@ unsafe extern "system" fn timer_time(object: *mut c_void, property: *const c_voi
 
 unsafe extern "system" fn menu_ready(wait: *mut c_void, result: *mut c_void, seconds: f32, what: u16) -> *mut c_void {
     STARTED.store(true, Ordering::Relaxed);
-    crate::ahead::start();
     if SHORT_MENU_WAIT.load(Ordering::Relaxed) {
         let minimum = wait.cast::<f32>();
         // SAFETY: the game reads and writes this struct in the call below; only this thread uses it.
@@ -101,6 +100,7 @@ unsafe extern "system" fn menu_ready(wait: *mut c_void, result: *mut c_void, sec
 }
 
 unsafe extern "system" fn ready(wait: *mut c_void, result: *mut c_void, seconds: f32, what: u16) -> *mut c_void {
+    crate::ahead::loading_ends();
     let what = if SKIP_TEXTURES.load(Ordering::Relaxed) {
         WITHOUT_VIRTUAL_TEXTURES
     } else {

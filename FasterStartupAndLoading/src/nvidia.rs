@@ -7,7 +7,7 @@
 //! and destroy settings are wrapped. If anyone asks for a function that is not known here, it may need or change the
 //! settings, so all sessions then load their own.
 
-use core::{ffi::c_void, mem, ptr};
+use core::{cell::Cell, ffi::c_void, mem, ptr};
 use std::{
     sync::{
         Mutex, MutexGuard, PoisonError,
@@ -77,6 +77,20 @@ static REAL_DESTROY: AtomicUsize = AtomicUsize::new(0);
 static REAL_READS: [AtomicUsize; READS.len()] = [const { AtomicUsize::new(0) }; READS.len()];
 /// Locked during every call that uses a session, so two threads never use the shared one at once.
 static SESSIONS: Mutex<Sessions> = Mutex::new(Sessions::new());
+
+thread_local! {
+    /// Whether this thread is in a driver function that a wrapper called, with `SESSIONS` locked. If the driver calls
+    /// back, it must get its own functions: locking again would never end.
+    static IN_DRIVER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs a driver function while `SESSIONS` is locked.
+fn driver(call: impl FnOnce() -> i32) -> i32 {
+    IN_DRIVER.set(true);
+    let status = call();
+    IN_DRIVER.set(false);
+    status
+}
 
 struct Sessions {
     /// The thread that starts DLSS, 0 if none does. Only its sessions are shared.
@@ -263,8 +277,8 @@ unsafe fn write_jump(at: usize, target: usize) {
 unsafe extern "system" fn query(id: u32) -> usize {
     // SAFETY: the driver's own function.
     let real = unsafe { mem::transmute::<usize, Query>(QUERY.load(Ordering::Acquire))(id) };
-    if real == 0 {
-        return 0;
+    if real == 0 || IN_DRIVER.get() {
+        return real;
     }
     let wrappers: [Read; READS.len()] = [read::<0>, read::<1>, read::<2>, read::<3>];
     if let Some(((_, place), wrapper)) = READS
@@ -304,7 +318,7 @@ fn stop_sharing(id: u32) {
     for (user, own) in &mut sessions.users {
         // SAFETY: the driver's own function, for a session that asked for this and is not destroyed. `load` stored it
         // before it shared anything.
-        *own = unsafe { mem::transmute::<usize, Session>(load)(*user) } == 0;
+        *own = driver(|| unsafe { mem::transmute::<usize, Session>(load)(*user) }) == 0;
     }
     crate::log(format_args!(
         "dlss: function {id:x} is not known, {} sessions loaded their own settings",
@@ -323,30 +337,39 @@ unsafe extern "system" fn read<const N: usize>(
     seventh: usize,
     eighth: usize,
 ) -> i32 {
-    let mut sessions = sessions();
     let real = REAL_READS.get(N).map_or(0, |real| real.load(Ordering::Acquire));
+    // SAFETY: the driver's own function, with the caller's arguments; `query` stored it before it returned this one.
+    let call = |session| unsafe {
+        mem::transmute::<usize, Read>(real)(session, second, third, fourth, fifth, sixth, seventh, eighth)
+    };
+    if IN_DRIVER.get() {
+        return call(session);
+    }
+    let mut sessions = sessions();
     let (profile, found) = match N {
         0 => (0, second),
         2 => (0, third),
         _ => (second, 0),
     };
     let target = sessions.resolve(session, profile);
-    // SAFETY: the driver's own function, with the caller's arguments; `query` stored it before it returned this one.
-    // On success it has written a profile to `found`, if it writes one.
-    unsafe {
-        let status = mem::transmute::<usize, Read>(real)(target, second, third, fourth, fifth, sixth, seventh, eighth);
-        if status == 0 && target != session && found != 0 {
-            let profile = ptr::read_unaligned(found as *const usize);
-            if !sessions.profiles.contains(&profile) {
-                sessions.profiles.push(profile);
-            }
+    let status = driver(|| call(target));
+    if status == 0 && target != session && found != 0 {
+        // SAFETY: on success the driver has written a profile there.
+        let profile = unsafe { ptr::read_unaligned(found as *const usize) };
+        if !sessions.profiles.contains(&profile) {
+            sessions.profiles.push(profile);
         }
-        status
     }
+    status
 }
 
 /// Replaces `NvAPI_DRS_LoadSettings`.
 unsafe extern "system" fn load(session: usize) -> i32 {
+    // SAFETY: the driver's own function.
+    let call = || unsafe { mem::transmute::<usize, Session>(REAL_LOAD.load(Ordering::Acquire))(session) };
+    if IN_DRIVER.get() {
+        return call();
+    }
     let mut sessions = sessions();
     // SAFETY: always works.
     let sharing = sessions.owner == unsafe { GetCurrentThreadId() };
@@ -354,8 +377,7 @@ unsafe extern "system" fn load(session: usize) -> i32 {
         return 0;
     }
     sessions.forget(session);
-    // SAFETY: the driver's own function.
-    let status = unsafe { mem::transmute::<usize, Session>(REAL_LOAD.load(Ordering::Acquire))(session) };
+    let status = driver(call);
     if status == 0 && sharing && sessions.loaded == 0 {
         sessions.loaded = session;
     }
@@ -364,13 +386,17 @@ unsafe extern "system" fn load(session: usize) -> i32 {
 
 /// Replaces `NvAPI_DRS_DestroySession`. The session the others use stays until the game exits.
 unsafe extern "system" fn destroy(session: usize) -> i32 {
+    // SAFETY: the driver's own function.
+    let call = || unsafe { mem::transmute::<usize, Session>(REAL_DESTROY.load(Ordering::Acquire))(session) };
+    if IN_DRIVER.get() {
+        return call();
+    }
     let mut sessions = sessions();
     if session != 0 && session == sessions.loaded {
         return 0;
     }
     sessions.forget(session);
-    // SAFETY: the driver's own function.
-    unsafe { mem::transmute::<usize, Session>(REAL_DESTROY.load(Ordering::Acquire))(session) }
+    driver(call)
 }
 
 #[cfg(test)]

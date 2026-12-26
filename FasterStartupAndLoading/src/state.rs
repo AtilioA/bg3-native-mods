@@ -1,7 +1,6 @@
 //! What the game is doing.
 
-use core::ptr;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use crate::game::Build;
 
@@ -27,15 +26,15 @@ pub(crate) fn client_state() -> u32 {
     }
     // SAFETY: the global of the supported build. The client and its state machine live until the game exits.
     unsafe {
-        let client = ptr::read_volatile(at as *const usize);
+        let client = AtomicUsize::from_ptr(at as *mut usize).load(Ordering::Acquire);
         if client == 0 {
             return 0;
         }
-        let machine = ptr::read_volatile(client.wrapping_add(CLIENT_MACHINE) as *const usize);
+        let machine = AtomicUsize::from_ptr(client.wrapping_add(CLIENT_MACHINE) as *mut usize).load(Ordering::Acquire);
         if machine == 0 {
             return 0;
         }
-        ptr::read_volatile(machine.wrapping_add(CLIENT_STATE) as *const u32)
+        AtomicU32::from_ptr(machine.wrapping_add(CLIENT_STATE) as *mut u32).load(Ordering::Acquire)
     }
 }
 

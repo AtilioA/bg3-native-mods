@@ -230,11 +230,10 @@ pub(crate) unsafe fn install(base: usize, build: &'static Build) -> Result<(), p
     check.extend([0x41, 0x5b, 0x41, 0x5a, 0x41, 0x59, 0x41, 0x58]); // pop r11, r10, r9, r8
     check.extend([0x49, 0x63, 0x54, 0x24, 0x20]); // movsxd rdx, [r12+20h]
 
-    // Whole jobs, so nothing after the replaced instructions runs.
+    // Whole jobs, so nothing after the replaced instructions runs. A jump leaves no frame without unwind data.
     let job = |at: usize, expected: &'static [u8], function: Function| {
-        let mut code = vec![0x48, 0x83, 0xec, 0x28]; // sub rsp, 28h
-        patch::call(&mut code, function as usize);
-        code.extend([0x48, 0x83, 0xc4, 0x28, 0xc3]); // add rsp, 28h; ret
+        let mut code = Vec::new();
+        patch::jump(&mut code, function as usize);
         Splice {
             at: base.wrapping_add(at),
             expected,
@@ -242,20 +241,22 @@ pub(crate) unsafe fn install(base: usize, build: &'static Build) -> Result<(), p
         }
     };
 
-    // SAFETY: the redirected functions keep their signatures, and the new code does what it replaces. Without the
-    // check, which comes last, nothing is ever queued here, so nothing waits.
+    // SAFETY: the redirected functions keep their signatures, and the new code does what it replaces. The functions
+    // need the loader that `step` stores, so all of this is installed or nothing.
     unsafe {
-        patch::redirect(&calls)?;
-        patch::splice(&[
-            job(m.bank_job, &BANK_JOB_CODE, bank),
-            job(m.templates_job, &TEMPLATES_JOB_CODE, templates),
-            job(m.stats_job, &STATS_JOB_CODE, stats),
-            Splice {
-                at: base.wrapping_add(m.check),
-                expected: &CHECK_CODE,
-                code: check,
-            },
-        ])
+        patch::both(
+            &calls,
+            &[
+                job(m.bank_job, &BANK_JOB_CODE, bank),
+                job(m.templates_job, &TEMPLATES_JOB_CODE, templates),
+                job(m.stats_job, &STATS_JOB_CODE, stats),
+                Splice {
+                    at: base.wrapping_add(m.check),
+                    expected: &CHECK_CODE,
+                    code: check,
+                },
+            ],
+        )
     }
 }
 
@@ -264,7 +265,7 @@ unsafe extern "system" fn step(loader: usize, step: *mut i32) -> u32 {
     let m = addrs();
     // SAFETY: the game's own fields. Only this thread changes the step, and the list of banks is complete.
     unsafe {
-        let jobs = ptr::read_volatile(loader.wrapping_add(UNFINISHED) as *const u32);
+        let jobs = AtomicU32::from_ptr(loader.wrapping_add(UNFINISHED) as *mut u32).load(Ordering::SeqCst);
         LOADER.store(loader, Ordering::Relaxed);
         let now = ptr::read(step);
         let mut progress = progress();

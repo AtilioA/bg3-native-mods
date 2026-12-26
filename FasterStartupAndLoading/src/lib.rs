@@ -36,7 +36,7 @@ use windows_sys::{
     Win32::{
         Foundation::{HMODULE, TRUE},
         System::{
-            LibraryLoader::{DisableThreadLibraryCalls, GetModuleFileNameW, GetModuleHandleW},
+            LibraryLoader::{GetModuleFileNameW, GetModuleHandleW},
             SystemServices::DLL_PROCESS_ATTACH,
         },
     },
@@ -220,7 +220,6 @@ pub unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_vo
     if reason == DLL_PROCESS_ATTACH {
         // SAFETY: our own module handle; the game's code has not started.
         unsafe {
-            DisableThreadLibraryCalls(module);
             if let Some(path) = module_path(module) {
                 start(&path);
             }

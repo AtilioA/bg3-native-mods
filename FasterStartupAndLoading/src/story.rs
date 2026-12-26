@@ -36,6 +36,10 @@ const KEEP: usize = 3;
 /// Changes when the format of the cache changes.
 const VERSION: &[u8] = b"FasterStartupAndLoading story 1";
 
+/// After `[`: marks for parts that Script Extender can rewrite while the story compiles, depending on its settings. The
+/// source does not show whether it will, so a story with them is never kept.
+const REWRITTEN: [&[u8]; 2] = [b"EXTENDER_ONLY]", b"BEGIN_NO_EXTENDER]"];
+
 static COMPILE_AT: AtomicUsize = AtomicUsize::new(0);
 static BUILD_ID: OnceLock<[u32; 2]> = OnceLock::new();
 
@@ -92,13 +96,20 @@ fn osiris_build() -> Option<[u32; 2]> {
 
 /// Identifies the game, the compiler and its input.
 fn key(source: &Path, compiler: [u32; 2]) -> io::Result<blake3::Hash> {
+    let source = fs::read(source)?;
+    if source
+        .split(|&byte| byte == b'[')
+        .any(|part| REWRITTEN.iter().any(|mark| part.starts_with(mark)))
+    {
+        return Err(io::Error::other("Script Extender may rewrite it"));
+    }
     let mut hasher = blake3::Hasher::new();
     hasher.update(VERSION);
     let build = BUILD_ID.get().copied().unwrap_or([0, 0]);
     for part in build.into_iter().chain(compiler) {
         hasher.update(&part.to_le_bytes());
     }
-    hasher.update_rayon(&fs::read(source)?);
+    hasher.update_rayon(&source);
     Ok(hasher.finalize())
 }
 
@@ -189,7 +200,7 @@ fn cached(folder: &Path, source: &Path, compiler: [u32; 2], original: impl FnOnc
     let before = match key(source, compiler) {
         Ok(key) => key,
         Err(error) => {
-            crate::log(format_args!("story: cannot read the source: {error}"));
+            crate::log(format_args!("story: compiled, not kept: {error}"));
             return original();
         }
     };
@@ -282,6 +293,10 @@ mod tests {
         assert!(load("fails", 1, false, false), "a failed compile is not kept");
         assert!(load("edited", 1, true, true));
         assert!(load("edited", 1, true, true), "an edited source is not kept");
+        for text in ["/* [EXTENDER_ONLY] a */", "// [BEGIN_NO_EXTENDER]"] {
+            assert!(load(text, 1, true, false));
+            assert!(load(text, 1, true, false), "a source for Script Extender is not kept");
+        }
         for text in ["c", "d", "e"] {
             assert!(load(text, 1, true, false));
         }

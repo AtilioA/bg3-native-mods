@@ -76,6 +76,13 @@ pub(crate) fn call_offset(at: usize, target: usize) -> Option<i32> {
     target.checked_signed_diff(next)?.try_into().ok()
 }
 
+/// Bytes of the game to replace, already checked.
+struct Edit {
+    at: usize,
+    old: Vec<u8>,
+    new: Vec<u8>,
+}
+
 /// Redirects all calls, or none.
 ///
 /// # Errors
@@ -85,6 +92,29 @@ pub(crate) fn call_offset(at: usize, target: usize) -> Option<i32> {
 /// Every `at` must lie in mapped code of this process that no thread is running, and every `replacement` must have
 /// the signature of its `expected` function.
 pub(crate) unsafe fn redirect(calls: &[Redirect]) -> Result<(), Error> {
+    // SAFETY: as here.
+    unsafe { both(calls, &[]) }
+}
+
+/// Redirects all calls and replaces instructions in all places, or changes nothing.
+///
+/// # Errors
+/// As [`redirect`].
+///
+/// # Safety
+/// As [`redirect`] and [`splice`].
+pub(crate) unsafe fn both(calls: &[Redirect], places: &[Splice<'_>]) -> Result<(), Error> {
+    // SAFETY: as here. Everything is checked before the first write.
+    unsafe {
+        let mut edits = redirect_edits(calls)?;
+        edits.extend(splice_edits(places)?);
+        write_all(&edits)
+    }
+}
+
+/// # Safety
+/// As [`redirect`].
+unsafe fn redirect_edits(calls: &[Redirect]) -> Result<Vec<Edit>, Error> {
     for call in calls {
         // SAFETY: `at` is mapped code (caller).
         let code = unsafe { ptr::read_unaligned(call.at as *const [u8; CALL_LEN]) };
@@ -93,7 +123,7 @@ pub(crate) unsafe fn redirect(calls: &[Redirect]) -> Result<(), Error> {
         }
     }
     let Some(first) = calls.first() else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let size = calls
         .len()
@@ -109,24 +139,46 @@ pub(crate) unsafe fn redirect(calls: &[Redirect]) -> Result<(), Error> {
             ptr::write(stub as *mut [u8; JUMP.len()], JUMP);
             ptr::write_unaligned(target as *mut usize, call.replacement);
         }
-        let operand = call.at.checked_add(1).ok_or(Error::NoMemoryNearby)?;
         let old = call_offset(call.at, call.expected).ok_or(Error::NoMemoryNearby)?;
         let new = call_offset(call.at, stub).ok_or(Error::NoMemoryNearby)?;
-        edits.push((operand, old, new));
+        edits.push(Edit {
+            at: call.at.checked_add(1).ok_or(Error::NoMemoryNearby)?,
+            old: old.to_le_bytes().to_vec(),
+            new: new.to_le_bytes().to_vec(),
+        });
     }
-    let mut previous = 0;
     // SAFETY: our own allocation.
-    if unsafe { VirtualProtect(stubs as *const c_void, size, PAGE_EXECUTE_READ, &raw mut previous) } == 0 {
-        return Err(Error::Protected(stubs));
+    unsafe { make_executable(stubs, size)? };
+    Ok(edits)
+}
+
+/// # Safety
+/// `at` must be `size` bytes of our own memory, with finished code.
+unsafe fn make_executable(at: usize, size: usize) -> Result<(), Error> {
+    let mut previous = 0;
+    // SAFETY: our own memory (caller).
+    unsafe {
+        if VirtualProtect(at as *const c_void, size, PAGE_EXECUTE_READ, &raw mut previous) == 0 {
+            return Err(Error::Protected(at));
+        }
+        FlushInstructionCache(GetCurrentProcess(), at as *const c_void, size);
     }
-    for (index, &(operand, _, new)) in edits.iter().enumerate() {
-        // SAFETY: the operand of a verified call instruction.
-        if !unsafe { write_code(operand, &new.to_le_bytes()) } {
-            for &(operand, old, _) in edits.iter().take(index) {
+    Ok(())
+}
+
+/// Makes all changes, or none.
+///
+/// # Safety
+/// The edits must be verified and still match the code.
+unsafe fn write_all(edits: &[Edit]) -> Result<(), Error> {
+    for (index, edit) in edits.iter().enumerate() {
+        // SAFETY: verified code (caller).
+        if !unsafe { write_code(edit.at, &edit.new) } {
+            for done in edits.iter().take(index) {
                 // SAFETY: as above; it was writable a moment ago.
-                unsafe { write_code(operand, &old.to_le_bytes()) };
+                unsafe { write_code(done.at, &done.old) };
             }
-            return Err(Error::Protected(operand));
+            return Err(Error::Protected(edit.at));
         }
     }
     Ok(())
@@ -148,6 +200,12 @@ pub(crate) fn call(code: &mut Vec<u8>, function: usize) {
     code.extend(function.to_le_bytes());
 }
 
+/// Appends a jump to `target`, which changes no register.
+pub(crate) fn jump(code: &mut Vec<u8>, target: usize) {
+    code.extend(JUMP);
+    code.extend(target.to_le_bytes());
+}
+
 /// Replaces instructions in all places, or none.
 ///
 /// # Errors
@@ -157,6 +215,13 @@ pub(crate) fn call(code: &mut Vec<u8>, function: usize) {
 /// Every `at` must lie in mapped code of this process that no thread is running, and the new code must do what the
 /// code around it needs.
 pub(crate) unsafe fn splice(places: &[Splice<'_>]) -> Result<(), Error> {
+    // SAFETY: as here.
+    unsafe { both(&[], places) }
+}
+
+/// # Safety
+/// As [`splice`].
+unsafe fn splice_edits(places: &[Splice<'_>]) -> Result<Vec<Edit>, Error> {
     for place in places {
         // SAFETY: mapped code (caller).
         let code = unsafe { slice::from_raw_parts(place.at as *const u8, place.expected.len()) };
@@ -165,7 +230,7 @@ pub(crate) unsafe fn splice(places: &[Splice<'_>]) -> Result<(), Error> {
         }
     }
     let Some(first) = places.first() else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let memory = allocate_near(first.at, PAGE).ok_or(Error::NoMemoryNearby)?;
     let mut code = Vec::new();
@@ -173,37 +238,27 @@ pub(crate) unsafe fn splice(places: &[Splice<'_>]) -> Result<(), Error> {
     for place in places {
         let start = memory.checked_add(code.len()).ok_or(Error::NoMemoryNearby)?;
         let offset = call_offset(place.at, start).ok_or(Error::NoMemoryNearby)?;
-        let mut jump = vec![0xe9];
-        jump.extend(offset.to_le_bytes());
-        jump.resize(place.expected.len(), 0x90);
-        edits.push(jump);
+        let mut new = vec![0xe9];
+        new.extend(offset.to_le_bytes());
+        new.resize(place.expected.len(), 0x90);
+        edits.push(Edit {
+            at: place.at,
+            old: place.expected.to_vec(),
+            new,
+        });
         code.extend(&place.code);
-        code.extend(JUMP);
         let next = place.at.checked_add(place.expected.len());
-        code.extend(next.ok_or(Error::NoMemoryNearby)?.to_le_bytes());
+        jump(&mut code, next.ok_or(Error::NoMemoryNearby)?);
     }
     if code.len() > PAGE {
         return Err(Error::NoMemoryNearby);
     }
-    let mut previous = 0;
     // SAFETY: our own page, large enough.
     unsafe {
         ptr::copy_nonoverlapping(code.as_ptr(), memory as *mut u8, code.len());
-        if VirtualProtect(memory as *const c_void, PAGE, PAGE_EXECUTE_READ, &raw mut previous) == 0 {
-            return Err(Error::Protected(memory));
-        }
+        make_executable(memory, PAGE)?;
     }
-    for (index, (place, jump)) in places.iter().zip(&edits).enumerate() {
-        // SAFETY: verified instructions of the same length.
-        if !unsafe { write_code(place.at, jump) } {
-            for place in places.iter().take(index) {
-                // SAFETY: as above; it was writable a moment ago.
-                unsafe { write_code(place.at, place.expected) };
-            }
-            return Err(Error::Protected(place.at));
-        }
-    }
-    Ok(())
+    Ok(edits)
 }
 
 /// # Safety
@@ -337,6 +392,13 @@ mod tests {
             let bad = Redirect { expected: at, ..good };
             assert_eq!(redirect(&[good, bad]), Err(Error::UnexpectedCode(at)));
             assert_eq!(run(), 7, "nothing may change when one call is wrong");
+            let wrong = Splice {
+                at: memory as usize,
+                expected: &[0x90; 5],
+                code: Vec::new(),
+            };
+            assert_eq!(both(&[good], &[wrong]), Err(Error::UnexpectedCode(memory as usize)));
+            assert_eq!(run(), 7, "nothing may change when other code is wrong");
             assert_eq!(redirect(&[good]), Ok(()));
             assert_eq!(run(), 42);
         }

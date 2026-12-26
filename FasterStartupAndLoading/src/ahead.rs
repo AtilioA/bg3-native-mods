@@ -49,6 +49,9 @@ const MOST_READS: usize = 1_000_000;
 type Parts = BTreeMap<String, Vec<(u64, u64)>>;
 
 static ON: AtomicBool = AtomicBool::new(false);
+/// Whether a thread is waiting for the end of a loading screen, or doing its work after it.
+static BUSY: AtomicBool = AtomicBool::new(false);
+static FETCHED: AtomicBool = AtomicBool::new(false);
 /// Handle, start and length of each read of this load.
 static READS: Mutex<Vec<(usize, u64, u32)>> = Mutex::new(Vec::new());
 
@@ -88,46 +91,56 @@ unsafe extern "system" fn read(
     unsafe { ReadFile(file, buffer, length, done, overlapped) }
 }
 
-/// Called when the first main menu is about to appear.
-pub(crate) fn start() {
-    let Some(local) = env::var_os("LOCALAPPDATA").filter(|_| ON.swap(false, Ordering::Relaxed)) else {
+/// Called in every tick at the end of a loading screen, for the main menu and for a level. The thread ends soon after
+/// that: the game's state must not be read while the game quits.
+pub(crate) fn loading_ends() {
+    if !ON.load(Ordering::Relaxed) || BUSY.swap(true, Ordering::AcqRel) {
         return;
-    };
-    let list = PathBuf::from(local).join("FasterStartupAndLoading").join("reads");
-    let _ = thread::Builder::new().spawn(move || {
-        let mut fetched = false;
-        loop {
+    }
+    let _ = thread::Builder::new().spawn(|| {
+        let state = loop {
             thread::sleep(Duration::from_millis(200));
             let state = client_state();
-            if !matches!(state, MENU | RUNNING) {
-                continue;
+            if !server_works(state) {
+                break state;
             }
-            let reads = mem::take(&mut *READS.lock().unwrap_or_else(PoisonError::into_inner));
+        };
+        let reads = mem::take(&mut *READS.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Some(local) = env::var_os("LOCALAPPDATA") {
+            let list = PathBuf::from(local).join("FasterStartupAndLoading").join("reads");
             if state == RUNNING && !reads.is_empty() {
-                let parts =
-                    merge(reads.iter().filter_map(|&(file, at, length)| {
-                        Some((paks::path(file)?, at, at.checked_add(length.into())?))
-                    }));
-                let saved = save(&list, &parts);
-                crate::log(format_args!("read_ahead: {} MB noted, {saved:?}", size(&parts) >> 20));
-            }
-            if state == MENU && !fetched {
-                fetched = true;
-                let start = Instant::now();
-                let parts = load(&list);
-                let done = if available() > size(&parts).saturating_add(SPARE) {
-                    fetch(&parts)
-                } else {
-                    0
-                };
-                crate::log(format_args!(
-                    "read_ahead: {} MB read in {} ms",
-                    done >> 20,
-                    start.elapsed().as_millis()
-                ));
+                note(&list, &reads);
+            } else if state == MENU && !FETCHED.swap(true, Ordering::Relaxed) {
+                fetch_noted(&list);
             }
         }
+        BUSY.store(false, Ordering::Release);
     });
+}
+
+fn note(list: &Path, reads: &[(usize, u64, u32)]) {
+    let parts = merge(
+        reads
+            .iter()
+            .filter_map(|&(file, at, length)| Some((paks::path(file)?, at, at.checked_add(length.into())?))),
+    );
+    let saved = save(list, &parts);
+    crate::log(format_args!("read_ahead: {} MB noted, {saved:?}", size(&parts) >> 20));
+}
+
+fn fetch_noted(list: &Path) {
+    let start = Instant::now();
+    let parts = load(list);
+    let done = if available() > size(&parts).saturating_add(SPARE) {
+        fetch(&parts)
+    } else {
+        0
+    };
+    crate::log(format_args!(
+        "read_ahead: {} MB read in {} ms",
+        done >> 20,
+        start.elapsed().as_millis()
+    ));
 }
 
 fn available() -> u64 {

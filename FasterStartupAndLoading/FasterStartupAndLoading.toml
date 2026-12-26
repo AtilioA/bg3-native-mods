@@ -40,5 +40,5 @@ script_cleanup = true
 story_cache = true
 # Read files of the last load into memory while the main menu is up. Needs keep_paks.
 read_ahead = true
-# Do not wait for background textures. Surfaces may be blurry for a moment.
+# Do not wait for background textures. Surfaces may be blurry very briefly.
 skip_textures = true

@@ -22,7 +22,7 @@ Without `MinimalMainMenu`, the menu loads its 3D scene and takes longer without 
 - **Speeds up lookups and parsing:** faster pak lookups, name table lookups, stats parsing/tables, LSF node searches, and ASCII path case conversion.
 - **Cuts redundant I/O and driver work:** keeps paks open, caches missing data folder checks, reads save-load pak ranges ahead on the main menu, and loads NVIDIA driver settings once while DLSS starts.
 
-Saves and loaded game data are not altered.
+The mod does not edit your save files. In tests, the loaded game data and saves made with and without the mod matched. As with any mod, keep a backup of important saves.
 
 ## Install
 
@@ -70,7 +70,7 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 ## Compatibility
 
 - Game version **4.78.54.485**, DirectX 11 (`bg3_dx11.exe`) and Vulkan (`bg3.exe`). On any other game version, the mod does nothing and logs why.
-- Game files and saves are not modified.
+- The mod changes the game only in memory. It does not edit game files or save files.
 
 ## Build from source
 
