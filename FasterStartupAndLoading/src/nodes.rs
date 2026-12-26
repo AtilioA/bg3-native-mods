@@ -3,14 +3,14 @@
 //! it is its own sibling, so the game goes through all siblings that are left: the time for a file with many simple
 //! templates grows with the square of their number.
 
-use crate::patch::{self, Splice};
+use crate::{
+    game::Build,
+    patch::{self, Splice},
+};
 
 /// `mov r14, [rdi+78h]; nop`, before that loop: the nodes in `r14`, the index of the first one in `ebx`, the number of
 /// the parent in `esi`, and -1 in `r10d`.
-const SEARCH: usize = 0x40f_b84a;
 const SEARCH_START: [u8; 6] = [0x4c, 0x8b, 0x77, 0x78, 0x66, 0x90];
-/// Where the function returns `r10d`: -1, not found.
-const NOT_FOUND: usize = 0x40f_b96b;
 
 /// Siblings have the same parent, so if the first one has another one, none can match. A node without a name is left to
 /// the game. `rax` is free here.
@@ -31,15 +31,16 @@ fn check(not_found: usize) -> Vec<u8> {
 }
 
 /// # Safety
-/// `base` must be the supported executable, and its code must not have started.
-pub(crate) unsafe fn install(base: usize) -> Result<(), patch::Error> {
+/// `base` must be the executable matching `build`, and its code must not have started.
+pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
+    let (search, not_found) = build.nodes;
     let mut code = SEARCH_START.to_vec();
-    code.extend(check(base.wrapping_add(NOT_FOUND)));
+    code.extend(check(base.wrapping_add(not_found)));
     // SAFETY: runs the replaced instructions, then either the game's loop or the end of the same function, with the
     // registers it expects.
     unsafe {
         patch::splice(&[Splice {
-            at: base.wrapping_add(SEARCH),
+            at: base.wrapping_add(search),
             expected: &SEARCH_START,
             code,
         }])

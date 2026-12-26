@@ -3,27 +3,31 @@
 use core::ptr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-/// Global pointer to the client, its state machine, and the state in that.
-const CLIENT: usize = 0x5fd_b270;
+use crate::game::Build;
+
+/// Offsets from the client to its state machine and state.
 const CLIENT_MACHINE: usize = 0x90;
 const CLIENT_STATE: usize = 0x08;
 
-static BASE: AtomicUsize = AtomicUsize::new(0);
+static CLIENT: AtomicUsize = AtomicUsize::new(0);
 /// Whether the main menu was about to appear at least once.
 pub(crate) static STARTED: AtomicBool = AtomicBool::new(false);
 
 /// # Safety
-/// `base` must be the supported executable.
-pub(crate) unsafe fn install(base: usize) {
-    BASE.store(base, Ordering::Relaxed);
+/// `base` must be the executable matching `build`.
+pub(crate) unsafe fn install(base: usize, build: &Build) {
+    CLIENT.store(base.wrapping_add(build.client), Ordering::Relaxed);
 }
 
 /// The client's game state, 0 if there is none yet.
 pub(crate) fn client_state() -> u32 {
-    let base = BASE.load(Ordering::Relaxed);
+    let at = CLIENT.load(Ordering::Relaxed);
+    if at == 0 {
+        return 0;
+    }
     // SAFETY: the global of the supported build. The client and its state machine live until the game exits.
     unsafe {
-        let client = ptr::read_volatile(base.wrapping_add(CLIENT) as *const usize);
+        let client = ptr::read_volatile(at as *const usize);
         if client == 0 {
             return 0;
         }

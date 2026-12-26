@@ -25,7 +25,10 @@ use windows_sys::Win32::System::{
 };
 use windows_sys::w;
 
-use crate::patch::{self, Redirect};
+use crate::{
+    game::Build,
+    patch::{self, Redirect},
+};
 
 /// `bool (Renderer*)`: starts DLSS and stores whether it is available.
 type Start = unsafe extern "system" fn(*mut c_void) -> u8;
@@ -35,9 +38,6 @@ type Session = unsafe extern "system" fn(usize) -> i32;
 /// No function has more arguments; newer drivers have a fifth one in `GetSetting`. Those it does not have are passed on
 /// unread.
 type Read = unsafe extern "system" fn(usize, usize, usize, usize, usize, usize, usize, usize) -> i32;
-
-const START: usize = 0x40b_d270;
-const START_CALL: usize = 0x407_1b12;
 
 const INITIALIZE: u32 = 0x0150_e828;
 /// `NvAPI_DRS_LoadSettings` and `NvAPI_DRS_DestroySession`.
@@ -134,14 +134,15 @@ fn sessions() -> MutexGuard<'static, Sessions> {
 }
 
 /// # Safety
-/// `base` must be the supported executable, and its code must not have started.
-pub(crate) unsafe fn install(base: usize) -> Result<(), patch::Error> {
-    GAME_START.store(base.wrapping_add(START), Ordering::Relaxed);
+/// `base` must be the executable matching `build`, and its code must not have started.
+pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
+    let (start_call, start_fn) = build.nvidia;
+    GAME_START.store(base.wrapping_add(start_fn), Ordering::Relaxed);
     // SAFETY: same signature (caller for the rest).
     unsafe {
         patch::redirect(&[Redirect {
-            at: base.wrapping_add(START_CALL),
-            expected: base.wrapping_add(START),
+            at: base.wrapping_add(start_call),
+            expected: base.wrapping_add(start_fn),
             replacement: start as *const () as usize,
         }])
     }

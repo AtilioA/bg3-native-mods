@@ -1,12 +1,12 @@
 //! To compare paths, the game makes every letter lower case with a search in a table of 1,414 letters. Of the ASCII
 //! characters, only A to Z are in it.
 
-use crate::patch::{self, Splice};
+use crate::{
+    game::Build,
+    patch::{self, Splice},
+};
 
-/// `u32 (const char*)`: the first character of a UTF-8 text in lower case.
-const LOWER: usize = 0x414_8a30;
-const DECODE: usize = 0x414_8630;
-/// `sub rsp, 28h; call DECODE`
+/// `sub rsp, 28h; call decode`
 const START: [u8; 9] = [0x48, 0x83, 0xec, 0x28, 0xe8, 0xf7, 0xfb, 0xff, 0xff];
 
 const ASCII: [u8; 19] = [
@@ -21,15 +21,16 @@ const ASCII: [u8; 19] = [
 ];
 
 /// # Safety
-/// `base` must be the supported executable, and its code must not have started.
-pub(crate) unsafe fn install(base: usize) -> Result<(), patch::Error> {
+/// `base` must be the executable matching `build`, and its code must not have started.
+pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
+    let (lower, decode) = build.letters;
     let mut code = ASCII.to_vec();
     code.extend([0x48, 0x83, 0xec, 0x28]);
-    patch::call(&mut code, base.wrapping_add(DECODE));
+    patch::call(&mut code, base.wrapping_add(decode));
     // SAFETY: either the same result as the function, or its first instructions.
     unsafe {
         patch::splice(&[Splice {
-            at: base.wrapping_add(LOWER),
+            at: base.wrapping_add(lower),
             expected: &START,
             code,
         }])

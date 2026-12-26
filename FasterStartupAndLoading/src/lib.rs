@@ -4,6 +4,7 @@
 mod ahead;
 mod clock;
 mod files;
+mod game;
 mod image;
 mod letters;
 mod lookup;
@@ -265,86 +266,95 @@ unsafe fn start(dll: &Path) {
     // SAFETY: null asks for the executable, which stays loaded.
     let base = unsafe { GetModuleHandleW(ptr::null()) } as usize;
     // SAFETY: a loaded executable starts with its headers.
-    if let Err((timestamp, image_size)) = unsafe { image::identify(base) } {
-        log(format_args!(
-            "not active: unknown game version ({timestamp:#x}, {image_size:#x}). Only DirectX 11 (bg3_dx11.exe 4.78.54.485) is supported."
-        ));
-        return;
-    }
-    log(format_args!("active for bg3_dx11.exe 4.78.54.485"));
+    let build = match unsafe { image::identify(base) } {
+        Ok(build) => build,
+        Err((timestamp, image_size)) => {
+            log(format_args!(
+                "not active: unknown game version ({timestamp:#x}, {image_size:#x}). Look for an update of this mod."
+            ));
+            return;
+        }
+    };
+    log(format_args!("active for {}", build.name));
     let config =
         Config::parse(&fs::read_to_string(dll.with_file_name("FasterStartupAndLoading.toml")).unwrap_or_default());
     log(format_args!("{config:?}"));
-    // SAFETY: the supported executable, before its code runs (caller).
+    // SAFETY: the executable matches `build`, before its code runs (caller).
     unsafe {
-        state::install(base);
+        state::install(base, build);
         if let Some(count) = config.workers {
-            log(format_args!("workers: {}", image::set_workers(base, count)));
+            log(format_args!("workers: {}", image::set_workers(base, build, count)));
         }
         if config.missing_folders {
-            log(format_args!("missing_folders: {}", files::install(base)));
+            log(format_args!("missing_folders: {}", files::install(base, build)));
         }
         if config.keep_paks {
-            let kept = paks::install(base);
+            let kept = paks::install(base, build);
             log(format_args!("keep_paks: {kept}"));
             if config.read_ahead && kept {
-                log(format_args!("read_ahead: {}", ahead::install(base)));
+                log(format_args!("read_ahead: {}", ahead::install(base, build)));
             }
         }
         if config.uncap != Loops::default() {
-            log(format_args!("uncap: {:?}", ticks::install(base, config.uncap)));
+            log(format_args!("uncap: {:?}", ticks::install(base, build, config.uncap)));
         }
         if config.story_cache {
-            log(format_args!("story_cache: {:?}", story::install(base)));
+            log(format_args!("story_cache: {:?}", story::install(base, build)));
         }
         if config.pak_lookup {
             log(format_args!(
                 "pak_lookup: {:?}",
-                lookup::install(base, config.pak_lookup_check)
+                lookup::install(base, build, config.pak_lookup_check)
             ));
         }
         if config.dlss_settings {
-            log(format_args!("dlss_settings: {:?}", nvidia::install(base)));
+            log(format_args!("dlss_settings: {:?}", nvidia::install(base, build)));
         }
         if config.strings {
-            log(format_args!("strings: {:?}", strings::install(base)));
+            log(format_args!("strings: {:?}", strings::install(base, build)));
         }
         // `read_ahead` needs to know when the menu appears.
         if config.skip_textures || config.short_menu_wait || config.read_ahead {
             log(format_args!(
                 "skip_textures, short_menu_wait: {:?}",
-                streaming::install(base, config.skip_textures, config.short_menu_wait)
+                streaming::install(base, build, config.skip_textures, config.short_menu_wait)
             ));
         }
         if config.stats_clear {
-            log(format_args!("stats_clear: {:?}", stats::install(base)));
+            log(format_args!("stats_clear: {:?}", stats::install(base, build)));
         }
         if config.stats_search {
-            log(format_args!("stats_search: {:?}", stats::install_search(base)));
+            log(format_args!("stats_search: {:?}", stats::install_search(base, build)));
         }
         if config.stats_table {
-            log(format_args!("stats_table: {:?}", stats::install_table(base)));
+            log(format_args!("stats_table: {:?}", stats::install_table(base, build)));
         }
         if config.node_search {
-            log(format_args!("node_search: {:?}", nodes::install(base)));
+            log(format_args!("node_search: {:?}", nodes::install(base, build)));
         }
         if config.letter_case {
-            log(format_args!("letter_case: {:?}", letters::install(base)));
+            log(format_args!("letter_case: {:?}", letters::install(base, build)));
         }
         if config.removal_search {
-            log(format_args!("removal_search: {:?}", removal::install(base)));
+            log(format_args!("removal_search: {:?}", removal::install(base, build)));
         }
         if config.module_overlap != Order::Normal {
             log(format_args!(
                 "module_overlap: {:?}",
-                module::install(base, config.module_overlap)
+                module::install(base, build, config.module_overlap)
             ));
         }
         if config.one_script_setup {
-            log(format_args!("one_script_setup: {:?}", scripts::install_setup(base)));
+            log(format_args!(
+                "one_script_setup: {:?}",
+                scripts::install_setup(base, build)
+            ));
         }
         if config.script_cleanup {
-            log(format_args!("script_cleanup: {:?}", scripts::install_cleanup(base)));
+            log(format_args!(
+                "script_cleanup: {:?}",
+                scripts::install_cleanup(base, build)
+            ));
         }
     }
 }

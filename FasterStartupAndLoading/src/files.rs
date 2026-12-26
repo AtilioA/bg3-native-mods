@@ -17,6 +17,7 @@ use windows_sys::Win32::{
 
 use crate::{
     clock::now,
+    game::Build,
     image::{self, Import},
 };
 
@@ -43,9 +44,16 @@ static FOLDERS: LazyLock<RwLock<Folders>> = LazyLock::new(RwLock::default);
 
 /// # Safety
 /// As [`image::replace`].
-pub(crate) unsafe fn install(base: usize) -> bool {
+pub(crate) unsafe fn install(base: usize, build: &Build) -> bool {
     // SAFETY: same signature (caller for the rest).
-    unsafe { image::replace(base, Import::GetFileAttributesW, attributes as *const () as usize) }
+    unsafe {
+        image::replace(
+            base,
+            build,
+            Import::GetFileAttributesW,
+            attributes as *const () as usize,
+        )
+    }
 }
 
 /// The folder part and the name of a null-terminated path.

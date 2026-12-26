@@ -67,11 +67,11 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 [FasterStartupAndLoading] active for bg3_dx11.exe 4.78.54.485
 ```
 
-followed by the active configuration and patch lines (`Ok(())` / `true`).
+(or `bg3.exe 4.78.54.485` on Vulkan), followed by the active configuration and patch lines (`Ok(())` / `true`).
 
 ## Compatibility
 
-- Game version **4.78.54.485**, DirectX 11 (`bg3_dx11.exe`) only. On Vulkan (`bg3.exe`) or any other game version, the mod does nothing and logs why.
+- Game version **4.78.54.485**, DirectX 11 (`bg3_dx11.exe`) and Vulkan (`bg3.exe`). On any other game version, the mod does nothing and logs why.
 - Game files and saves are not modified.
 
 ## Build from source

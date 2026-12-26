@@ -17,10 +17,12 @@ try {
     Invoke-Cargo fmt --check
     Invoke-Cargo clippy --all-targets --locked
     Invoke-Cargo test --locked
-    if (Test-Path "$GameBin\bg3_dx11.exe") {
-        $env:BG3_COPY = "$GameBin\bg3_dx11.exe"
-        Invoke-Cargo test --locked patches_the_real_executable '--' --ignored
-        Invoke-Cargo test --locked finds_text_like_the_game '--' --ignored
+    foreach ($exe in 'bg3_dx11.exe', 'bg3.exe') {
+        if (Test-Path "$GameBin\$exe") {
+            $env:BG3_COPY = "$GameBin\$exe"
+            Invoke-Cargo test --locked patches_the_real_executable '--' --ignored
+            Invoke-Cargo test --locked finds_text_like_the_game '--' --ignored
+        }
     }
     # Keep local folder names and build timestamps out of the published DLL so builds are reproducible.
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$HOME\.cargo" }

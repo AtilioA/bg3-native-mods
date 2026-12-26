@@ -9,6 +9,7 @@ use core::{ffi::c_void, mem};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::{
+    game::Build,
     patch::{self, Redirect},
     state::STARTED,
 };
@@ -16,10 +17,6 @@ use crate::{
 /// `Result* (Wait*, Result*, float seconds, u16 what)`
 type Ready = unsafe extern "system" fn(*mut c_void, *mut c_void, f32, u16) -> *mut c_void;
 
-const READY: usize = 0x3d0_1a10;
-/// The main menu, and the client state `PrepareRunning`. Both pass 0, which stands for everything.
-const MENU: usize = 0x184_9b80;
-const PREPARE_RUNNING: usize = 0x424_f0c8;
 /// What teleports pass: 1 = render scene, 4 = visuals, physics, terrain and equipment, without 2 = virtual textures.
 const WITHOUT_VIRTUAL_TEXTURES: u16 = 0x105;
 /// `Wait` starts with the seconds to wait at least. The menu asks for the first value and gets the second.
@@ -29,34 +26,43 @@ const SHORT_MINIMUM: f32 = 0.1;
 /// `const void* (DependencyObject*, const DependencyProperty*, u32 size)`
 type GetValue = unsafe extern "system" fn(*mut c_void, *const c_void, u32) -> *const c_void;
 
-const GET_VALUE: usize = 0x45e_eb80;
-/// Where a `TimerTrigger` reads `MillisecondsPerTick` before it starts its timer.
-const TIMER_STARTS: [usize; 2] = [0x488_dc9f, 0x488_dd62];
 /// Of all pages, only the main menu has a timer with this time.
 const BUTTONS: i32 = 900;
 static SHORT_BUTTONS: i32 = 100;
 
-static BASE: AtomicUsize = AtomicUsize::new(0);
+static READY_AT: AtomicUsize = AtomicUsize::new(0);
+static GET_VALUE_AT: AtomicUsize = AtomicUsize::new(0);
 static SKIP_TEXTURES: AtomicBool = AtomicBool::new(false);
 static SHORT_MENU_WAIT: AtomicBool = AtomicBool::new(false);
 
 /// # Safety
-/// `base` must be the supported executable, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, skip_textures: bool, short_menu_wait: bool) -> Result<(), patch::Error> {
-    BASE.store(base, Ordering::Relaxed);
+/// `base` must be the executable matching `build`, and its code must not have started.
+pub(crate) unsafe fn install(
+    base: usize,
+    build: &Build,
+    skip_textures: bool,
+    short_menu_wait: bool,
+) -> Result<(), patch::Error> {
+    let streaming = build.streaming;
+    READY_AT.store(base.wrapping_add(streaming.ready), Ordering::Relaxed);
+    GET_VALUE_AT.store(base.wrapping_add(streaming.get_value), Ordering::Relaxed);
     SKIP_TEXTURES.store(skip_textures, Ordering::Relaxed);
     SHORT_MENU_WAIT.store(short_menu_wait, Ordering::Relaxed);
-    let calls = [(MENU, menu_ready as Ready), (PREPARE_RUNNING, ready)].map(|(at, replacement)| Redirect {
+    let calls = [
+        (streaming.menu, menu_ready as Ready),
+        (streaming.prepare_running, ready),
+    ]
+    .map(|(at, replacement)| Redirect {
         at: base.wrapping_add(at),
-        expected: base.wrapping_add(READY),
+        expected: base.wrapping_add(streaming.ready),
         replacement: replacement as usize,
     });
     // SAFETY: same signature (caller for the rest).
     unsafe { patch::redirect(&calls)? };
     if short_menu_wait {
-        let calls = TIMER_STARTS.map(|at| Redirect {
+        let calls = streaming.timer_starts.map(|at| Redirect {
             at: base.wrapping_add(at),
-            expected: base.wrapping_add(GET_VALUE),
+            expected: base.wrapping_add(streaming.get_value),
             replacement: timer_time as GetValue as usize,
         });
         // SAFETY: same signature (caller for the rest).
@@ -66,7 +72,7 @@ pub(crate) unsafe fn install(base: usize, skip_textures: bool, short_menu_wait: 
 }
 
 unsafe extern "system" fn timer_time(object: *mut c_void, property: *const c_void, size: u32) -> *const c_void {
-    let function = BASE.load(Ordering::Relaxed).wrapping_add(GET_VALUE);
+    let function = GET_VALUE_AT.load(Ordering::Relaxed);
     // SAFETY: the game's own call; the property is an `i32`, which the game reads right after this.
     unsafe {
         let value = mem::transmute::<usize, GetValue>(function)(object, property, size);
@@ -100,7 +106,7 @@ unsafe extern "system" fn ready(wait: *mut c_void, result: *mut c_void, seconds:
     } else {
         what
     };
-    let function = BASE.load(Ordering::Relaxed).wrapping_add(READY);
+    let function = READY_AT.load(Ordering::Relaxed);
     // SAFETY: the game's own call, with its own value or one it passes elsewhere.
     unsafe { mem::transmute::<usize, Ready>(function)(wait, result, seconds, what) }
 }

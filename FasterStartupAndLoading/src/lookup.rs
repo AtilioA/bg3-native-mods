@@ -12,6 +12,7 @@ use std::{
 
 use crate::{
     clock::now,
+    game::Build,
     patch::{self, Redirect},
 };
 
@@ -24,24 +25,15 @@ type OpenFile = unsafe extern "system" fn(usize, usize, usize, usize, usize) -> 
 /// `void (Lock*)`: locks for writing.
 type LockList = unsafe extern "system" fn(*mut c_void);
 
-const FIND_FILE: usize = 0x418_01b0;
-const FIND_NODE: usize = 0x418_3730;
-/// The call for one pak, inside the function that opens a file from it.
-const CALL: usize = 0x414_10ac;
-const OPEN_FILE: usize = 0x414_1060;
-/// The same calls where the game asks whether a file exists and how large it is, inside the walk of the list.
-const DIRECT_CALLS: [usize; 2] = [0x40e_61cf, 0x40e_7cef];
-/// The call for each pak in the list, which is locked for reading.
-const WALK_CALL: usize = 0x415_b683;
-const LOCK_LIST: usize = 0x412_6d80;
-/// Clear the list, add a pak, remove a pak.
-const LOCK_CALLS: [usize; 3] = [0x410_a252, 0x410_a3c3, 0x410_a901];
 /// Folders each thread remembers.
 const FOLDERS: usize = 8;
 /// Milliseconds an answer counts.
 const VALID: u64 = 1000;
 
-static BASE: AtomicUsize = AtomicUsize::new(0);
+static FIND_FILE_AT: AtomicUsize = AtomicUsize::new(0);
+static FIND_NODE_AT: AtomicUsize = AtomicUsize::new(0);
+static OPEN_FILE_AT: AtomicUsize = AtomicUsize::new(0);
+static LOCK_LIST_AT: AtomicUsize = AtomicUsize::new(0);
 /// Ask the game anyway and compare.
 static CHECK: AtomicBool = AtomicBool::new(false);
 /// Answers compared with the game's.
@@ -102,25 +94,33 @@ impl Absent {
 }
 
 /// # Safety
-/// `base` must be the supported executable, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, check: bool) -> Result<(), patch::Error> {
-    BASE.store(base, Ordering::Relaxed);
+/// `base` must be the executable matching `build`, and its code must not have started.
+pub(crate) unsafe fn install(base: usize, build: &Build, check: bool) -> Result<(), patch::Error> {
+    let lookup = build.lookup;
+    FIND_FILE_AT.store(base.wrapping_add(lookup.find_file), Ordering::Relaxed);
+    FIND_NODE_AT.store(base.wrapping_add(lookup.find_node), Ordering::Relaxed);
+    OPEN_FILE_AT.store(base.wrapping_add(lookup.open_file), Ordering::Relaxed);
+    LOCK_LIST_AT.store(base.wrapping_add(lookup.lock_list), Ordering::Relaxed);
     CHECK.store(check, Ordering::Relaxed);
     let call = |at: usize, expected: usize, replacement: usize| Redirect {
         at: base.wrapping_add(at),
         expected: base.wrapping_add(expected),
         replacement,
     };
-    let [clear, add, remove] = LOCK_CALLS.map(|at| call(at, LOCK_LIST, lock_list as *const () as usize));
-    let walk = call(WALK_CALL, OPEN_FILE, open_from_list as *const () as usize);
-    let find = call(CALL, FIND_FILE, find as *const () as usize);
-    let [exists, size] = DIRECT_CALLS.map(|at| call(at, FIND_FILE, find_in_walk as *const () as usize));
+    let [clear, add, remove] = lookup
+        .lock_calls
+        .map(|at| call(at, lookup.lock_list, lock_list as *const () as usize));
+    let walk = call(lookup.walk_call, lookup.open_file, open_from_list as *const () as usize);
+    let find = call(lookup.call, lookup.find_file, find as *const () as usize);
+    let [exists, size] = lookup
+        .direct_calls
+        .map(|at| call(at, lookup.find_file, find_in_walk as *const () as usize));
     // SAFETY: same signatures (caller for the rest).
     unsafe { patch::redirect(&[clear, add, remove, walk, find, exists, size]) }
 }
 
 unsafe extern "system" fn lock_list(lock: *mut c_void) {
-    let function = BASE.load(Ordering::Relaxed).wrapping_add(LOCK_LIST);
+    let function = LOCK_LIST_AT.load(Ordering::Relaxed);
     // SAFETY: the game's own call.
     unsafe { mem::transmute::<usize, LockList>(function)(lock) };
     // Nobody is going through the list now, and those who do later see the new number.
@@ -128,7 +128,7 @@ unsafe extern "system" fn lock_list(lock: *mut c_void) {
 }
 
 unsafe extern "system" fn open_from_list(pak: usize, result: usize, path: usize, third: usize, fourth: usize) -> usize {
-    let function = BASE.load(Ordering::Relaxed).wrapping_add(OPEN_FILE);
+    let function = OPEN_FILE_AT.load(Ordering::Relaxed);
     let before = WALKING.replace(true);
     // SAFETY: the game's own call.
     let opened = unsafe { mem::transmute::<usize, OpenFile>(function)(pak, result, path, third, fourth) };
@@ -145,12 +145,11 @@ unsafe extern "system" fn find_in_walk(index: *const Index, path: *const Path, i
 }
 
 unsafe extern "system" fn find(index: *const Index, path: *const Path, in_root: u8, other: u8) -> *mut c_void {
-    let base = BASE.load(Ordering::Relaxed);
     // SAFETY: the unmodified functions of the supported build.
     let (file, node) = unsafe {
         (
-            mem::transmute::<usize, FindFile>(base.wrapping_add(FIND_FILE)),
-            mem::transmute::<usize, FindNode>(base.wrapping_add(FIND_NODE)),
+            mem::transmute::<usize, FindFile>(FIND_FILE_AT.load(Ordering::Relaxed)),
+            mem::transmute::<usize, FindNode>(FIND_NODE_AT.load(Ordering::Relaxed)),
         )
     };
     if !WALKING.get() {

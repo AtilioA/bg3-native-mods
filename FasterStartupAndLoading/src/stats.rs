@@ -3,11 +3,11 @@
 
 use core::{ffi::c_void, slice};
 
-use crate::patch::{self, Redirect, Splice};
+use crate::{
+    game::Build,
+    patch::{self, Redirect, Splice},
+};
 
-/// Import thunk of `memset`, and the calls in the line splitter that clear slot 0, slots 1 to 31, and the whole line.
-const MEMSET: usize = 0x4e6_7cca;
-const CALLS: [usize; 3] = [0x3c7_16cb, 0x3c7_16df, 0x3c7_16f3];
 const SLOT: usize = 0x1000;
 /// Cleared at the start of each slot. One byte would do.
 const START: usize = 16;
@@ -15,7 +15,6 @@ const START: usize = 16;
 /// Every name in the stats is kept once, and the game compares each new one with all kept ones, one at a time.
 /// `mov rdx, [r12+340h]`, before that loop: the list in `rdx`, its length in `ecx`, the index 0 in `edi`, the number
 /// of the name in `ebx`.
-const SEARCH: usize = 0x102_ec70;
 const SEARCH_START: [u8; 8] = [0x49, 0x8b, 0x94, 0x24, 0x40, 0x03, 0, 0];
 /// Moves the index ahead by 8 while the next 8 do not match and are not the last ones: the game's loop does the rest,
 /// and it compares one entry before it looks at the length. `rax` and
@@ -40,7 +39,6 @@ const SKIP: [u8; 52] = [
 
 /// The same for translated text: `mov rsi, rbx; nop`, before the loop. `rsi`: the entry to look at, 16 bytes each;
 /// `r15`: the end; `[rbp-31h]`: what to find. Entries differ if their first 4 bytes do.
-const TEXT_SEARCH: usize = 0x102_ea4a;
 const TEXT_SEARCH_START: [u8; 6] = [0x48, 0x8b, 0xf3, 0x0f, 0x1f, 0];
 /// Moves on by 4 entries while none of them can match and they are not the last ones. Uses `rax` and `xmm0` to `xmm3`.
 const TEXT_SKIP: [u8; 68] = [
@@ -65,12 +63,8 @@ const TEXT_SKIP: [u8; 68] = [
     0xeb, 0xc6, // jmp next; done:
 ];
 
-/// And for plain text: the call of the search, and what it calls.
-const PLAIN_SEARCH: (usize, usize) = (0xee_0577, 0xee_4a40);
-
 /// The parsed formulas are in a table by name, with only 13 rows: with thousands of names each search goes through
 /// hundreds. `mov edx, 13` before the table is made; every later use reads the number of rows from the table.
-const TABLE: usize = 0xed_8262;
 const TABLE_ROWS: [u8; 5] = [0xba, 13, 0, 0, 0];
 const MORE_ROWS: [u8; 5] = [0xba, 1, 0, 1, 0]; // 65537, a prime
 
@@ -106,7 +100,8 @@ struct List {
 
 /// # Safety
 /// As [`install`].
-pub(crate) unsafe fn install_search(base: usize) -> Result<(), patch::Error> {
+pub(crate) unsafe fn install_search(base: usize, build: &Build) -> Result<(), patch::Error> {
+    let stats = build.stats;
     let splice = |at: usize, expected: &'static [u8], skip: &[u8]| Splice {
         at: base.wrapping_add(at),
         expected,
@@ -116,12 +111,12 @@ pub(crate) unsafe fn install_search(base: usize) -> Result<(), patch::Error> {
     // signature and the result of the replaced function.
     unsafe {
         patch::splice(&[
-            splice(SEARCH, &SEARCH_START, &SKIP),
-            splice(TEXT_SEARCH, &TEXT_SEARCH_START, &TEXT_SKIP),
+            splice(stats.search, &SEARCH_START, &SKIP),
+            splice(stats.text_search, &TEXT_SEARCH_START, &TEXT_SKIP),
         ])?;
         patch::redirect(&[Redirect {
-            at: base.wrapping_add(PLAIN_SEARCH.0),
-            expected: base.wrapping_add(PLAIN_SEARCH.1),
+            at: base.wrapping_add(stats.plain_search.0),
+            expected: base.wrapping_add(stats.plain_search.1),
             replacement: find as *const () as usize,
         }])
     }
@@ -129,11 +124,11 @@ pub(crate) unsafe fn install_search(base: usize) -> Result<(), patch::Error> {
 
 /// # Safety
 /// As [`install`].
-pub(crate) unsafe fn install_table(base: usize) -> Result<(), patch::Error> {
+pub(crate) unsafe fn install_table(base: usize, build: &Build) -> Result<(), patch::Error> {
     // SAFETY: the same instruction with another number.
     unsafe {
         patch::splice(&[Splice {
-            at: base.wrapping_add(TABLE),
+            at: base.wrapping_add(build.stats.table),
             expected: &TABLE_ROWS,
             code: MORE_ROWS.to_vec(),
         }])
@@ -161,13 +156,14 @@ unsafe extern "system" fn find(found: *mut *const Text, list: *const List, wante
 }
 
 /// # Safety
-/// `base` must be the supported executable, and its code must not have started.
-pub(crate) unsafe fn install(base: usize) -> Result<(), patch::Error> {
+/// `base` must be the executable matching `build`, and its code must not have started.
+pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
+    let stats = build.stats;
     // SAFETY: same signature (caller for the rest).
     unsafe {
-        patch::redirect(&CALLS.map(|at| Redirect {
+        patch::redirect(&stats.calls.map(|at| Redirect {
             at: base.wrapping_add(at),
-            expected: base.wrapping_add(MEMSET),
+            expected: base.wrapping_add(stats.memset),
             replacement: clear as *const () as usize,
         }))
     }
@@ -195,7 +191,6 @@ mod tests {
 
     /// `void (Line*, const char* text, const char* single, ..., const char* separators)`, separators at `[rsp+38h]`.
     type Split = unsafe extern "system" fn(*mut u8, *const u8, *const u8, usize, usize, usize, *const u8);
-    const SPLIT: usize = 0x3c7_1690;
     const SIZE: usize = 0x2_1110;
 
     /// Fills in the import that the jump at `thunk` uses.
@@ -228,11 +223,12 @@ mod tests {
     }
 
     /// Import entries the splitter uses, and where they lead.
-    const fn imports() -> [(usize, &'static CStr, &'static CStr); 3] {
+    const fn imports(build: &Build) -> [(usize, &'static CStr, &'static CStr); 3] {
+        let [memset, memcpy, strtok] = build.stats.split_imports;
         [
-            (0x524_bf80, c"VCRUNTIME140.dll", c"memset"),
-            (0x524_bf70, c"VCRUNTIME140.dll", c"memcpy"),
-            (0x524_c7f8, c"ucrtbase.dll", c"strtok"),
+            (memset, c"VCRUNTIME140.dll", c"memset"),
+            (memcpy, c"VCRUNTIME140.dll", c"memcpy"),
+            (strtok, c"ucrtbase.dll", c"strtok"),
         ]
     }
 
@@ -337,9 +333,9 @@ mod tests {
         let texts: Vec<Text> = words.iter().map(text).collect();
         // SAFETY: maps the file without running its start code; the search needs only `memcmp`.
         unsafe {
-            let base = map();
-            import(base, 0x4e6_7cd0, c"memcmp");
-            let game: Find = mem::transmute(base + PLAIN_SEARCH.1);
+            let (base, build) = map();
+            import(base, build.stats.memcmp, c"memcmp");
+            let game: Find = mem::transmute(base + build.stats.plain_search.1);
             for length in 0..=words.len() {
                 let first = if length == 0 { ptr::null() } else { texts.as_ptr() };
                 let size = u32::try_from(length).unwrap();
@@ -360,17 +356,16 @@ mod tests {
     }
 
     /// Maps the copy of the game without running its start code.
-    unsafe fn map() -> usize {
+    unsafe fn map() -> (usize, &'static Build) {
         let path: Vec<u16> = env::var_os("BG3_COPY").unwrap().encode_wide().chain([0]).collect();
         // SAFETY: runs nothing; a mapped executable starts with its headers.
         unsafe {
             let base = LoadLibraryExW(path.as_ptr(), ptr::null_mut(), DONT_RESOLVE_DLL_REFERENCES) as usize;
-            assert!(crate::image::supported(base));
-            base
+            (base, crate::image::identify(base).unwrap())
         }
     }
 
-    /// Needs `BG3_COPY`, a copy of `bg3_dx11.exe`, and `BG3_LINES`, a file with lines from the game's stats files.
+    /// Needs `BG3_COPY`, a copy of `bg3_dx11.exe` or `bg3.exe`, and `BG3_LINES`, a file with lines from the game's stats files.
     /// Runs the game's own line splitter with and without the change.
     #[test]
     #[ignore = "needs a copy of the game executable and its stats files"]
@@ -384,8 +379,8 @@ mod tests {
         // SAFETY: maps the file without running its start code. The splitter needs only the imports set here and
         // the static data of the file. The buffers have the size the game uses.
         unsafe {
-            let base = map();
-            for (entry, library, name) in imports() {
+            let (base, build) = map();
+            for (entry, library, name) in imports(build) {
                 let module = LoadLibraryA(library.as_ptr().cast());
                 let function = GetProcAddress(module, name.as_ptr().cast()).unwrap() as usize;
                 let entry = (base + entry) as *mut usize;
@@ -393,7 +388,7 @@ mod tests {
                 assert_ne!(VirtualProtect(entry.cast(), 8, PAGE_READWRITE, &raw mut old), 0);
                 ptr::write(entry, function);
             }
-            let split: Split = mem::transmute(base + SPLIT);
+            let split: Split = mem::transmute(base + build.stats.split);
             let run = |line: &[u8], single: &CStr, separators: *const u8, fill: u8| {
                 let mut out = vec![fill; SIZE];
                 split(
@@ -431,7 +426,7 @@ mod tests {
                 })
                 .collect();
             let old = time();
-            install(base).unwrap();
+            install(base, build).unwrap();
             let new = time();
             let mut most = 0;
             for ((single, separators), before) in cases.iter().zip(before) {

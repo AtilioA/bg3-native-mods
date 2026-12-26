@@ -10,29 +10,28 @@ use windows_sys::Win32::System::{
     Threading::GetCurrentProcess,
 };
 
-/// `bg3_dx11.exe` 4.78.54.485: link time and image size.
-pub(crate) const BUILD: (u32, u32) = (0x6afd_b17e, 0x065b_6000);
+use crate::game::Build;
+
 /// `mov eax, 6; cmp ebx, eax; cmovg ebx, eax`
-const WORKER_LIMIT: usize = 0x410_7265;
 const WORKER_LIMIT_CODE: [u8; 10] = [0xb8, 6, 0, 0, 0, 0x3b, 0xd8, 0x0f, 0x4f, 0xd8];
 
-/// An import table entry of the supported build.
+/// An import table entry of a supported build.
 #[derive(Clone, Copy)]
 pub(crate) enum Import {
-    GetFileAttributesW = 0x524_b4d0,
-    MapViewOfFile = 0x524_b3d8,
-    UnmapViewOfFile = 0x524_b3d0,
-    CloseHandle = 0x524_b590,
-    CreateFileW = 0x524_b4f8,
-    CreateFileMappingW = 0x524_b3e0,
-    ReadFile = 0x524_b270,
+    GetFileAttributesW = 0,
+    MapViewOfFile = 1,
+    UnmapViewOfFile = 2,
+    CloseHandle = 3,
+    CreateFileW = 4,
+    CreateFileMappingW = 5,
+    ReadFile = 6,
 }
 
-/// Checks whether `base` is the supported executable, returning its `(timestamp, image_size)` otherwise.
+/// Checks whether `base` is a supported executable, returning its `(timestamp, image_size)` otherwise.
 ///
 /// # Safety
 /// `base` must be a mapped executable.
-pub(crate) unsafe fn identify(base: usize) -> Result<(), (u32, u32)> {
+pub(crate) unsafe fn identify(base: usize) -> Result<&'static Build, (u32, u32)> {
     // SAFETY: mapped executables start with valid headers.
     let headers = unsafe {
         let base = base as *const c_void;
@@ -42,22 +41,16 @@ pub(crate) unsafe fn identify(base: usize) -> Result<(), (u32, u32)> {
         };
         ptr::read_unaligned(base.byte_add(offset).cast::<IMAGE_NT_HEADERS64>())
     };
-    let found = (headers.FileHeader.TimeDateStamp, headers.OptionalHeader.SizeOfImage);
-    if found == BUILD { Ok(()) } else { Err(found) }
-}
-
-#[cfg(test)]
-pub(crate) unsafe fn supported(base: usize) -> bool {
-    // SAFETY: forwarded to `identify`.
-    unsafe { identify(base).is_ok() }
+    let (timestamp, image_size) = (headers.FileHeader.TimeDateStamp, headers.OptionalHeader.SizeOfImage);
+    Build::find(timestamp, image_size).ok_or((timestamp, image_size))
 }
 
 /// Raises or lowers the limit both worker pools share.
 ///
 /// # Safety
-/// `base` must be the supported executable, and its code must not have started.
-pub(crate) unsafe fn set_workers(base: usize, count: u8) -> bool {
-    let Some(at) = base.checked_add(WORKER_LIMIT) else {
+/// `base` must be the executable matching `build`, and its code must not have started.
+pub(crate) unsafe fn set_workers(base: usize, build: &Build, count: u8) -> bool {
+    let Some(at) = base.checked_add(build.worker_limit) else {
         return false;
     };
     let code = at as *mut [u8; WORKER_LIMIT_CODE.len()];
@@ -74,7 +67,7 @@ pub(crate) unsafe fn set_workers(base: usize, count: u8) -> bool {
 ///
 /// # Safety
 /// As [`set_workers`]; `replacement` must have the signature of the imported function.
-pub(crate) unsafe fn replace(base: usize, import: Import, replacement: usize) -> bool {
+pub(crate) unsafe fn replace(base: usize, build: &Build, import: Import, replacement: usize) -> bool {
     let name = match import {
         Import::GetFileAttributesW => c"GetFileAttributesW",
         Import::MapViewOfFile => c"MapViewOfFile",
@@ -84,7 +77,10 @@ pub(crate) unsafe fn replace(base: usize, import: Import, replacement: usize) ->
         Import::CreateFileMappingW => c"CreateFileMappingW",
         Import::ReadFile => c"ReadFile",
     };
-    let Some(entry) = base.checked_add_signed(import as isize) else {
+    let Some(&rva) = build.imports.get(import as usize) else {
+        return false;
+    };
+    let Some(entry) = base.checked_add(rva) else {
         return false;
     };
     let entry = entry as *mut usize;
@@ -119,7 +115,7 @@ mod tests {
     use std::{env, os::windows::ffi::OsStrExt};
     use windows_sys::Win32::System::LibraryLoader::{DONT_RESOLVE_DLL_REFERENCES, LoadLibraryExW};
 
-    /// Needs `BG3_COPY`: a copy of `bg3_dx11.exe`. It is mapped, never run.
+    /// Needs `BG3_COPY`: a copy of `bg3_dx11.exe` or `bg3.exe`. It is mapped, never run.
     #[test]
     #[ignore = "needs a copy of the game executable"]
     fn patches_the_real_executable() {
@@ -128,33 +124,37 @@ mod tests {
         // SAFETY: maps the file without running anything in it; only its own memory is changed.
         unsafe {
             let base = LoadLibraryExW(path.as_ptr(), ptr::null_mut(), DONT_RESOLVE_DLL_REFERENCES) as usize;
-            assert!(supported(base));
-            crate::story::install(base).unwrap();
-            crate::story::install(base).unwrap_err();
+            let build = identify(base).unwrap();
+            crate::story::install(base, build).unwrap();
+            crate::story::install(base, build).unwrap_err();
             let loops = crate::ticks::Loops {
                 server: true,
                 client: true,
             };
-            crate::ticks::install(base, loops).unwrap();
-            crate::ticks::install(base, loops).unwrap_err();
+            crate::ticks::install(base, build, loops).unwrap();
+            crate::ticks::install(base, build, loops).unwrap_err();
             for install in [
-                crate::strings::install,
-                |base| crate::streaming::install(base, true, true),
-                crate::nvidia::install,
-                crate::scripts::install_setup,
-                crate::scripts::install_cleanup,
-                crate::stats::install_search,
-                crate::nodes::install,
-                crate::letters::install,
-                crate::removal::install,
-                |base| crate::module::install(base, crate::module::Order::Overlap),
+                (|base, build| crate::lookup::install(base, build, false))
+                    as unsafe fn(usize, &'static Build) -> Result<(), crate::patch::Error>,
+                |base, build| crate::strings::install(base, build),
+                |base, build| crate::streaming::install(base, build, true, true),
+                |base, build| crate::nvidia::install(base, build),
+                |base, build| crate::scripts::install_setup(base, build),
+                |base, build| crate::scripts::install_cleanup(base, build),
+                |base, build| crate::stats::install(base, build),
+                |base, build| crate::stats::install_search(base, build),
+                |base, build| crate::stats::install_table(base, build),
+                |base, build| crate::nodes::install(base, build),
+                |base, build| crate::letters::install(base, build),
+                |base, build| crate::removal::install(base, build),
+                |base, build| crate::module::install(base, build, crate::module::Order::Overlap),
             ] {
-                install(base).unwrap();
-                install(base).unwrap_err();
+                install(base, build).unwrap();
+                install(base, build).unwrap_err();
             }
-            assert!(set_workers(base, 12));
-            assert_eq!(ptr::read((base + WORKER_LIMIT + 1) as *const u8), 12);
-            assert!(!set_workers(base, 12), "only the original code is accepted");
+            assert!(set_workers(base, build, 12));
+            assert_eq!(ptr::read((base + build.worker_limit + 1) as *const u8), 12);
+            assert!(!set_workers(base, build, 12), "only the original code is accepted");
             let kernel = GetModuleHandleA(c"kernel32.dll".as_ptr().cast());
             for (import, name) in [
                 (Import::GetFileAttributesW, c"GetFileAttributesW"),
@@ -165,14 +165,14 @@ mod tests {
                 (Import::CreateFileMappingW, c"CreateFileMappingW"),
                 (Import::ReadFile, c"ReadFile"),
             ] {
-                let entry = (base + import as usize) as *mut usize;
+                let entry = (base + build.imports[import as usize]) as *mut usize;
                 // Not resolved, so the entry still points at the name in the file.
                 let named = ptr::read(entry) + base + 2;
                 assert_eq!(core::ffi::CStr::from_ptr(named as *const i8), name);
-                assert!(!replace(base, import, 1), "an unknown entry stays as it is");
+                assert!(!replace(base, build, import, 1), "an unknown entry stays as it is");
                 let real = GetProcAddress(kernel, name.as_ptr().cast()).unwrap() as usize;
                 assert!(write(entry, real, PAGE_READWRITE));
-                assert!(replace(base, import, 1));
+                assert!(replace(base, build, import, 1));
                 assert_eq!(ptr::read(entry), 1);
             }
         }

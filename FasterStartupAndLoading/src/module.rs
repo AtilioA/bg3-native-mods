@@ -24,54 +24,34 @@
 
 use core::{cell::Cell, mem, ptr, slice};
 use std::sync::{
-    Condvar, Mutex, MutexGuard, PoisonError,
+    Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
     atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
 };
 
-use crate::patch::{self, Redirect, Splice};
+use crate::{
+    game::{self, Build},
+    patch::{self, Redirect, Splice},
+};
 
 /// `mov eax, [r13+18h]` (unfinished jobs); `movsxd rdx, [r12+20h]` (step). A step runs if `eax` is 0.
-const CHECK: usize = 0x18b_50ed;
 const CHECK_CODE: [u8; 9] = [0x41, 0x8b, 0x45, 0x18, 0x49, 0x63, 0x54, 0x24, 0x20];
 /// In the loader (`r13`): list of banks, and the length in that.
 const UNFINISHED: usize = 0x18;
 const BANK_LIST: usize = 0x30;
 const BANK_COUNT: usize = 0x2c;
 const BANKS: usize = 0x30;
-/// Function tables of banks: `Tags/`, and `Flags/` and one more that take longer than all others.
-const TAGS: usize = 0x58a_32e0;
-const SLOW: [usize; 2] = [0x549_b770, 0x549_a560];
 /// Stats, templates and maybe localization block a worker while others have to go on. The game has 3 fewer than this.
 const CPUS: usize = 8;
 
-/// Calls in the jobs, and what they call.
-const LOCALIZATION: (usize, usize) = (0x18b_c43d, 0x18b_6300);
-const LAST_BANK: (usize, usize) = (0x18b_c363, 0x41f_9090);
-const CONTENT: (usize, usize) = (0x18b_c4c8, 0x3bc_79b0);
-/// In the stats: before the formulas, and before the end.
-const FORMULAS: (usize, usize) = (0xed_aa11, 0xed_d840);
-const STATS_END: (usize, usize) = (0xee_04b2, 0xee_0980);
-
-const VOICES: (usize, usize) = (0x18b_7961, 0xf7_b0e0);
-/// Global pointer to the voices.
-const VOICES_POINTER: usize = 0x600_0350;
-const ATLASES: (usize, usize) = (0x18b_c491, 0x3cc_54b0);
-/// Global pointer to the icon atlases.
-const ATLASES_POINTER: usize = 0x604_a050;
 /// From the loader to the module, and the list of mods in that.
 const MODULE: [usize; 2] = [0x10, 0x140];
 const MODS: usize = 0x158;
 
 /// The job of one bank: `push rbx; sub rsp, 20h; mov rbx, rcx`.
-const BANK_JOB: usize = 0x18b_c3e0;
 const BANK_JOB_CODE: [u8; 9] = [0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9];
 /// The other jobs: `add rcx, 18h; jmp` to the functions after them.
-const TEMPLATES_JOB: usize = 0x18b_c3c0;
 const TEMPLATES_JOB_CODE: [u8; 9] = [0x48, 0x83, 0xc1, 0x18, 0xe9, 0xa7, 0xba, 0xff, 0xff];
-const TEMPLATES: usize = 0x18b_7e70;
-const STATS_JOB: usize = 0x18b_c3d0;
 const STATS_JOB_CODE: [u8; 9] = [0x48, 0x83, 0xc1, 0x18, 0xe9, 0xc7, 0xb6, 0xff, 0xff];
-const STATS: usize = 0x18b_7aa0;
 
 const STEP_LOCALIZATION: i32 = 0;
 const STEP_BANKS: i32 = 1;
@@ -93,10 +73,15 @@ pub(crate) enum Order {
 }
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
+static ADDRS: OnceLock<&'static game::Module> = OnceLock::new();
 static LOADER: AtomicUsize = AtomicUsize::new(0);
 static LATE: AtomicBool = AtomicBool::new(false);
 static PROGRESS: Mutex<Progress> = Mutex::new(Progress::new());
 static CHANGED: Condvar = Condvar::new();
+
+fn addrs() -> &'static game::Module {
+    ADDRS.get().copied().unwrap_or(&game::DX11.module)
+}
 
 thread_local! {
     /// The jobs this thread is in, to never wait for one of them.
@@ -224,8 +209,8 @@ fn change(edit: impl FnOnce(&mut Progress)) {
 }
 
 /// # Safety
-/// `base` must be the supported executable, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, order: Order) -> Result<(), patch::Error> {
+/// `base` must be the executable matching `build`, and its code must not have started.
+pub(crate) unsafe fn install(base: usize, build: &'static Build, order: Order) -> Result<(), patch::Error> {
     if std::thread::available_parallelism().map_or(1, usize::from) < CPUS {
         return Err(patch::Error::TooFewCpus);
     }
@@ -234,15 +219,17 @@ pub(crate) unsafe fn install(base: usize, order: Order) -> Result<(), patch::Err
         return Err(patch::Error::TooFewCpus);
     }
     BASE.store(base, Ordering::Relaxed);
+    let _ = ADDRS.set(&build.module);
     LATE.store(order == Order::Late, Ordering::Relaxed);
+    let m = &build.module;
     let calls = [
-        (LOCALIZATION, localization as Function),
-        (LAST_BANK, last_bank),
-        (CONTENT, content),
-        (FORMULAS, formulas),
-        (STATS_END, stats_end),
-        (VOICES, voices),
-        (ATLASES, atlases),
+        (m.localization, localization as Function),
+        (m.last_bank, last_bank),
+        (m.content, content),
+        (m.formulas, formulas),
+        (m.stats_end, stats_end),
+        (m.voices, voices),
+        (m.atlases, atlases),
     ]
     .map(|((at, function), replacement)| Redirect {
         at: base.wrapping_add(at),
@@ -279,11 +266,11 @@ pub(crate) unsafe fn install(base: usize, order: Order) -> Result<(), patch::Err
     unsafe {
         patch::redirect(&calls)?;
         patch::splice(&[
-            job(BANK_JOB, &BANK_JOB_CODE, bank),
-            job(TEMPLATES_JOB, &TEMPLATES_JOB_CODE, templates),
-            job(STATS_JOB, &STATS_JOB_CODE, stats),
+            job(m.bank_job, &BANK_JOB_CODE, bank),
+            job(m.templates_job, &TEMPLATES_JOB_CODE, templates),
+            job(m.stats_job, &STATS_JOB_CODE, stats),
             Splice {
-                at: base.wrapping_add(CHECK),
+                at: base.wrapping_add(m.check),
                 expected: &CHECK_CODE,
                 code: check,
             },
@@ -293,6 +280,7 @@ pub(crate) unsafe fn install(base: usize, order: Order) -> Result<(), patch::Err
 
 /// Returns 0 if the step may run, and may change the step.
 unsafe extern "system" fn step(loader: usize, step: *mut i32) -> u32 {
+    let m = addrs();
     // SAFETY: the game's own fields. Only this thread changes the step, and the list of banks is complete.
     unsafe {
         let jobs = ptr::read_volatile(loader.wrapping_add(UNFINISHED) as *const u32);
@@ -308,7 +296,7 @@ unsafe extern "system" fn step(loader: usize, step: *mut i32) -> u32 {
             let slow = progress
                 .waiting
                 .iter()
-                .filter(|&&bank| SLOW.contains(&kind(bank)))
+                .filter(|&&bank| m.slow.contains(&kind(bank)))
                 .count();
             progress.slow.queued = progress.slow.queued.wrapping_add(slow);
         }
@@ -333,15 +321,16 @@ unsafe fn banks(loader: usize) -> Vec<usize> {
     };
     banks.reverse();
     // SAFETY: the list holds banks.
-    banks.sort_by_key(|&bank| importance(unsafe { kind(bank) }));
+    banks.sort_by_key(|&bank| importance(unsafe { kind(bank) }, addrs()));
     banks
 }
 
-fn importance(kind: usize) -> usize {
-    if kind == TAGS {
+fn importance(kind: usize, m: &game::Module) -> usize {
+    if kind == m.tags {
         return 3;
     }
-    SLOW.iter()
+    m.slow
+        .iter()
         .rev()
         .position(|&slow| slow == kind)
         .map_or(0, |index| index.wrapping_add(1))
@@ -362,7 +351,7 @@ unsafe extern "system" fn bank(_: usize, _: usize, _: usize) -> usize {
     let bank = progress.waiting.pop();
     if let Some(bank) = bank {
         // SAFETY: from the list of banks.
-        let tags = unsafe { kind(bank) } == TAGS;
+        let tags = unsafe { kind(bank) } == addrs().tags;
         if LATE.load(Ordering::Relaxed) && !tags {
             progress.held.push(bank);
             return 0;
@@ -382,16 +371,17 @@ unsafe extern "system" fn bank(_: usize, _: usize, _: usize) -> usize {
 /// `bank` must be one the game queued a job for, and only once per job.
 unsafe fn load_bank(bank: usize) {
     let loader = LOADER.load(Ordering::Relaxed);
+    let m = addrs();
     // SAFETY: the second function of a bank loads it (caller for the rest).
     unsafe {
         let functions = ptr::read(bank as *const *const Function);
         ptr::read(functions.add(1))(bank, module(loader).wrapping_add(MODS), 0);
         let kind = kind(bank);
         change(|progress| {
-            if kind == TAGS {
+            if kind == m.tags {
                 progress.tags.done = progress.tags.queued;
             }
-            if SLOW.contains(&kind) {
+            if m.slow.contains(&kind) {
                 progress.slow.done = progress.slow.done.wrapping_add(1);
             }
             progress.banks.done = progress.banks.done.wrapping_add(1);
@@ -409,6 +399,7 @@ unsafe fn original(at: usize, a: usize, b: usize, c: usize) -> usize {
 }
 
 unsafe extern "system" fn localization(a: usize, b: usize, c: usize) -> usize {
+    let m = addrs();
     if LATE.load(Ordering::Relaxed) {
         wait(|progress| progress.stats.queued > 0 && progress.formulas == progress.stats.queued);
     }
@@ -418,15 +409,15 @@ unsafe extern "system" fn localization(a: usize, b: usize, c: usize) -> usize {
         ..outer
     });
     // SAFETY: the game's own call.
-    let result = unsafe { original(LOCALIZATION.1, a, b, c) };
+    let result = unsafe { original(m.localization.1, a, b, c) };
     INSIDE.set(outer);
     change(|progress| progress.localization.done = progress.localization.done.wrapping_add(1));
     // Still in the job, so step 3 waits for this as well.
     // SAFETY: what the later job does, with the same arguments.
     unsafe {
-        let voices = ptr::read(BASE.load(Ordering::Relaxed).wrapping_add(VOICES_POINTER) as *const usize);
+        let voices = ptr::read(BASE.load(Ordering::Relaxed).wrapping_add(m.voices_pointer) as *const usize);
         original(
-            VOICES.1,
+            m.voices.1,
             voices,
             module(LOADER.load(Ordering::Relaxed)).wrapping_add(MODS),
             0,
@@ -441,7 +432,7 @@ unsafe extern "system" fn voices(a: usize, b: usize, c: usize) -> usize {
         return 0;
     }
     // SAFETY: the game's own call.
-    unsafe { original(VOICES.1, a, b, c) }
+    unsafe { original(addrs().voices.1, a, b, c) }
 }
 
 unsafe extern "system" fn atlases(a: usize, b: usize, c: usize) -> usize {
@@ -449,12 +440,12 @@ unsafe extern "system" fn atlases(a: usize, b: usize, c: usize) -> usize {
         return 0;
     }
     // SAFETY: the game's own call.
-    unsafe { original(ATLASES.1, a, b, c) }
+    unsafe { original(addrs().atlases.1, a, b, c) }
 }
 
 unsafe extern "system" fn last_bank(a: usize, b: usize, c: usize) -> usize {
     // SAFETY: the game's own call.
-    let result = unsafe { original(LAST_BANK.1, a, b, c) };
+    let result = unsafe { original(addrs().last_bank.1, a, b, c) };
     change(|progress| progress.banks.done = progress.banks.done.wrapping_add(1));
     result
 }
@@ -489,6 +480,7 @@ unsafe fn step_2(counted: bool) -> usize {
         }
     });
     let loader = LOADER.load(Ordering::Relaxed);
+    let m = addrs();
     let outer = INSIDE.get();
     // SAFETY: the game's own calls: content gets the module, the others a pointer to the address of the loader, which
     // they need only during the call. Each part counts as finished exactly once, after it has run.
@@ -498,20 +490,20 @@ unsafe fn step_2(counted: bool) -> usize {
             unfinished.fetch_add(1, Ordering::SeqCst);
         }
         if part == 0 {
-            return original(STATS, &raw const loader as usize, 0, 0);
+            return original(m.stats, &raw const loader as usize, 0, 0);
         }
         INSIDE.set(Inside { other: true, ..outer });
         if part == 1 {
             wait(|progress| progress.tags.all_done());
-            original(TEMPLATES, &raw const loader as usize, 0, 0);
+            original(m.templates, &raw const loader as usize, 0, 0);
         } else {
-            original(CONTENT.1, module(loader), 0, 0);
+            original(m.content.1, module(loader), 0, 0);
         }
         INSIDE.set(outer);
         if part >= 2 {
             // Still in the job, so step 3 waits for this as well.
-            let manager = ptr::read(BASE.load(Ordering::Relaxed).wrapping_add(ATLASES_POINTER) as *const usize);
-            original(ATLASES.1, manager, module(loader), 0);
+            let manager = ptr::read(BASE.load(Ordering::Relaxed).wrapping_add(m.atlases_pointer) as *const usize);
+            original(m.atlases.1, manager, module(loader), 0);
             progress().atlases = true;
         }
         change(|progress| progress.other.done = progress.other.done.wrapping_add(1));
@@ -534,12 +526,13 @@ unsafe fn module(loader: usize) -> usize {
 }
 
 unsafe extern "system" fn formulas(a: usize, b: usize, c: usize) -> usize {
+    let m = addrs();
     let inside = INSIDE.get();
     change(|progress| progress.formulas = progress.formulas.wrapping_add(1));
     if LATE.load(Ordering::Relaxed) {
         wait(|progress| progress.order != 1 && progress.waiting.is_empty() && progress.other.all_done());
         // SAFETY: the list holds banks. The jobs of these left them to us.
-        unsafe { load_held(|bank| !SLOW.contains(&kind(bank))) };
+        unsafe { load_held(|bank| !m.slow.contains(&kind(bank))) };
     }
     wait(|progress| {
         // The banks are queued only after the stats job has started, maybe not yet.
@@ -551,7 +544,7 @@ unsafe extern "system" fn formulas(a: usize, b: usize, c: usize) -> usize {
         crate::log(format_args!("module_overlap: stats inside the localization job"));
     }
     // SAFETY: the game's own call.
-    let result = unsafe { original(FORMULAS.1, a, b, c) };
+    let result = unsafe { original(m.formulas.1, a, b, c) };
     // SAFETY: as above.
     unsafe { load_held(|_| true) };
     // Scripts of mods come next, and see everything.
@@ -581,7 +574,7 @@ unsafe extern "system" fn stats_end(a: usize, b: usize, c: usize) -> usize {
         wait(|progress| progress.other.all_done());
     }
     // SAFETY: the game's own call.
-    unsafe { original(STATS_END.1, a, b, c) }
+    unsafe { original(addrs().stats_end.1, a, b, c) }
 }
 
 #[cfg(test)]
@@ -614,9 +607,10 @@ mod tests {
 
     #[test]
     fn tags_and_slow_banks_come_first() {
-        let mut kinds = [5, SLOW[1], 6, TAGS, SLOW[0], 7];
-        kinds.sort_by_key(|&kind| importance(kind));
+        let m = &game::DX11.module;
+        let mut kinds = [5, m.slow[1], 6, m.tags, m.slow[0], 7];
+        kinds.sort_by_key(|&kind| importance(kind, m));
         kinds.reverse();
-        assert_eq!(kinds[..3], [TAGS, SLOW[0], SLOW[1]]);
+        assert_eq!(kinds[..3], [m.tags, m.slow[0], m.slow[1]]);
     }
 }

@@ -30,6 +30,7 @@ use windows_sys::{
 };
 
 use crate::{
+    game::Build,
     image::{self, Import},
     paks,
     state::{STARTED, client_state, server_works},
@@ -55,9 +56,9 @@ static READS: Mutex<Vec<(usize, u64, u32)>> = Mutex::new(Vec::new());
 ///
 /// # Safety
 /// As [`image::replace`].
-pub(crate) unsafe fn install(base: usize) -> bool {
+pub(crate) unsafe fn install(base: usize, build: &Build) -> bool {
     // SAFETY: same signature (caller for the rest).
-    let done = unsafe { image::replace(base, Import::ReadFile, read as *const () as usize) };
+    let done = unsafe { image::replace(base, build, Import::ReadFile, read as *const () as usize) };
     ON.store(done, Ordering::Relaxed);
     done
 }

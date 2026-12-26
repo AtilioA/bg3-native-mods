@@ -1,9 +1,11 @@
 //! When objects go away, also during a load, the game looks for each one in the list of its kind, one entry at a time.
 
-use crate::patch::{self, Splice};
+use crate::{
+    game::Build,
+    patch::{self, Splice},
+};
 
 /// `mov r8, [r9]; nop`, before that loop: the length in `edx` (not 0), the index 0 in `ecx`, the object in `rsi`.
-const SEARCH: usize = 0x3f1_7f08;
 const SEARCH_START: [u8; 8] = [0x4d, 0x8b, 0x01, 0x0f, 0x1f, 0x44, 0, 0];
 /// Moves the index ahead by 4 while the next 4 do not match and are not the last ones: the game's loop does the rest,
 /// and it compares one entry before it looks at the length. `rax` and `xmm0` to `xmm2` are free here.
@@ -26,9 +28,9 @@ const SKIP: [u8; 56] = [
 ];
 
 /// # Safety
-/// `base` must be the supported executable, and its code must not have started.
-pub(crate) unsafe fn install(base: usize) -> Result<(), patch::Error> {
-    let at = base.wrapping_add(SEARCH);
+/// `base` must be the executable matching `build`, and its code must not have started.
+pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
+    let at = base.wrapping_add(build.removal_search);
     if !std::arch::is_x86_feature_detected!("sse4.1") {
         return Err(patch::Error::UnexpectedCode(at));
     }

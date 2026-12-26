@@ -5,16 +5,16 @@
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::LazyLock;
 
-use crate::patch::{self, Splice};
+use crate::{
+    game::Build,
+    patch::{self, Splice},
+};
 
 /// In the game's "find or add": `rdi` = the first link of the chain, from `r15` = table, `rax` = chain, `r12d` = hash.
-const START: usize = 0x419_513e;
 const START_CODE: [u8; 9] = [0x49, 0x8d, 0x3c, 0xc7, 0x48, 0x89, 0x7c, 0x24, 0x20];
 /// There, after it found the name and counted the new user: `rsi` = entry.
-const FOUND: usize = 0x419_5388;
 const FOUND_CODE: [u8; 6] = [0x48, 0x8b, 0x7d, 0x87, 0x89, 0x1f];
 /// There, after it added the name: `[rbp+7]` = entry, `eax` = result, which the replaced code stores.
-const ADDED: usize = 0x419_53fa;
 const ADDED_CODE: [u8; 6] = [0x48, 0x8b, 0x5d, 0x87, 0x89, 0x03];
 
 const CHAINS: usize = 65535;
@@ -39,8 +39,9 @@ static KEPT: LazyLock<Box<[AtomicU64]>> =
 static COUNT: AtomicU32 = AtomicU32::new(0);
 
 /// # Safety
-/// `base` must be the supported executable, and its code must not have started.
-pub(crate) unsafe fn install(base: usize) -> Result<(), patch::Error> {
+/// `base` must be the executable matching `build`, and its code must not have started.
+pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
+    let (start_rva, found_rva, added_rva) = build.strings;
     LazyLock::force(&KEPT);
     let mut start = vec![
         0x49, 0x8d, 0x0c, 0xc7, // lea rcx, [r15+rax*8]
@@ -62,17 +63,17 @@ pub(crate) unsafe fn install(base: usize) -> Result<(), patch::Error> {
     unsafe {
         patch::splice(&[
             Splice {
-                at: base.wrapping_add(START),
+                at: base.wrapping_add(start_rva),
                 expected: &START_CODE,
                 code: start,
             },
             Splice {
-                at: base.wrapping_add(FOUND),
+                at: base.wrapping_add(found_rva),
                 expected: &FOUND_CODE,
                 code: found,
             },
             Splice {
-                at: base.wrapping_add(ADDED),
+                at: base.wrapping_add(added_rva),
                 expected: &ADDED_CODE,
                 code: added,
             },

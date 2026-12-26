@@ -9,7 +9,10 @@ use std::{
     fs, io,
     os::windows::ffi::OsStringExt,
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Instant, SystemTime},
 };
 
@@ -18,7 +21,7 @@ use windows_sys::Win32::System::{
 };
 
 use crate::{
-    image::BUILD,
+    game::Build,
     patch::{self, Redirect},
 };
 
@@ -26,8 +29,6 @@ use crate::{
 /// game does not load the story if this returns false.
 type Compile = unsafe extern "system" fn(*const c_void, *const c_void, *const c_void) -> u8;
 
-const COMPILE: usize = 0x382_2bc0;
-const CALL: usize = 0x2aa_d862;
 /// Offset of the `COsiris` pointer in the first argument. Without one, the game does nothing.
 const OSIRIS: usize = 0x10;
 /// Compiled stories to keep, about 32 MB each: one for every set of mods in use.
@@ -35,17 +36,20 @@ const KEEP: usize = 3;
 /// Changes when the format of the cache changes.
 const VERSION: &[u8] = b"FasterStartupAndLoading story 1";
 
-static BASE: AtomicUsize = AtomicUsize::new(0);
+static COMPILE_AT: AtomicUsize = AtomicUsize::new(0);
+static BUILD_ID: OnceLock<[u32; 2]> = OnceLock::new();
 
 /// # Safety
-/// `base` must be the supported executable, and its code must not have started.
-pub(crate) unsafe fn install(base: usize) -> Result<(), patch::Error> {
-    BASE.store(base, Ordering::Relaxed);
+/// `base` must be the executable matching `build`, and its code must not have started.
+pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
+    let (call, compile_fn) = build.story;
+    COMPILE_AT.store(base.wrapping_add(compile_fn), Ordering::Relaxed);
+    let _ = BUILD_ID.set([build.timestamp, build.image_size]);
     // SAFETY: same signature (caller for the rest).
     unsafe {
         patch::redirect(&[Redirect {
-            at: base.wrapping_add(CALL),
-            expected: base.wrapping_add(COMPILE),
+            at: base.wrapping_add(call),
+            expected: base.wrapping_add(compile_fn),
             replacement: compile as *const () as usize,
         }])
     }
@@ -90,7 +94,8 @@ fn osiris_build() -> Option<[u32; 2]> {
 fn key(source: &Path, compiler: [u32; 2]) -> io::Result<blake3::Hash> {
     let mut hasher = blake3::Hasher::new();
     hasher.update(VERSION);
-    for part in [BUILD.0, BUILD.1].into_iter().chain(compiler) {
+    let build = BUILD_ID.get().copied().unwrap_or([0, 0]);
+    for part in build.into_iter().chain(compiler) {
         hasher.update(&part.to_le_bytes());
     }
     hasher.update_rayon(&fs::read(source)?);
@@ -218,7 +223,7 @@ fn in_game_temp(path: &Path) -> bool {
 }
 
 unsafe extern "system" fn compile(story: *const c_void, source: *const c_void, log: *const c_void) -> u8 {
-    let function = BASE.load(Ordering::Relaxed).wrapping_add(COMPILE);
+    let function = COMPILE_AT.load(Ordering::Relaxed);
     // SAFETY: the unmodified function of the supported build, with the game's arguments.
     let original = || unsafe { mem::transmute::<usize, Compile>(function)(story, source, log) };
     // SAFETY: the first argument is a story, the second a string.

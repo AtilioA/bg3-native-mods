@@ -26,7 +26,10 @@ use windows_sys::{
     core::BOOL,
 };
 
-use crate::image::{self, Import};
+use crate::{
+    game::Build,
+    image::{self, Import},
+};
 
 /// What the game opens a pak with: path, share mode and flags.
 type Key = (Box<[u16]>, u32, u32);
@@ -68,15 +71,20 @@ static SERVED: AtomicU64 = AtomicU64::new(0);
 
 /// # Safety
 /// As [`image::replace`].
-pub(crate) unsafe fn install(base: usize) -> bool {
+pub(crate) unsafe fn install(base: usize, build: &Build) -> bool {
     // Unmap and close first: they change nothing until a view is kept.
     // SAFETY: same signatures (caller for the rest).
     unsafe {
-        image::replace(base, Import::UnmapViewOfFile, unmap as *const () as usize)
-            && image::replace(base, Import::CloseHandle, close as *const () as usize)
-            && image::replace(base, Import::MapViewOfFile, map as *const () as usize)
-            && image::replace(base, Import::CreateFileMappingW, create_mapping as *const () as usize)
-            && image::replace(base, Import::CreateFileW, create as *const () as usize)
+        image::replace(base, build, Import::UnmapViewOfFile, unmap as *const () as usize)
+            && image::replace(base, build, Import::CloseHandle, close as *const () as usize)
+            && image::replace(base, build, Import::MapViewOfFile, map as *const () as usize)
+            && image::replace(
+                base,
+                build,
+                Import::CreateFileMappingW,
+                create_mapping as *const () as usize,
+            )
+            && image::replace(base, build, Import::CreateFileW, create as *const () as usize)
     }
 }
 

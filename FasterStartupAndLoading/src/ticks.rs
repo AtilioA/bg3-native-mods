@@ -5,6 +5,7 @@ use core::{ffi::c_void, mem};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
 use crate::{
+    game::Build,
     patch::{self, Redirect},
     state::{client_state, client_waits, server_works},
 };
@@ -12,15 +13,12 @@ use crate::{
 /// `void (Limiter*)`: waits for the rest of the tick.
 type Limit = unsafe extern "system" fn(*mut c_void);
 
-const LIMIT: usize = 0x412_2c60;
-const SERVER_CALL: usize = 0x5e_4ed7;
-const CLIENT_CALL: usize = 0x3f7_75c9;
 /// `i64`: microseconds per tick.
 const PERIOD: usize = 0x18;
 /// Not 0: the limiter then skips measuring time as well, so fades never end and the load hangs.
 const SHORT: i64 = 2000;
 
-static BASE: AtomicUsize = AtomicUsize::new(0);
+static LIMIT_AT: AtomicUsize = AtomicUsize::new(0);
 /// The periods to go back to, 0 if they were never changed.
 static SERVER_NORMAL: AtomicI64 = AtomicI64::new(0);
 static CLIENT_NORMAL: AtomicI64 = AtomicI64::new(0);
@@ -33,20 +31,21 @@ pub(crate) struct Loops {
 }
 
 /// # Safety
-/// `base` must be the supported executable, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, loops: Loops) -> Result<(), patch::Error> {
-    BASE.store(base, Ordering::Relaxed);
+/// `base` must be the executable matching `build`, and its code must not have started.
+pub(crate) unsafe fn install(base: usize, build: &Build, loops: Loops) -> Result<(), patch::Error> {
+    let (limit_fn, server_call, client_call) = build.ticks;
+    LIMIT_AT.store(base.wrapping_add(limit_fn), Ordering::Relaxed);
     let call = |at: usize, hook: Limit| Redirect {
         at: base.wrapping_add(at),
-        expected: base.wrapping_add(LIMIT),
+        expected: base.wrapping_add(limit_fn),
         replacement: hook as usize,
     };
     let mut calls = Vec::new();
     if loops.server {
-        calls.push(call(SERVER_CALL, server));
+        calls.push(call(server_call, server));
     }
     if loops.client {
-        calls.push(call(CLIENT_CALL, client));
+        calls.push(call(client_call, client));
     }
     // SAFETY: same signature (caller for the rest).
     unsafe { patch::redirect(&calls) }
@@ -65,7 +64,7 @@ unsafe extern "system" fn client(limiter: *mut c_void) {
 /// # Safety
 /// `limiter` must be the game's limiter of the calling thread.
 unsafe fn limit(limiter: *mut c_void, lift: bool, normal: &AtomicI64) {
-    let function = BASE.load(Ordering::Relaxed).wrapping_add(LIMIT);
+    let function = LIMIT_AT.load(Ordering::Relaxed);
     // SAFETY: the unmodified function of the supported build; the period is an aligned field of the limiter.
     unsafe {
         set_period(AtomicI64::from_ptr(limiter.byte_add(PERIOD).cast()), lift, normal);
