@@ -42,7 +42,6 @@ FIXES = [
     ("Keep the compiled story", "story_cache", 3.8, "load", True),
     ("Do not wait for background textures", "skip_textures", 3.8, "load", True),
     ("Read files ahead, first load after a restart", "read_ahead", 2.4, "load", True),
-    ("Set up scripts once (off by default)", "one_script_setup", 1.1, "load", False),
     ("Load the driver settings for DLSS once", "dlss_settings", 1.4, "start", True),
     ("Faster name lookup", "strings", 1.0, "start", False),
     ("More workers, fewer file operations", "workers, keep_paks, missing_folders", 1.8, "start", True),

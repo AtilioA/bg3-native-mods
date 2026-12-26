@@ -80,9 +80,7 @@ pub(crate) struct Build {
     pub(crate) nodes: (usize, usize),
     /// `(start_call, start)`
     pub(crate) nvidia: (usize, usize),
-    pub(crate) removal_search: usize,
-    /// `(early_call, set_up, collect)`
-    pub(crate) scripts: (usize, usize, usize),
+    pub(crate) collect_scripts: usize,
     pub(crate) stats: Stats,
     /// `(call, compile)`
     pub(crate) story: (usize, usize),
@@ -140,8 +138,7 @@ pub(crate) const DX11: Build = Build {
     },
     nodes: (0x40f_b84a, 0x40f_b96b),
     nvidia: (0x407_1b12, 0x40b_d270),
-    removal_search: 0x3f1_7f08,
-    scripts: (0x280_07f6, 0x387_9c30, 0x396_c480),
+    collect_scripts: 0x396_c480,
     stats: Stats {
         memset: 0x4e6_7cca,
         calls: [0x3c7_16cb, 0x3c7_16df, 0x3c7_16f3],
@@ -215,8 +212,7 @@ pub(crate) const VULKAN: Build = Build {
     },
     nodes: (0x413_1c8a, 0x413_1dab),
     nvidia: (0x407_854b, 0x40d_8ed0),
-    removal_search: 0x3f1_af98,
-    scripts: (0x280_0706, 0x387_9b60, 0x396_c3e0),
+    collect_scripts: 0x396_c3e0,
     stats: Stats {
         memset: 0x4e7_d9ea,
         calls: [0x3c7_1f1b, 0x3c7_1f2f, 0x3c7_1f43],

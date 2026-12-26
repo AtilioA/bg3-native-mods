@@ -7,7 +7,7 @@
 use core::{ffi::c_void, mem, slice};
 use std::{
     cell::{Cell, RefCell},
-    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
 use crate::{
@@ -34,10 +34,6 @@ static FIND_FILE_AT: AtomicUsize = AtomicUsize::new(0);
 static FIND_NODE_AT: AtomicUsize = AtomicUsize::new(0);
 static OPEN_FILE_AT: AtomicUsize = AtomicUsize::new(0);
 static LOCK_LIST_AT: AtomicUsize = AtomicUsize::new(0);
-/// Ask the game anyway and compare.
-static CHECK: AtomicBool = AtomicBool::new(false);
-/// Answers compared with the game's.
-static CHECKED: AtomicU64 = AtomicU64::new(0);
 
 /// How often the list of paks was locked for writing.
 static CHANGES: AtomicU64 = AtomicU64::new(0);
@@ -95,13 +91,12 @@ impl Absent {
 
 /// # Safety
 /// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, build: &Build, check: bool) -> Result<(), patch::Error> {
+pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
     let lookup = build.lookup;
     FIND_FILE_AT.store(base.wrapping_add(lookup.find_file), Ordering::Relaxed);
     FIND_NODE_AT.store(base.wrapping_add(lookup.find_node), Ordering::Relaxed);
     OPEN_FILE_AT.store(base.wrapping_add(lookup.open_file), Ordering::Relaxed);
     LOCK_LIST_AT.store(base.wrapping_add(lookup.lock_list), Ordering::Relaxed);
-    CHECK.store(check, Ordering::Relaxed);
     let call = |at: usize, expected: usize, replacement: usize| Redirect {
         at: base.wrapping_add(at),
         expected: base.wrapping_add(expected),
@@ -199,18 +194,6 @@ unsafe fn find_with(
             .then(|| (absent.has(tree as usize), absent.again))
     });
     if let Some((true, _)) = known {
-        if CHECK.load(Ordering::Relaxed) {
-            let checked = CHECKED.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-            if checked.is_power_of_two() && checked >= 0x1_0000 {
-                crate::log(format_args!("pak_lookup: {checked} answers checked"));
-            }
-            let found = ask();
-            if !found.is_null() {
-                let folder = String::from_utf8_lossy(folder);
-                crate::log(format_args!("pak_lookup: WRONG for a file in {folder}"));
-            }
-            return found;
-        }
         return core::ptr::null_mut();
     }
     let found = ask();

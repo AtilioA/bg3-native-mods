@@ -134,20 +134,18 @@ mod tests {
             crate::ticks::install(base, build, loops).unwrap();
             crate::ticks::install(base, build, loops).unwrap_err();
             for install in [
-                (|base, build| crate::lookup::install(base, build, false))
+                (|base, build| crate::lookup::install(base, build))
                     as unsafe fn(usize, &'static Build) -> Result<(), crate::patch::Error>,
                 |base, build| crate::strings::install(base, build),
                 |base, build| crate::streaming::install(base, build, true, true),
                 |base, build| crate::nvidia::install(base, build),
-                |base, build| crate::scripts::install_setup(base, build),
-                |base, build| crate::scripts::install_cleanup(base, build),
+                |base, build| crate::scripts::install(base, build),
                 |base, build| crate::stats::install(base, build),
                 |base, build| crate::stats::install_search(base, build),
                 |base, build| crate::stats::install_table(base, build),
                 |base, build| crate::nodes::install(base, build),
                 |base, build| crate::letters::install(base, build),
-                |base, build| crate::removal::install(base, build),
-                |base, build| crate::module::install(base, build, crate::module::Order::Overlap),
+                |base, build| crate::module::install(base, build),
             ] {
                 install(base, build).unwrap();
                 install(base, build).unwrap_err();

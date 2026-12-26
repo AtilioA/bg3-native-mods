@@ -25,7 +25,7 @@
 use core::{cell::Cell, mem, ptr, slice};
 use std::sync::{
     Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
-    atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+    atomic::{AtomicU32, AtomicUsize, Ordering},
 };
 
 use crate::{
@@ -61,21 +61,9 @@ const STEP_AFTER: i32 = 3;
 /// `(job data or manager, ...)`; nothing here looks at the arguments.
 type Function = unsafe extern "system" fn(usize, usize, usize) -> usize;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Order {
-    #[default]
-    Normal,
-    Overlap,
-    /// Test only: the worst case of `Overlap`. Localization and all banks but the tags start only when templates and
-    /// content are done and the stats wait for them, and the slow banks after the formulas. If anything needs them
-    /// earlier, the loaded data differs.
-    Late,
-}
-
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static ADDRS: OnceLock<&'static game::Module> = OnceLock::new();
 static LOADER: AtomicUsize = AtomicUsize::new(0);
-static LATE: AtomicBool = AtomicBool::new(false);
 static PROGRESS: Mutex<Progress> = Mutex::new(Progress::new());
 static CHANGED: Condvar = Condvar::new();
 
@@ -119,8 +107,6 @@ struct Progress {
     slow: Jobs,
     /// Banks to load, the next one last.
     waiting: Vec<usize>,
-    /// Test only: to load when the templates are done.
-    held: Vec<usize>,
     /// `done` counts the times the tags were loaded.
     tags: Jobs,
     /// Content and templates.
@@ -129,8 +115,6 @@ struct Progress {
     stats: Jobs,
     /// How many of the three jobs of step 2 a worker has taken.
     taken: usize,
-    /// Stats jobs that reached the formulas.
-    formulas: usize,
     /// Voices read early and not asked for yet.
     voices: bool,
     /// The same for icon atlases.
@@ -145,12 +129,10 @@ impl Progress {
             banks: Jobs::new(),
             slow: Jobs::new(),
             waiting: Vec::new(),
-            held: Vec::new(),
             tags: Jobs::new(),
             other: Jobs::new(),
             stats: Jobs::new(),
             taken: 0,
-            formulas: 0,
             voices: false,
             atlases: false,
             order: 0,
@@ -210,7 +192,7 @@ fn change(edit: impl FnOnce(&mut Progress)) {
 
 /// # Safety
 /// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, build: &'static Build, order: Order) -> Result<(), patch::Error> {
+pub(crate) unsafe fn install(base: usize, build: &'static Build) -> Result<(), patch::Error> {
     if std::thread::available_parallelism().map_or(1, usize::from) < CPUS {
         return Err(patch::Error::TooFewCpus);
     }
@@ -220,7 +202,6 @@ pub(crate) unsafe fn install(base: usize, build: &'static Build, order: Order) -
     }
     BASE.store(base, Ordering::Relaxed);
     let _ = ADDRS.set(&build.module);
-    LATE.store(order == Order::Late, Ordering::Relaxed);
     let m = &build.module;
     let calls = [
         (m.localization, localization as Function),
@@ -347,17 +328,7 @@ unsafe fn kind(bank: usize) -> usize {
 
 /// The job of the game for one bank. Loads the most important one that is left.
 unsafe extern "system" fn bank(_: usize, _: usize, _: usize) -> usize {
-    let mut progress = progress();
-    let bank = progress.waiting.pop();
-    if let Some(bank) = bank {
-        // SAFETY: from the list of banks.
-        let tags = unsafe { kind(bank) } == addrs().tags;
-        if LATE.load(Ordering::Relaxed) && !tags {
-            progress.held.push(bank);
-            return 0;
-        }
-    }
-    drop(progress);
+    let bank = progress().waiting.pop();
     if let Some(bank) = bank {
         // SAFETY: in a job for a bank, each of them once.
         unsafe { load_bank(bank) };
@@ -400,9 +371,6 @@ unsafe fn original(at: usize, a: usize, b: usize, c: usize) -> usize {
 
 unsafe extern "system" fn localization(a: usize, b: usize, c: usize) -> usize {
     let m = addrs();
-    if LATE.load(Ordering::Relaxed) {
-        wait(|progress| progress.stats.queued > 0 && progress.formulas == progress.stats.queued);
-    }
     let outer = INSIDE.get();
     INSIDE.set(Inside {
         localization: true,
@@ -528,12 +496,6 @@ unsafe fn module(loader: usize) -> usize {
 unsafe extern "system" fn formulas(a: usize, b: usize, c: usize) -> usize {
     let m = addrs();
     let inside = INSIDE.get();
-    change(|progress| progress.formulas = progress.formulas.wrapping_add(1));
-    if LATE.load(Ordering::Relaxed) {
-        wait(|progress| progress.order != 1 && progress.waiting.is_empty() && progress.other.all_done());
-        // SAFETY: the list holds banks. The jobs of these left them to us.
-        unsafe { load_held(|bank| !m.slow.contains(&kind(bank))) };
-    }
     wait(|progress| {
         // The banks are queued only after the stats job has started, maybe not yet.
         progress.order != 1
@@ -545,23 +507,9 @@ unsafe extern "system" fn formulas(a: usize, b: usize, c: usize) -> usize {
     }
     // SAFETY: the game's own call.
     let result = unsafe { original(m.formulas.1, a, b, c) };
-    // SAFETY: as above.
-    unsafe { load_held(|_| true) };
     // Scripts of mods come next, and see everything.
     wait(|progress| progress.banks.all_done());
     result
-}
-
-/// Test only: loads the banks that were held back.
-///
-/// # Safety
-/// `now` gets banks, and may only call [`kind`].
-unsafe fn load_held(now: impl Fn(usize) -> bool) {
-    let held: Vec<usize> = progress().held.extract_if(.., |bank| now(*bank)).collect();
-    for bank in held {
-        // SAFETY: its job left it to us, and it is out of the list.
-        unsafe { load_bank(bank) };
-    }
 }
 
 unsafe extern "system" fn stats_end(a: usize, b: usize, c: usize) -> usize {

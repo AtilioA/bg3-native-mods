@@ -55,8 +55,6 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 | `story_cache` | `true` | Keeps the last 3 compiled story results (about 32 MB each) in `%LOCALAPPDATA%\FasterStartupAndLoading`. |
 | `read_ahead` | `true` | Reads pak ranges from the last load while the main menu is up. Needs `keep_paks`. |
 | `skip_textures` | `true` | Does not wait for background virtual textures on loading screens. Surfaces may look blurry for a moment. |
-| `one_script_setup` | `false` | Skips duplicate early server script setup (saves ~1 s per load; off by default in case a mod needs scripts early). |
-| `removal_search` | `false` | Speeds up object-removal list scans (no gain measured). |
 
 ## Verify
 

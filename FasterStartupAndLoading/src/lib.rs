@@ -13,7 +13,6 @@ mod nodes;
 mod nvidia;
 mod paks;
 mod patch;
-mod removal;
 mod scripts;
 mod state;
 mod stats;
@@ -44,7 +43,6 @@ use windows_sys::{
     core::BOOL,
 };
 
-use module::Order;
 use ticks::Loops;
 
 static LOG: OnceLock<Mutex<File>> = OnceLock::new();
@@ -57,7 +55,7 @@ fn log(text: fmt::Arguments<'_>) {
     }
 }
 
-/// The experiments that are on.
+/// The fixes that are on.
 #[derive(Debug, PartialEq, Eq)]
 #[expect(clippy::struct_excessive_bools, reason = "independent switches")]
 struct Config {
@@ -75,8 +73,6 @@ struct Config {
     story_cache: bool,
     /// Remember which paks lack the folder of the last file.
     pak_lookup: bool,
-    /// Check every remembered answer with the game.
-    pak_lookup_check: bool,
     /// Load the graphics driver's settings once while DLSS starts, not seven times.
     dlss_settings: bool,
     /// Remember entries of the game's name table.
@@ -95,12 +91,8 @@ struct Config {
     node_search: bool,
     /// Make ASCII letters in paths lower case without a search.
     letter_case: bool,
-    /// Search faster for objects that go away.
-    removal_search: bool,
     /// Load localization, data banks, stats, templates and content at the same time.
-    module_overlap: Order,
-    /// Set the server's scripts up once per session, not twice.
-    one_script_setup: bool,
+    module_overlap: bool,
     /// Collect script garbage at the normal rate while the tick limit is lifted.
     script_cleanup: bool,
 }
@@ -118,7 +110,6 @@ impl Default for Config {
             },
             story_cache: true,
             pak_lookup: true,
-            pak_lookup_check: false,
             dlss_settings: true,
             strings: true,
             skip_textures: true,
@@ -128,9 +119,7 @@ impl Default for Config {
             stats_table: true,
             node_search: true,
             letter_case: true,
-            removal_search: false,
-            module_overlap: Order::Overlap,
-            one_script_setup: false,
+            module_overlap: true,
             script_cleanup: true,
         }
     }
@@ -185,16 +174,7 @@ impl Config {
                 "missing_folders" => set_bool(&mut config.missing_folders, value),
                 "keep_paks" => set_bool(&mut config.keep_paks, value),
                 "read_ahead" => set_bool(&mut config.read_ahead, value),
-                "pak_lookup" if value.eq_ignore_ascii_case("check") => {
-                    config.pak_lookup = true;
-                    config.pak_lookup_check = true;
-                }
-                "pak_lookup" => {
-                    if let Some(on) = parse_bool(value) {
-                        config.pak_lookup = on;
-                        config.pak_lookup_check = false;
-                    }
-                }
+                "pak_lookup" => set_bool(&mut config.pak_lookup, value),
                 "dlss_settings" => set_bool(&mut config.dlss_settings, value),
                 "strings" => set_bool(&mut config.strings, value),
                 "skip_textures" => set_bool(&mut config.skip_textures, value),
@@ -204,14 +184,7 @@ impl Config {
                 "stats_table" => set_bool(&mut config.stats_table, value),
                 "node_search" => set_bool(&mut config.node_search, value),
                 "letter_case" => set_bool(&mut config.letter_case, value),
-                "removal_search" => set_bool(&mut config.removal_search, value),
-                "module_overlap" if value.eq_ignore_ascii_case("late") => config.module_overlap = Order::Late,
-                "module_overlap" => {
-                    if let Some(on) = parse_bool(value) {
-                        config.module_overlap = if on { Order::Overlap } else { Order::Normal };
-                    }
-                }
-                "one_script_setup" => set_bool(&mut config.one_script_setup, value),
+                "module_overlap" => set_bool(&mut config.module_overlap, value),
                 "script_cleanup" => set_bool(&mut config.script_cleanup, value),
                 "story_cache" => set_bool(&mut config.story_cache, value),
                 "uncap" if value.eq_ignore_ascii_case("server") => {
@@ -302,10 +275,7 @@ unsafe fn start(dll: &Path) {
             log(format_args!("story_cache: {:?}", story::install(base, build)));
         }
         if config.pak_lookup {
-            log(format_args!(
-                "pak_lookup: {:?}",
-                lookup::install(base, build, config.pak_lookup_check)
-            ));
+            log(format_args!("pak_lookup: {:?}", lookup::install(base, build)));
         }
         if config.dlss_settings {
             log(format_args!("dlss_settings: {:?}", nvidia::install(base, build)));
@@ -335,26 +305,11 @@ unsafe fn start(dll: &Path) {
         if config.letter_case {
             log(format_args!("letter_case: {:?}", letters::install(base, build)));
         }
-        if config.removal_search {
-            log(format_args!("removal_search: {:?}", removal::install(base, build)));
-        }
-        if config.module_overlap != Order::Normal {
-            log(format_args!(
-                "module_overlap: {:?}",
-                module::install(base, build, config.module_overlap)
-            ));
-        }
-        if config.one_script_setup {
-            log(format_args!(
-                "one_script_setup: {:?}",
-                scripts::install_setup(base, build)
-            ));
+        if config.module_overlap {
+            log(format_args!("module_overlap: {:?}", module::install(base, build)));
         }
         if config.script_cleanup {
-            log(format_args!(
-                "script_cleanup: {:?}",
-                scripts::install_cleanup(base, build)
-            ));
+            log(format_args!("script_cleanup: {:?}", scripts::install(base, build)));
         }
     }
 }
@@ -387,7 +342,6 @@ mod tests {
             uncap: Loops::default(),
             story_cache: false,
             pak_lookup: false,
-            pak_lookup_check: false,
             dlss_settings: false,
             strings: false,
             skip_textures: false,
@@ -397,9 +351,7 @@ mod tests {
             stats_table: false,
             node_search: false,
             letter_case: false,
-            removal_search: false,
-            module_overlap: Order::Normal,
-            one_script_setup: false,
+            module_overlap: false,
             script_cleanup: false,
         };
         assert_eq!(
@@ -410,9 +362,7 @@ mod tests {
             Config::parse(&shipped.replace("= 12", "= 0").replace("= true", "= 0 # off")),
             off
         );
-        let special = Config::parse(
-            "[options]\nuncap = \"server\"\npak_lookup = \"check\"\nmodule_overlap = \"late\"\nworkers = invalid\n",
-        );
+        let special = Config::parse("[options]\nuncap = \"server\"\nstrings = \"false\"\nworkers = invalid\n");
         assert_eq!(
             special.uncap,
             Loops {
@@ -420,8 +370,7 @@ mod tests {
                 client: false
             }
         );
-        assert!(special.pak_lookup && special.pak_lookup_check);
-        assert_eq!(special.module_overlap, Order::Late);
+        assert!(!special.strings);
         assert_eq!(special.workers, Some(12));
     }
 }

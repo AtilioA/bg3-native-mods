@@ -2,7 +2,10 @@
 //! only waiting for a number of ticks. This makes ticks much shorter for exactly those steps.
 
 use core::{ffi::c_void, mem};
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicI64, AtomicUsize, Ordering},
+};
 
 use crate::{
     game::Build,
@@ -22,6 +25,7 @@ static LIMIT_AT: AtomicUsize = AtomicUsize::new(0);
 /// The periods to go back to, 0 if they were never changed.
 static SERVER_NORMAL: AtomicI64 = AtomicI64::new(0);
 static CLIENT_NORMAL: AtomicI64 = AtomicI64::new(0);
+static FIRST_LIFT: OnceLock<()> = OnceLock::new();
 
 /// Which loops to lift the limit for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -90,8 +94,10 @@ fn set_period(period: &AtomicI64, lift: bool, normal: &AtomicI64) {
         && period
             .compare_exchange(now, new, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
+        && lifting
+        && FIRST_LIFT.set(()).is_ok()
     {
-        crate::log(format_args!("uncap: {now} -> {new} us per tick"));
+        crate::log(format_args!("uncap: works, first {now} -> {new} us per tick"));
     }
 }
 

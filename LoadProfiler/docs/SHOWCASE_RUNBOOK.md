@@ -106,7 +106,7 @@ Same method, rules and checks as part B, with these differences. Everything not 
 |---|---|
 | `without` | As before: the installed files, no LoadSpeedup |
 | `with` | As the `with` of part B. This is what the first video showed |
-| `everything` | `with` plus `one_script_setup=1,script_cleanup=1,new_ui=1,new_se=1` |
+| `everything` | `with` plus `script_cleanup=1,new_ui=1,new_se=1` |
 
 - `new_ui=1` and `new_se=1` make `ab.py` swap in UISwitchCache 1.0.1 and a Script Extender with a faster start-up search, and put the installed files back. They are not LoadSpeedup switches, so they do not appear in its log. Check instead, during the run, that the SHA-256 of both files in `bin` is that of the builds in `ab.REPLACED`, and that of the installed files for the other two variants.
 - Note the SHA-256 of all three files in `ab.CHANGED` before the first run and compare after the last one.

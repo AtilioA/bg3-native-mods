@@ -42,10 +42,3 @@ story_cache = true
 read_ahead = true
 # Do not wait for background textures. Surfaces may be blurry for a moment.
 skip_textures = true
-
-# --- Off by default ---
-
-# Set up scripts once per load, about 1 s of a load. Could crash if a script is needed very early.
-one_script_setup = false
-# Find objects that go away faster. No gain measured.
-removal_search = false

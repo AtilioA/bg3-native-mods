@@ -1,27 +1,15 @@
 //! The server's Lua scripts while a save loads.
 
-use core::{ffi::c_void, mem, ptr};
 use std::{
-    sync::{
-        Mutex, OnceLock, PoisonError,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Mutex, OnceLock, PoisonError},
     time::{Duration, Instant},
 };
 
 use crate::{
     game::Build,
-    patch::{self, Redirect, Splice},
+    patch::{self, Splice},
     state::{client_state, server_works},
 };
-
-/// `void (Scripts*, World*, Owner*)`: makes a new Lua state and runs every script file in it, about a second.
-type SetUp = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void);
-
-/// In `Scripts`: the Lua state, null before the first setup of a session.
-const LUA: usize = 0x80;
-/// In `Owner`: `i32` number of functions to call after the early setup.
-const LISTENERS: usize = 0x24;
 
 /// `mov [rsp+10h], rsi`, first instruction of garbage collection (`void (State*, u8 what, i32 steps)`).
 const COLLECT_START: [u8; 5] = [0x48, 0x89, 0x74, 0x24, 0x10];
@@ -30,56 +18,16 @@ const STEPS: u8 = 2;
 /// A little less than a tick of the game, 33 ms.
 const TICK: Duration = Duration::from_millis(30);
 
-static SET_UP_AT: AtomicUsize = AtomicUsize::new(0);
 /// Lua states and when their garbage was last collected.
 static COLLECTED: Mutex<Vec<(usize, Instant)>> = Mutex::new(Vec::new());
 static FIRST_SKIP: OnceLock<()> = OnceLock::new();
-
-/// Skips the setup that is thrown away.
-///
-/// # Safety
-/// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install_setup(base: usize, build: &Build) -> Result<(), patch::Error> {
-    let (early_call, set_up, _) = build.scripts;
-    SET_UP_AT.store(base.wrapping_add(set_up), Ordering::Relaxed);
-    // SAFETY: same signature (caller for the rest).
-    unsafe {
-        patch::redirect(&[Redirect {
-            at: base.wrapping_add(early_call),
-            expected: base.wrapping_add(set_up),
-            replacement: early as *const () as usize,
-        }])
-    }
-}
-
-unsafe extern "system" fn early(scripts: *mut c_void, world: *mut c_void, owner: *mut c_void) {
-    // SAFETY: fields of the game's own arguments.
-    let (lua, listeners) = unsafe {
-        (
-            ptr::read(scripts.byte_add(LUA).cast::<usize>()),
-            ptr::read(owner.byte_add(LISTENERS).cast::<i32>()),
-        )
-    };
-    // With a Lua state the session is already running, and nothing would set the scripts up later.
-    if lua == 0 && listeners == 0 {
-        crate::log(format_args!("one_script_setup: skipped the early one"));
-        return;
-    }
-    crate::log(format_args!(
-        "one_script_setup: kept (state {lua:#x}, {listeners} listeners)"
-    ));
-    let function = SET_UP_AT.load(Ordering::Relaxed);
-    // SAFETY: the game's own call.
-    unsafe { mem::transmute::<usize, SetUp>(function)(scripts, world, owner) }
-}
 
 /// The game collects some garbage in every tick. With `uncap` a loading step has up to 15 times as many ticks, so this
 /// keeps to the normal rate.
 ///
 /// # Safety
-/// As [`install_setup`].
-pub(crate) unsafe fn install_cleanup(base: usize, build: &Build) -> Result<(), patch::Error> {
-    let (_, _, collect) = build.scripts;
+/// `base` must be the executable matching `build`, and its code must not have started.
+pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
     // `push rcx; push rdx; push r8; sub rsp, 20h`: keeps the arguments and aligns the stack.
     let mut code = vec![0x51, 0x52, 0x41, 0x50, 0x48, 0x83, 0xec, 0x20];
     patch::call(&mut code, too_early as *const () as usize);
@@ -91,7 +39,7 @@ pub(crate) unsafe fn install_cleanup(base: usize, build: &Build) -> Result<(), p
     // SAFETY: runs the replaced instruction with the registers and stack it had, or returns to the caller.
     unsafe {
         patch::splice(&[Splice {
-            at: base.wrapping_add(collect),
+            at: base.wrapping_add(build.collect_scripts),
             expected: &COLLECT_START,
             code,
         }])
