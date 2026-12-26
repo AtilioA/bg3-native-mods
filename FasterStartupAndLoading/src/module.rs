@@ -49,9 +49,8 @@ const MODS: usize = 0x158;
 
 /// The job of one bank: `push rbx; sub rsp, 20h; mov rbx, rcx`.
 const BANK_JOB_CODE: [u8; 9] = [0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9];
-/// The other jobs: `add rcx, 18h; jmp` to the functions after them.
-const TEMPLATES_JOB_CODE: [u8; 9] = [0x48, 0x83, 0xc1, 0x18, 0xe9, 0xa7, 0xba, 0xff, 0xff];
-const STATS_JOB_CODE: [u8; 9] = [0x48, 0x83, 0xc1, 0x18, 0xe9, 0xc7, 0xb6, 0xff, 0xff];
+/// The other jobs: `add rcx, 18h; jmp`, before the 4 bytes that say where to.
+const OTHER_JOB_CODE: [u8; 5] = [0x48, 0x83, 0xc1, 0x18, 0xe9];
 
 const STEP_LOCALIZATION: i32 = 0;
 const STEP_BANKS: i32 = 1;
@@ -190,6 +189,13 @@ fn change(edit: impl FnOnce(&mut Progress)) {
     CHANGED.notify_all();
 }
 
+/// Replaces a whole job, so nothing after the replaced instructions runs. A jump leaves no frame without unwind data.
+fn job(at: usize, expected: &[u8], function: Function) -> Splice<'_> {
+    let mut code = Vec::new();
+    patch::jump(&mut code, function as usize);
+    Splice { at, expected, code }
+}
+
 /// # Safety
 /// `base` must be the executable matching `build`, and its code must not have started.
 pub(crate) unsafe fn install(base: usize, build: &'static Build) -> Result<(), patch::Error> {
@@ -230,16 +236,9 @@ pub(crate) unsafe fn install(base: usize, build: &'static Build) -> Result<(), p
     check.extend([0x41, 0x5b, 0x41, 0x5a, 0x41, 0x59, 0x41, 0x58]); // pop r11, r10, r9, r8
     check.extend([0x49, 0x63, 0x54, 0x24, 0x20]); // movsxd rdx, [r12+20h]
 
-    // Whole jobs, so nothing after the replaced instructions runs. A jump leaves no frame without unwind data.
-    let job = |at: usize, expected: &'static [u8], function: Function| {
-        let mut code = Vec::new();
-        patch::jump(&mut code, function as usize);
-        Splice {
-            at: base.wrapping_add(at),
-            expected,
-            code,
-        }
-    };
+    let other = |at: usize, to: usize| patch::with_target(OTHER_JOB_CODE, base.wrapping_add(at), base.wrapping_add(to));
+    let templates_code = other(m.templates_job, m.templates);
+    let stats_code = other(m.stats_job, m.stats);
 
     // SAFETY: the redirected functions keep their signatures, and the new code does what it replaces. The functions
     // need the loader that `step` stores, so all of this is installed or nothing.
@@ -247,9 +246,9 @@ pub(crate) unsafe fn install(base: usize, build: &'static Build) -> Result<(), p
         patch::both(
             &calls,
             &[
-                job(m.bank_job, &BANK_JOB_CODE, bank),
-                job(m.templates_job, &TEMPLATES_JOB_CODE, templates),
-                job(m.stats_job, &STATS_JOB_CODE, stats),
+                job(base.wrapping_add(m.bank_job), &BANK_JOB_CODE, bank),
+                job(base.wrapping_add(m.templates_job), &templates_code, templates),
+                job(base.wrapping_add(m.stats_job), &stats_code, stats),
                 Splice {
                     at: base.wrapping_add(m.check),
                     expected: &CHECK_CODE,

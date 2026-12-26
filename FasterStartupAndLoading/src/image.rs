@@ -1,21 +1,27 @@
 //! Changes to the loaded executable: import table entries and the worker limit.
 
-use core::{ffi::c_void, mem, ptr};
+use core::{ffi::CStr, mem, ptr};
+use std::time::Instant;
 
 use windows_sys::Win32::System::{
-    Diagnostics::Debug::{FlushInstructionCache, IMAGE_NT_HEADERS64},
+    Diagnostics::Debug::{
+        FlushInstructionCache, IMAGE_DIRECTORY_ENTRY_IMPORT, IMAGE_DIRECTORY_ENTRY_TLS, IMAGE_NT_HEADERS64,
+    },
     LibraryLoader::{GetModuleHandleA, GetProcAddress},
     Memory::{PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualProtect},
-    SystemServices::IMAGE_DOS_HEADER,
+    SystemServices::{IMAGE_DOS_HEADER, IMAGE_IMPORT_DESCRIPTOR, IMAGE_TLS_DIRECTORY64},
     Threading::GetCurrentProcess,
 };
 
-use crate::game::Build;
+use crate::{game::Build, locate::Code};
+
+/// With more names missing than this, nothing is changed.
+const MOST_MISSING: usize = 25;
 
 /// `mov eax, 6; cmp ebx, eax; cmovg ebx, eax`
 const WORKER_LIMIT_CODE: [u8; 10] = [0xb8, 6, 0, 0, 0, 0x3b, 0xd8, 0x0f, 0x4f, 0xd8];
 
-/// An import table entry of a supported build.
+/// An import table entry.
 #[derive(Clone, Copy)]
 pub(crate) enum Import {
     GetFileAttributesW = 0,
@@ -27,22 +33,141 @@ pub(crate) enum Import {
     ReadFile = 6,
 }
 
-/// Checks whether `base` is a supported executable, returning its `(timestamp, image_size)` otherwise.
+/// The functions of `Import`, in that order.
+const IMPORTS: [&CStr; 7] = [
+    c"GetFileAttributesW",
+    c"MapViewOfFile",
+    c"UnmapViewOfFile",
+    c"CloseHandle",
+    c"CreateFileW",
+    c"CreateFileMappingW",
+    c"ReadFile",
+];
+
+/// # Safety
+/// `base` must be a mapped executable.
+unsafe fn headers(base: usize) -> Option<IMAGE_NT_HEADERS64> {
+    // SAFETY: mapped executables start with valid headers.
+    unsafe {
+        let dos = ptr::read(base as *const IMAGE_DOS_HEADER);
+        let at = base.checked_add(usize::try_from(dos.e_lfanew).ok()?)?;
+        Some(ptr::read_unaligned(at as *const IMAGE_NT_HEADERS64))
+    }
+}
+
+/// The build at `base`: a listed one, or one with the addresses that can be found. `None` if hardly any can.
+///
+/// # Safety
+/// `base` must be a mapped executable that stays loaded, and nothing may change its code meanwhile.
+pub(crate) unsafe fn identify(base: usize) -> Option<&'static Build> {
+    // SAFETY: a mapped executable (caller).
+    let headers = unsafe { headers(base)? };
+    let (timestamp, image_size) = (headers.FileHeader.TimeDateStamp, headers.OptionalHeader.SizeOfImage);
+    if let Some(build) = Build::find(timestamp, image_size) {
+        return Some(build);
+    }
+    let started = Instant::now();
+    // SAFETY: as for this function.
+    let build = unsafe { Code::of(base).map(|code| Build::locate(base, &code, timestamp, image_size))? };
+    crate::log(format_args!(
+        "unlisted game build ({timestamp:#x}, {image_size:#x}), searched in {} ms, not found: {}",
+        started.elapsed().as_millis(),
+        if build.missing.is_empty() {
+            "nothing".into()
+        } else {
+            build.missing.join(", ")
+        }
+    ));
+    // Another version of the game. A few patterns may still match there, but that says little.
+    if build.missing.len() > MOST_MISSING {
+        return None;
+    }
+    Some(Box::leak(Box::new(build)))
+}
+
+/// The import table entries of `Import`, 0 for those the executable does not have.
 ///
 /// # Safety
 /// `base` must be a mapped executable.
-pub(crate) unsafe fn identify(base: usize) -> Result<&'static Build, (u32, u32)> {
-    // SAFETY: mapped executables start with valid headers.
-    let headers = unsafe {
-        let base = base as *const c_void;
-        let dos = ptr::read(base.cast::<IMAGE_DOS_HEADER>());
-        let Ok(offset) = usize::try_from(dos.e_lfanew) else {
-            return Err((0, 0));
-        };
-        ptr::read_unaligned(base.byte_add(offset).cast::<IMAGE_NT_HEADERS64>())
+pub(crate) unsafe fn imports(base: usize) -> [usize; IMPORTS.len()] {
+    let mut entries = [0; IMPORTS.len()];
+    // SAFETY: a mapped executable (caller).
+    let table = unsafe { headers(base) }.and_then(|headers| {
+        let directory = headers
+            .OptionalHeader
+            .DataDirectory
+            .get(usize::from(IMAGE_DIRECTORY_ENTRY_IMPORT))?;
+        (directory.VirtualAddress != 0).then_some(directory.VirtualAddress as usize)
+    });
+    let Some(table) = table else {
+        return entries;
     };
-    let (timestamp, image_size) = (headers.FileHeader.TimeDateStamp, headers.OptionalHeader.SizeOfImage);
-    Build::find(timestamp, image_size).ok_or((timestamp, image_size))
+    let at = |rva: usize| base.wrapping_add(rva);
+    // SAFETY: the import table: descriptors up to one without a name, each with a list of names up to a 0 and a list of
+    // entries of the same length.
+    unsafe {
+        let mut library = at(table) as *const IMAGE_IMPORT_DESCRIPTOR;
+        while (*library).Name != 0 {
+            let IMAGE_IMPORT_DESCRIPTOR {
+                Anonymous: names,
+                Name: name,
+                FirstThunk: first,
+                ..
+            } = library.read();
+            library = library.wrapping_add(1);
+            let name = CStr::from_ptr(at(name as usize) as *const _);
+            if !name.to_bytes().eq_ignore_ascii_case(b"kernel32.dll") || names.OriginalFirstThunk == 0 {
+                continue;
+            }
+            for index in (0_usize..).step_by(mem::size_of::<usize>()) {
+                let import = ptr::read(at((names.OriginalFirstThunk as usize).wrapping_add(index)) as *const usize);
+                if import == 0 {
+                    break;
+                }
+                // The highest bit: by number, not by name.
+                if import.cast_signed() < 0 {
+                    continue;
+                }
+                // The name follows a 2-byte hint.
+                let function = CStr::from_ptr(at(import.wrapping_add(2)) as *const _);
+                for (entry, wanted) in entries.iter_mut().zip(IMPORTS) {
+                    if function == wanted {
+                        *entry = (first as usize).wrapping_add(index);
+                    }
+                }
+            }
+        }
+    }
+    entries
+}
+
+/// The entry for the function at `function` in the executable's list of thread callbacks.
+///
+/// # Safety
+/// `base` must be a mapped executable.
+pub(crate) unsafe fn thread_callback(base: usize, function: usize) -> Option<usize> {
+    // SAFETY: a mapped executable (caller). The list holds addresses up to a 0.
+    unsafe {
+        let headers = headers(base)?;
+        let directory = headers
+            .OptionalHeader
+            .DataDirectory
+            .get(usize::from(IMAGE_DIRECTORY_ENTRY_TLS))?;
+        if directory.VirtualAddress == 0 || function == 0 {
+            return None;
+        }
+        let threads = base.checked_add(directory.VirtualAddress as usize)? as *const IMAGE_TLS_DIRECTORY64;
+        let list = usize::try_from(threads.read_unaligned().AddressOfCallBacks).ok()?;
+        if list == 0 {
+            return None;
+        }
+        (list..)
+            .step_by(mem::size_of::<usize>())
+            .map(|entry| (entry, ptr::read(entry as *const usize)))
+            .take_while(|&(_, callback)| callback != 0)
+            .find(|&(_, callback)| callback == base.wrapping_add(function))
+            .and_then(|(entry, _)| entry.checked_sub(base))
+    }
 }
 
 /// Raises or lowers the limit both worker pools share.
@@ -68,16 +193,7 @@ pub(crate) unsafe fn set_workers(base: usize, build: &Build, count: u8) -> bool 
 /// # Safety
 /// As [`set_workers`]; `replacement` must have the signature of the imported function.
 pub(crate) unsafe fn replace(base: usize, build: &Build, import: Import, replacement: usize) -> bool {
-    let name = match import {
-        Import::GetFileAttributesW => c"GetFileAttributesW",
-        Import::MapViewOfFile => c"MapViewOfFile",
-        Import::UnmapViewOfFile => c"UnmapViewOfFile",
-        Import::CloseHandle => c"CloseHandle",
-        Import::CreateFileW => c"CreateFileW",
-        Import::CreateFileMappingW => c"CreateFileMappingW",
-        Import::ReadFile => c"ReadFile",
-    };
-    let Some(&rva) = build.imports.get(import as usize) else {
+    let (Some(name), Some(&rva @ 1..)) = (IMPORTS.get(import as usize), build.imports.get(import as usize)) else {
         return false;
     };
     let Some(entry) = base.checked_add(rva) else {
@@ -135,6 +251,16 @@ mod tests {
         unsafe {
             let base = LoadLibraryExW(path.as_ptr(), ptr::null_mut(), DONT_RESOLVE_DLL_REFERENCES) as usize;
             let build = identify(base).unwrap();
+            // The patterns must find the same addresses that are listed.
+            let code = Code::of(base).unwrap();
+            let mut located = Build::locate(base, &code, build.timestamp, build.image_size);
+            located.name = build.name;
+            located.stats.split = build.stats.split;
+            located.stats.memcmp = build.stats.memcmp;
+            located.stats.split_imports = build.stats.split_imports;
+            assert_eq!(located, *build);
+            // Install with those.
+            let build: &'static Build = Box::leak(Box::new(located));
             crate::story::install(base, build).unwrap();
             crate::story::install(base, build).unwrap_err();
             let loops = crate::ticks::Loops {

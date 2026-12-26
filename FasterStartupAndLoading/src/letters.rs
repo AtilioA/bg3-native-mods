@@ -6,8 +6,8 @@ use crate::{
     patch::{self, Splice},
 };
 
-/// `sub rsp, 28h; call decode`
-const START: [u8; 9] = [0x48, 0x83, 0xec, 0x28, 0xe8, 0xf7, 0xfb, 0xff, 0xff];
+/// `sub rsp, 28h; call`, before the 4 bytes that say where `decode` is.
+const START: [u8; 5] = [0x48, 0x83, 0xec, 0x28, 0xe8];
 
 const ASCII: [u8; 19] = [
     0x0f, 0xb6, 0x01, // movzx eax, byte ptr [rcx]
@@ -26,12 +26,13 @@ pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Er
     let (lower, decode) = build.letters;
     let mut code = ASCII.to_vec();
     code.extend([0x48, 0x83, 0xec, 0x28]);
+    let expected = patch::with_target(START, base.wrapping_add(lower), base.wrapping_add(decode));
     patch::call(&mut code, base.wrapping_add(decode));
     // SAFETY: either the same result as the function, or its first instructions.
     unsafe {
         patch::splice(&[Splice {
             at: base.wrapping_add(lower),
-            expected: &START,
+            expected: &expected,
             code,
         }])
     }

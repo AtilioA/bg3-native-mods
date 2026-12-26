@@ -62,7 +62,7 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 `FasterStartupAndLoading.log` next to the DLL shows this after starting the game:
 
 ```
-[FasterStartupAndLoading] version 0.1.0
+[FasterStartupAndLoading] version 0.1.1
 [FasterStartupAndLoading] active for bg3_dx11.exe 4.78.54.485
 ```
 
@@ -70,7 +70,7 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 
 ## Compatibility
 
-- Game version **4.78.54.485**, DirectX 11 (`bg3_dx11.exe`) and Vulkan (`bg3.exe`). On any other game version, the mod does nothing and logs why.
+- Game version **4.78.54.485** (Patch 8, Hotfix 11), DirectX 11 (`bg3_dx11.exe`) and Vulkan (`bg3.exe`). The Steam version is recognized directly. In other versions, such as GOG, the mod looks for the same code, which makes the start slightly longer. Options whose code it cannot find stay off, and the log names them. If too much is missing, the mod does nothing.
 - The mod changes the game only in memory. It does not edit game files or save files.
 
 ## Build from source

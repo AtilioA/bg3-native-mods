@@ -1,7 +1,16 @@
-//! Addresses for each supported game executable (`bg3_dx11.exe` and `bg3.exe` 4.78.54.485).
+//! Addresses in the game's executable: listed for those from Steam (`bg3_dx11.exe` and `bg3.exe` 4.78.54.485), found by
+//! the code around them in others.
+
+use std::collections::BTreeSet;
+
+use crate::{
+    image,
+    locate::{self, Code},
+    patterns::PATTERNS,
+};
 
 /// Addresses used by `lookup`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Lookup {
     pub(crate) find_file: usize,
     pub(crate) find_node: usize,
@@ -14,7 +23,7 @@ pub(crate) struct Lookup {
 }
 
 /// Addresses used by `module`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Module {
     pub(crate) check: usize,
     pub(crate) tags: usize,
@@ -36,7 +45,7 @@ pub(crate) struct Module {
 }
 
 /// Addresses used by `stats`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Stats {
     pub(crate) memset: usize,
     pub(crate) calls: [usize; 3],
@@ -53,7 +62,7 @@ pub(crate) struct Stats {
 }
 
 /// Addresses used by `streaming`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Streaming {
     pub(crate) ready: usize,
     pub(crate) menu: usize,
@@ -63,11 +72,13 @@ pub(crate) struct Streaming {
 }
 
 /// All executable-specific addresses for one supported game binary.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Build {
     pub(crate) name: &'static str,
     pub(crate) timestamp: u32,
     pub(crate) image_size: u32,
+    /// Names of `PATTERNS` that were not found. Their addresses are 0, see `lacks`.
+    pub(crate) missing: &'static [&'static str],
     pub(crate) worker_limit: usize,
     /// Import table RVAs ordered as `image::Import`.
     pub(crate) imports: [usize; 7],
@@ -97,6 +108,7 @@ pub(crate) const DX11: Build = Build {
     name: "bg3_dx11.exe 4.78.54.485",
     timestamp: 0x6afd_b17e,
     image_size: 0x065b_6000,
+    missing: &[],
     worker_limit: 0x410_7265,
     imports: [
         0x524_b4d0, // GetFileAttributesW
@@ -172,6 +184,7 @@ pub(crate) const VULKAN: Build = Build {
     name: "bg3.exe 4.78.54.485",
     timestamp: 0x6aff_07e4,
     image_size: 0x0684_0000,
+    missing: &[],
     worker_limit: 0x413_d6a5,
     imports: [
         0x526_2430, // GetFileAttributesW
@@ -246,7 +259,164 @@ pub(crate) const VULKAN: Build = Build {
 const BUILDS: [&Build; 2] = [&DX11, &VULKAN];
 
 impl Build {
-    /// Returns the supported build matching `timestamp` and `image_size`.
+    /// Whether something was not found whose name starts with one of `names`.
+    pub(crate) fn lacks(&self, names: &[&str]) -> bool {
+        self.missing
+            .iter()
+            .any(|missing| names.iter().any(|name| missing.starts_with(name)))
+    }
+
+    /// Finds the addresses in an executable that is not listed. The patterns also contain most of the offsets and
+    /// registers the fixes rely on, so code that uses others does not match.
+    ///
+    /// # Safety
+    /// `code` must be of the mapped executable at `base`.
+    #[expect(clippy::too_many_lines, reason = "one long list")]
+    pub(crate) unsafe fn locate(base: usize, code: &Code<'_>, timestamp: u32, image_size: u32) -> Self {
+        let found = locate::find(code, PATTERNS);
+        let mut missing: BTreeSet<&'static str> = PATTERNS.iter().map(|&(name, _)| name).collect();
+        missing.retain(|name| !found.contains_key(name));
+        let at = |name: &str| found.get(name).copied().unwrap_or(0);
+        // A call and the function it calls. Nothing if another mod already redirected it.
+        let mut call = |name: &'static str| {
+            code.call(at(name)).unwrap_or_else(|| {
+                missing.insert(name);
+                (0, 0)
+            })
+        };
+        let lock_calls = ["lookup.lock_call 0", "lookup.lock_call 1", "lookup.lock_call 2"].map(&mut call);
+        let direct_calls = ["lookup.direct_call 0", "lookup.direct_call 1"].map(&mut call);
+        let stats_calls = ["stats.call 0", "stats.call 1", "stats.call 2"].map(&mut call);
+        let timer_starts = ["streaming.timer_start 0", "streaming.timer_start 1"].map(&mut call);
+        let (lookup_call, find_file) = call("lookup.call");
+        let (walk_call, open_file) = call("lookup.walk_call");
+        let (menu, ready) = call("streaming.menu");
+        let (prepare_running, _) = call("streaming.prepare_running");
+        let (server_call, limit) = call("ticks.server_call");
+        let (client_call, _) = call("ticks.client_call");
+        let (story, compile) = call("story");
+        let (plain_search, plain_search_function) = call("stats.plain_search");
+        let module = Module {
+            check: at("module.check"),
+            tags: at("module.tags"),
+            slow: [at("module.slow 0"), at("module.slow 1")],
+            localization: call("module.localization"),
+            last_bank: call("module.last_bank"),
+            content: call("module.content"),
+            formulas: call("module.formulas"),
+            stats_end: call("module.stats_end"),
+            voices: call("module.voices"),
+            voices_pointer: at("module.voices_pointer"),
+            atlases: call("module.atlases"),
+            atlases_pointer: at("module.atlases_pointer"),
+            bank_job: at("module.bank_job"),
+            templates_job: at("module.templates_job"),
+            templates: 0,
+            stats_job: at("module.stats_job"),
+            stats: 0,
+        };
+        let nvidia = call("nvidia");
+        let lock_list = lock_calls.map(|(_, function)| function)[0];
+        let find_node = at("lookup.find_node");
+
+        // What is found through something else that was found.
+        let mut follow = |name: &'static str, address: Option<usize>| {
+            address.unwrap_or_else(|| {
+                missing.insert(name);
+                0
+            })
+        };
+        // `add rcx, 18h; jmp`.
+        let job = |at: usize| code.code_operand(at.checked_add(5)?, 0);
+        let module = Module {
+            templates: follow("module.templates_job", job(module.templates_job)),
+            stats: follow("module.stats_job", job(module.stats_job)),
+            ..module
+        };
+        // `sub rsp, 28h; call`.
+        let lower = at("letters");
+        let decode = lower.checked_add(4).and_then(|at| code.call(at)).map(|(_, to)| to);
+        let decode = follow("letters", decode);
+        // `sub rsp, 28h; mov rax, [allocator]`.
+        let get_allocator = at("threads.get_allocator");
+        let allocator = code
+            .bytes(get_allocator)
+            .filter(|bytes| *bytes == [0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x05])
+            .and_then(|_| code.data_operand(get_allocator.checked_add(7)?, 0));
+        let allocator = follow("threads.get_allocator", allocator);
+        let cleanup = at("threads.cleanup");
+        // SAFETY: a mapped executable (caller).
+        let (callback, imports) = unsafe { (image::thread_callback(base, cleanup), image::imports(base)) };
+        let callback = follow("threads.callback", callback);
+
+        // This pattern is all of the job, so it must be the one that was found.
+        if at("module.bank_job body") != module.bank_job {
+            missing.insert("module.bank_job body");
+        }
+        // These patterns only check offsets, and belong to a function that was found in another way.
+        for (name, function) in [
+            ("lookup index", find_file),
+            ("lookup path", find_node),
+            ("stats text", plain_search_function),
+            ("story osiris", compile),
+            ("ticks limiter", limit),
+        ] {
+            if !(function..function.saturating_add(0x100)).contains(&at(name)) {
+                missing.insert(name);
+            }
+        }
+        Self {
+            name: "an unlisted build of the game, found by its code",
+            timestamp,
+            image_size,
+            missing: missing.into_iter().collect::<Vec<_>>().leak(),
+            worker_limit: at("worker_limit"),
+            imports,
+            client: at("client"),
+            letters: (lower, decode),
+            lookup: Lookup {
+                find_file,
+                find_node,
+                call: lookup_call,
+                open_file,
+                direct_calls: direct_calls.map(|(at, _)| at),
+                walk_call,
+                lock_list,
+                lock_calls: lock_calls.map(|(at, _)| at),
+            },
+            module,
+            nodes: (at("nodes.search"), at("nodes.not_found")),
+            nvidia,
+            collect_scripts: at("collect_scripts"),
+            stats: Stats {
+                memset: stats_calls.map(|(_, function)| function)[0],
+                calls: stats_calls.map(|(at, _)| at),
+                search: at("stats.search"),
+                text_search: at("stats.text_search"),
+                plain_search: (plain_search, plain_search_function),
+                table: at("stats.table"),
+                #[cfg(test)]
+                split: 0,
+                #[cfg(test)]
+                memcmp: 0,
+                #[cfg(test)]
+                split_imports: [0; 3],
+            },
+            story: (story, compile),
+            streaming: Streaming {
+                ready,
+                menu,
+                prepare_running,
+                get_value: timer_starts.map(|(_, function)| function)[0],
+                timer_starts: timer_starts.map(|(at, _)| at),
+            },
+            strings: (at("strings.start"), at("strings.found"), at("strings.added")),
+            threads: (callback, cleanup, allocator),
+            ticks: (limit, server_call, client_call),
+        }
+    }
+
+    /// Returns the listed build matching `timestamp` and `image_size`.
     pub(crate) fn find(timestamp: u32, image_size: u32) -> Option<&'static Self> {
         BUILDS
             .into_iter()

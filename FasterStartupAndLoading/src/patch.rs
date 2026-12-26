@@ -76,6 +76,17 @@ pub(crate) fn call_offset(at: usize, target: usize) -> Option<i32> {
     target.checked_signed_diff(next)?.try_into().ok()
 }
 
+/// Code at `at` that ends with a relative call or jump, with the operand for `target`.
+pub(crate) fn with_target(code: [u8; 5], at: usize, target: usize) -> [u8; 9] {
+    // Both are in the same executable, so always in reach.
+    let operand = call_offset(at.wrapping_add(4), target).unwrap_or(0).to_le_bytes();
+    let mut all = [0; 9];
+    for (to, from) in all.iter_mut().zip(code.into_iter().chain(operand)) {
+        *to = from;
+    }
+    all
+}
+
 /// Bytes of the game to replace, already checked.
 struct Edit {
     at: usize,

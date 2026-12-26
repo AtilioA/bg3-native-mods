@@ -7,12 +7,14 @@ mod files;
 mod game;
 mod image;
 mod letters;
+mod locate;
 mod lookup;
 mod module;
 mod nodes;
 mod nvidia;
 mod paks;
 mod patch;
+mod patterns;
 mod scripts;
 mod state;
 mod stats;
@@ -216,6 +218,50 @@ impl Config {
     }
 }
 
+impl Config {
+    /// Turns off what needs an address that was not found.
+    fn drop_missing(&mut self, build: &game::Build) {
+        // The two checks whether everything has streamed in. Only `short_menu_wait` needs the rest of `streaming`.
+        const READY: [&str; 2] = ["streaming.menu", "streaming.prepare_running"];
+
+        let drop = |name: &str, on: &mut bool, needs: &[&str]| {
+            if *on && build.lacks(needs) {
+                *on = false;
+                log(format_args!("{name}: off, this game build has other code there"));
+            }
+        };
+        drop("early_threads", &mut self.early_threads, &["threads"]);
+        drop("read_ahead", &mut self.read_ahead, &["client", READY[0], READY[1]]);
+        drop("story_cache", &mut self.story_cache, &["story"]);
+        drop("pak_lookup", &mut self.pak_lookup, &["lookup"]);
+        drop("dlss_settings", &mut self.dlss_settings, &["nvidia"]);
+        drop("strings", &mut self.strings, &["strings"]);
+        drop("skip_textures", &mut self.skip_textures, &READY);
+        drop("short_menu_wait", &mut self.short_menu_wait, &["streaming"]);
+        drop("stats_clear", &mut self.stats_clear, &["stats.call"]);
+        drop(
+            "stats_search",
+            &mut self.stats_search,
+            &["stats.search", "stats.text_search", "stats.plain_search", "stats text"],
+        );
+        drop("stats_table", &mut self.stats_table, &["stats.table"]);
+        drop("node_search", &mut self.node_search, &["nodes"]);
+        drop("letter_case", &mut self.letter_case, &["letters"]);
+        drop("module_overlap", &mut self.module_overlap, &["module"]);
+        drop(
+            "script_cleanup",
+            &mut self.script_cleanup,
+            &["client", "collect_scripts"],
+        );
+        for on in [&mut self.uncap.server, &mut self.uncap.client] {
+            drop("uncap", on, &["client", "ticks"]);
+        }
+        if build.lacks(&["worker_limit"]) {
+            self.workers = None;
+        }
+    }
+}
+
 /// Called by Windows when a loader loads the mod.
 ///
 /// # Safety
@@ -243,22 +289,22 @@ unsafe fn start(dll: &Path) {
     // SAFETY: null asks for the executable, which stays loaded.
     let base = unsafe { GetModuleHandleW(ptr::null()) } as usize;
     // SAFETY: a loaded executable starts with its headers.
-    let build = match unsafe { image::identify(base) } {
-        Ok(build) => build,
-        Err((timestamp, image_size)) => {
-            log(format_args!(
-                "not active: unknown game version ({timestamp:#x}, {image_size:#x}). Look for an update of this mod."
-            ));
-            return;
-        }
+    let Some(build) = (unsafe { image::identify(base) }) else {
+        log(format_args!(
+            "not active: unknown game version. Look for an update of this mod, or report the line above."
+        ));
+        return;
     };
     log(format_args!("active for {}", build.name));
-    let config =
+    let mut config =
         Config::parse(&fs::read_to_string(dll.with_file_name("FasterStartupAndLoading.toml")).unwrap_or_default());
     log(format_args!("{config:?}"));
+    config.drop_missing(build);
     // SAFETY: the executable matches `build`, before its code runs (caller).
     unsafe {
-        state::install(base, build);
+        if !build.lacks(&["client"]) {
+            state::install(base, build);
+        }
         if config.early_threads {
             log(format_args!("early_threads: {}", threads::install(base, build)));
         }
@@ -335,6 +381,28 @@ unsafe fn module_path(module: HMODULE) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turns_off_what_is_not_found() {
+        let mut config = Config::default();
+        config.drop_missing(&game::DX11);
+        assert_eq!(config, Config::default());
+        config.drop_missing(&game::Build {
+            missing: &["client", "stats.call 1", "streaming.timer_start 0"],
+            ..game::DX11
+        });
+        assert_eq!(
+            config,
+            Config {
+                read_ahead: false,
+                script_cleanup: false,
+                short_menu_wait: false,
+                stats_clear: false,
+                uncap: Loops::default(),
+                ..Config::default()
+            }
+        );
+    }
 
     #[test]
     fn reads_switches() {
