@@ -1,0 +1,467 @@
+//! What the redirected calls do.
+//!
+//! On every switch the game throws its style dictionaries away and reads them again. Here the ones it built are kept, so
+//! switching back reuses them. The first switch reads less: UI files are not parsed an extra time just to announce their
+//! images, and pages of UI mods are not built just to see whether they load.
+
+use core::{
+    cell::Cell,
+    ffi::{c_char, c_void},
+    ptr,
+};
+use std::{
+    sync::{
+        Mutex, OnceLock, PoisonError,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::Instant,
+};
+
+use crate::{
+    cache::{GAMEPAD, Key, StyleCache},
+    game::{self, Build, game_ui, settings},
+    log,
+    patch::{self, Redirect},
+    xaml,
+};
+
+/// A style dictionary that we hold a reference to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Styles(ptr::NonNull<c_void>);
+
+// SAFETY: only an address here; the game rebuilds and releases dictionaries on one thread, inside our hooks.
+unsafe impl Send for Styles {}
+
+#[derive(Clone, Copy)]
+struct Game {
+    build: &'static Build,
+    base: usize,
+}
+
+static GAME: OnceLock<Game> = OnceLock::new();
+static CACHE: Mutex<StyleCache<Styles>> = Mutex::new(StyleCache::new());
+static PAGES_QUICK: AtomicU32 = AtomicU32::new(0);
+static PAGES_FULL: AtomicU32 = AtomicU32::new(0);
+
+thread_local! {
+    /// What the current rebuild loads styles for.
+    static REBUILD: Cell<Option<Key>> = const { Cell::new(None) };
+    /// The current rebuild uses kept styles.
+    static REUSING: Cell<bool> = const { Cell::new(false) };
+    /// Files opened now do not need the extra parse.
+    static SKIP_SCAN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Redirects the game's calls to this module.
+///
+/// # Safety
+/// `base` must be the loaded executable that `build` describes, before its UI starts.
+pub(crate) unsafe fn install(build: &'static Build, base: usize) -> Result<(), String> {
+    let game = Game { build, base };
+    // SAFETY: inside the mapped executable, whose size was checked.
+    let bytes = unsafe { ptr::read_unaligned(game.address(build.set_styles) as *const [u8; 11]) };
+    if bytes != build.set_styles_bytes {
+        return Err(format!("unexpected code at {:#x}", build.set_styles));
+    }
+    let groups: [(&[game::CallSite], usize); 9] = [
+        (&build.rebuild, rebuild as game::Rebuild as usize),
+        (&[build.load_styles], load_styles as game::LoadStyles as usize),
+        (&build.load_sub_styles, load_sub_styles as game::LoadSubStyles as usize),
+        (&build.add_sub_styles, add_sub_styles as game::AddSubStyles as usize),
+        (&[build.mod_styles], mod_styles as game::ModStyles as usize),
+        (&[build.mod_styles_live], mod_styles_live as game::ModStyles as usize),
+        (&[build.styles_ready], styles_ready as game::StylesReady as usize),
+        (&[build.page_check], page_check as game::PageCheck as usize),
+        (
+            &[build.dependency_scan],
+            dependency_scan as game::DependencyScan as usize,
+        ),
+    ];
+    let calls: Vec<Redirect> = groups
+        .into_iter()
+        .flat_map(move |(sites, replacement)| {
+            sites.iter().map(move |site| Redirect {
+                at: game.address(site.at),
+                expected: game.address(site.target),
+                replacement,
+            })
+        })
+        .collect();
+    // The hooks need this as soon as the first call is redirected.
+    if GAME.set(game).is_err() {
+        return Err("installed twice".into());
+    }
+    // SAFETY: addresses belong to this build (caller) and each replacement matches the type listed for its call sites.
+    unsafe { patch::redirect(&calls) }.map_err(|error| error.to_string())
+}
+
+impl Game {
+    fn address(&self, rva: game::Rva) -> usize {
+        self.base.wrapping_add(rva as usize)
+    }
+
+    /// Reads a global pointer.
+    fn global(&self, rva: game::Rva) -> *mut c_void {
+        // SAFETY: a pointer-sized global of this build.
+        unsafe { ptr::read(self.address(rva) as *const *mut c_void) }
+    }
+
+    /// The function at `rva`.
+    ///
+    /// # Safety
+    /// `F` must be a function pointer type that matches the function.
+    unsafe fn function<F: Copy>(&self, rva: game::Rva) -> F {
+        let address = self.address(rva);
+        // SAFETY: `F` is a function pointer (caller), so it has the size of an address.
+        unsafe { core::mem::transmute_copy(&address) }
+    }
+
+    fn live_styles(&self) -> Option<Styles> {
+        ptr::NonNull::new(self.global(self.build.live_styles)).map(Styles)
+    }
+
+    /// The settings that decide which styles `ui` needs now.
+    ///
+    /// # Safety
+    /// `ui` must be the game's `GameUI`.
+    unsafe fn key(&self, ui: *mut c_void) -> Option<Key> {
+        let options = self.global(self.build.settings);
+        if options.is_null() {
+            return None;
+        }
+        // SAFETY: fields of live game objects.
+        unsafe {
+            Some(Key {
+                mode: read(ui, game_ui::MODE),
+                scaling: read(options, settings::SCALING),
+                colour_blind: read(options, settings::COLOUR_BLIND),
+            })
+        }
+    }
+}
+
+/// # Safety
+/// `object` must have a `T` at `offset`.
+unsafe fn read<T: Copy>(object: *mut c_void, offset: usize) -> T {
+    // SAFETY: caller.
+    unsafe { ptr::read(object.byte_add(offset).cast()) }
+}
+
+/// Virtual function at byte `offset` of the vtable of `object`.
+///
+/// # Safety
+/// `object` must be a C++ object with that virtual function, and `F` a function pointer of its type.
+unsafe fn virtual_function<F: Copy>(object: *mut c_void, offset: usize) -> F {
+    // SAFETY: caller.
+    unsafe {
+        let vtable = ptr::read(object.cast::<*mut c_void>());
+        read(vtable, offset)
+    }
+}
+
+type Method = unsafe extern "system" fn(*mut c_void) -> i32;
+
+impl Styles {
+    /// Offset of the reference-counting interface in a dictionary.
+    const COUNTED: usize = 0x10;
+
+    fn call(self, offset: usize) {
+        // SAFETY: a live dictionary; +0x18 adds and +0x20 releases a reference through this interface.
+        unsafe {
+            let counted = self.0.as_ptr().byte_add(Self::COUNTED);
+            virtual_function::<Method>(counted, offset)(counted);
+        }
+    }
+
+    fn add_reference(self) {
+        self.call(0x18);
+    }
+
+    fn release(self) {
+        self.call(0x20);
+    }
+}
+
+/// Changes the cache, then releases what fell out. The game may run code on release, so the lock is gone by then.
+fn update_cache(change: impl FnOnce(&mut StyleCache<Styles>) -> Vec<Styles>) {
+    let dropped = change(&mut CACHE.lock().unwrap_or_else(PoisonError::into_inner));
+    for styles in dropped {
+        styles.release();
+    }
+}
+
+fn interface(mode: i32) -> &'static str {
+    if mode == GAMEPAD { "gamepad" } else { "keyboard" }
+}
+
+unsafe extern "system" fn rebuild(ui: *mut c_void) {
+    let Some(game) = GAME.get() else {
+        return;
+    };
+    // SAFETY: the function this call site was verified to call.
+    let original: game::Rebuild = unsafe { game.function(game.build.rebuild[0].target) };
+    let start = Instant::now();
+    // SAFETY: the game passes its live GameUI.
+    let (key, flags) = unsafe { (game.key(ui), read::<u8>(ui, game_ui::RELOAD_FLAGS)) };
+    // Only a switch may reuse styles. Any other rebuild is there to read them again.
+    let switching = flags & game_ui::RELOAD_MODE_SWITCH != 0 && flags & game_ui::RELOAD_EVERYTHING == 0;
+    update_cache(|cache| match key {
+        Some(key) if switching => cache.drop_other_settings(key),
+        _ => cache.drop_except(None),
+    });
+    REBUILD.set(key);
+    REUSING.set(false);
+    SKIP_SCAN.set(true);
+    // SAFETY: same call the game made.
+    unsafe { original(ui) };
+    SKIP_SCAN.set(false);
+    REBUILD.set(None);
+    let Some(key) = key else { return };
+    let styles = if REUSING.replace(false) { "reused" } else { "loaded" };
+    log::line(format_args!(
+        "{} styles {styles}, UI rebuilt in {} ms; mod pages checked: {} quick, {} in full",
+        interface(key.mode),
+        start.elapsed().as_millis(),
+        PAGES_QUICK.swap(0, Ordering::Relaxed),
+        PAGES_FULL.swap(0, Ordering::Relaxed),
+    ));
+}
+
+unsafe extern "system" fn load_styles(uri: *const c_char) {
+    let Some(game) = GAME.get() else {
+        return;
+    };
+    // SAFETY: the function this call site was verified to call.
+    let original: game::LoadStyles = unsafe { game.function(game.build.load_styles.target) };
+    let kept = REBUILD
+        .get()
+        .and_then(|key| CACHE.lock().unwrap_or_else(PoisonError::into_inner).get(key));
+    let Some(styles) = kept else {
+        // SAFETY: same call the game made.
+        return unsafe { original(uri) };
+    };
+    REUSING.set(true);
+    // SAFETY: verified function of this build; the dictionary is alive because we hold a reference.
+    unsafe {
+        let set_styles: game::SetStyles = game.function(game.build.set_styles);
+        set_styles(styles.0.as_ptr());
+    }
+}
+
+unsafe extern "system" fn load_sub_styles(dictionary: *mut c_void, uri: *const c_void) {
+    if REUSING.get() {
+        return;
+    }
+    if let Some(game) = GAME.get() {
+        // SAFETY: the function this call site was verified to call.
+        let original: game::LoadSubStyles = unsafe { game.function(game.build.load_sub_styles[0].target) };
+        // SAFETY: same call the game made.
+        unsafe { original(dictionary, uri) };
+    }
+}
+
+/// Kept styles already contain theirs; adding the new, empty ones would make them grow with every switch.
+unsafe extern "system" fn add_sub_styles(collection: *mut c_void, dictionary: *mut c_void) -> i32 {
+    if REUSING.get() {
+        return 0;
+    }
+    GAME.get().map_or(0, |game| {
+        // SAFETY: the function this call site was verified to call.
+        let original: game::AddSubStyles = unsafe { game.function(game.build.add_sub_styles[0].target) };
+        // SAFETY: same call the game made.
+        unsafe { original(collection, dictionary) }
+    })
+}
+
+unsafe extern "system" fn mod_styles(ui: *mut c_void, collection: *mut c_void) {
+    if REUSING.get() {
+        return;
+    }
+    if let Some(game) = GAME.get() {
+        // SAFETY: the function this call site was verified to call.
+        let original: game::ModStyles = unsafe { game.function(game.build.mod_styles.target) };
+        // SAFETY: same call the game made.
+        unsafe { original(ui, collection) };
+    }
+}
+
+/// The set of UI mods changed: the styles in use get the new ones added, the other set is out of date.
+unsafe extern "system" fn mod_styles_live(ui: *mut c_void, collection: *mut c_void) {
+    let Some(game) = GAME.get() else {
+        return;
+    };
+    // SAFETY: the function this call site was verified to call.
+    let original: game::ModStyles = unsafe { game.function(game.build.mod_styles_live.target) };
+    update_cache(|cache| cache.drop_except(game.live_styles()));
+    // SAFETY: same call the game made.
+    unsafe { original(ui, collection) };
+}
+
+unsafe extern "system" fn styles_ready(canvas: *mut c_void) -> u8 {
+    let Some(game) = GAME.get() else {
+        return 0;
+    };
+    // SAFETY: the function this call site was verified to call.
+    let original: game::StylesReady = unsafe { game.function(game.build.styles_ready.target) };
+    if let (false, Some(key), Some(styles)) = (REUSING.get(), REBUILD.get(), game.live_styles()) {
+        styles.add_reference();
+        update_cache(|cache| cache.insert(key, styles));
+    }
+    // SAFETY: same call the game made.
+    unsafe { original(canvas) }
+}
+
+unsafe extern "system" fn dependency_scan(
+    stream: *mut c_void,
+    uri: *const c_void,
+    context: *mut c_void,
+    callback: *const c_void,
+) {
+    if SKIP_SCAN.get() {
+        return;
+    }
+    if let Some(game) = GAME.get() {
+        // SAFETY: the function this call site was verified to call.
+        let original: game::DependencyScan = unsafe { game.function(game.build.dependency_scan.target) };
+        // SAFETY: same call the game made.
+        unsafe { original(stream, uri, context, callback) };
+    }
+}
+
+/// Stands in for the built page. The caller only checks it for null and releases it through the interface at +0x18.
+#[repr(C)]
+struct CheckedPage {
+    unused: [usize; 3],
+    counted: &'static [Method; 8],
+}
+
+unsafe extern "system" fn ignore(_: *mut c_void) -> i32 {
+    0
+}
+
+static CHECKED_PAGE: CheckedPage = CheckedPage {
+    unused: [0; 3],
+    counted: &[ignore; 8],
+};
+
+unsafe extern "system" fn page_check(out: *mut *const c_void, uri: *const c_void) -> *mut *const c_void {
+    let Some(game) = GAME.get() else {
+        return out;
+    };
+    // SAFETY: the function this call site was verified to call.
+    let original: game::PageCheck = unsafe { game.function(game.build.page_check.target) };
+    let scan = SKIP_SCAN.replace(true);
+    // SAFETY: the game's provider and the URI it passed.
+    let page = unsafe { read_file(game.global(game.build.xaml_provider), uri) };
+    let result = if page.is_some_and(|page| xaml::is_intact_page(&page)) {
+        PAGES_QUICK.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: the game's out-pointer for the page.
+        unsafe { ptr::write(out, (&raw const CHECKED_PAGE).cast()) };
+        out
+    } else {
+        // Missing, broken or unusual: the game decides, and reports it as usual.
+        PAGES_FULL.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: same call the game made.
+        unsafe { original(out, uri) }
+    };
+    SKIP_SCAN.set(scan);
+    result
+}
+
+/// Reads a UI file through the game.
+///
+/// # Safety
+/// `provider` must be null or the game's XAML provider, and `uri` a Noesis URI.
+unsafe fn read_file(provider: *mut c_void, uri: *const c_void) -> Option<Vec<u8>> {
+    /// Largest page worth checking ourselves.
+    const LIMIT: u32 = 16 << 20;
+    type Open = unsafe extern "system" fn(*mut c_void, *mut *mut c_void, *const c_void) -> *mut c_void;
+    type Length = unsafe extern "system" fn(*mut c_void) -> u32;
+    type Read = unsafe extern "system" fn(*mut c_void, *mut c_void, u32) -> u32;
+    type Close = unsafe extern "system" fn(*mut c_void);
+
+    if provider.is_null() {
+        return None;
+    }
+    // SAFETY: the calls the game itself makes on its provider and streams, in the same order.
+    unsafe {
+        let mut stream = ptr::null_mut();
+        virtual_function::<Open>(provider, 0x28)(provider, &raw mut stream, uri);
+        if stream.is_null() {
+            return None;
+        }
+        let length = virtual_function::<Length>(stream, 0x38)(stream);
+        let mut file = Vec::new();
+        if length <= LIMIT {
+            file.resize(length as usize, 0);
+            let done = virtual_function::<Read>(stream, 0x40)(stream, file.as_mut_ptr().cast(), length);
+            file.truncate(done as usize);
+        }
+        virtual_function::<Close>(stream, 0x48)(stream);
+        // Streams are counted at +8; the last reference destroys them through +0x20.
+        let references = AtomicU32::from_ptr(stream.byte_add(8).cast());
+        if references.fetch_sub(1, Ordering::AcqRel) == 1 {
+            virtual_function::<Close>(stream, 0x20)(stream);
+        }
+        (file.len() == length as usize).then_some(file)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::arithmetic_side_effects, reason = "an overflow should fail the test")]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use windows_sys::Win32::System::LibraryLoader::{DONT_RESOLVE_DLL_REFERENCES, LoadLibraryExW};
+
+    /// Maps the real executable without running it and installs the mod into that copy.
+    #[test]
+    #[ignore = "needs the game"]
+    fn installs_into_the_real_executable() {
+        let bin = std::env::var("BG3_BIN")
+            .unwrap_or_else(|_| r"C:\Program Files (x86)\Steam\steamapps\common\Baldurs Gate 3\bin".into());
+        let path = Path::new(&bin).join(std::env::var("BG3_EXE").unwrap_or_else(|_| "bg3_dx11.exe".into()));
+        let name: Vec<u16> = path.to_str().unwrap().encode_utf16().chain([0]).collect();
+        // SAFETY: maps the image only; its code never runs.
+        let base = unsafe { LoadLibraryExW(name.as_ptr(), ptr::null_mut(), DONT_RESOLVE_DLL_REFERENCES) } as usize;
+        assert_ne!(base, 0);
+        // SAFETY: a mapped image starts with its headers.
+        let build = unsafe { crate::identify(base) }.expect("unknown game version");
+        let target = |site: &game::CallSite| {
+            let at = base + site.at as usize;
+            // SAFETY: inside the mapped image.
+            patch::call_target(at, unsafe { ptr::read_unaligned(at as *const [u8; 5]) }).unwrap()
+        };
+        let sites = build.call_sites();
+        for site in &sites {
+            assert_eq!(target(site), base + site.target as usize);
+        }
+        // SAFETY: the build matches and nothing runs in the image.
+        assert_eq!(unsafe { install(build, base) }, Ok(()));
+        let reached: Vec<usize> = sites
+            .iter()
+            // SAFETY: a stub holds its destination after the 6-byte jump.
+            .map(|site| unsafe { ptr::read_unaligned((target(site) + 6) as *const usize) })
+            .collect();
+        assert_eq!(reached.first(), Some(&(rebuild as game::Rebuild as usize)));
+        assert_eq!(
+            reached.last(),
+            Some(&(dependency_scan as game::DependencyScan as usize))
+        );
+        // SAFETY: as above.
+        assert!(unsafe { install(build, base) }.is_err());
+    }
+
+    /// The game reads the vtable pointer at +0x18 of the stand-in and calls its slot at +0x20.
+    #[test]
+    fn stand_in_page_can_be_released() {
+        let page = (&raw const CHECKED_PAGE).cast::<c_void>().cast_mut();
+        // SAFETY: what the caller of `page_check` does.
+        let result = unsafe {
+            let counted = page.byte_add(0x18);
+            virtual_function::<Method>(counted, 0x20)(counted)
+        };
+        assert_eq!(result, 0);
+        assert_eq!(CHECKED_PAGE.unused, [0; 3]);
+    }
+}
