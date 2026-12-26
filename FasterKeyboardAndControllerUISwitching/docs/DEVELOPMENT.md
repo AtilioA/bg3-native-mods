@@ -32,13 +32,20 @@ If a switch starts while the first frame of the previous one is still being laid
 
 `tools/tooltip_trace.py` shows this order of events. `tools/stress.py` crashes the unmodified game this way, though not on every run.
 
+## Executables that are not listed
+
+The GOG executables of the same game version have another link time and size, and everything is at other addresses. `src/locate.rs` finds the addresses by the patterns in `src/patterns.rs`. Each pattern must match exactly once, and the UI mod needs all of them. The patterns include the code that uses the offsets in `src/game.rs`, so code with other offsets does not match.
+
+`python tools/patterns.py` writes the patterns from `tools/addresses.py` and both Steam executables. `cargo test -- --ignored` checks that they give the listed addresses.
+
 ## Supporting a new game version
 
 1. Find the functions again. Matching instruction bytes with relative operands masked out finds all of them between DX11 and Vulkan.
 2. Compare the instructions of the rebuild and update functions with the old version to confirm the `GameUI` offsets.
 3. Add a `Build` to `BUILDS` in `src/game.rs`.
-4. `cargo test -- --ignored` checks the tables against the installed game and installs the mod into a mapped, not running, copy.
-5. Test in the game: `python tools/session.py SAVE_FOLDER 24 out/shot`, then `python tools/stress.py PID SAVE_FOLDER out/stress` with a few seeds.
+4. Update `tools/addresses.py` and run `python tools/patterns.py`.
+5. `cargo test -- --ignored` checks the tables against the installed game and installs the mod into a mapped, not running, copy.
+6. Test in the game: `python tools/session.py SAVE_FOLDER 24 out/shot`, then `python tools/stress.py PID SAVE_FOLDER out/stress` with a few seeds.
 
 ## Where the first switch spends its time
 

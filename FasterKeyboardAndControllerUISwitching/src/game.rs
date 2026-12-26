@@ -2,11 +2,16 @@
 
 use core::ffi::{c_char, c_void};
 
+use crate::{
+    locate::{self, Code},
+    patterns::PATTERNS,
+};
+
 /// Address relative to the start of the executable.
 pub type Rva = u32;
 
 /// A `call rel32` instruction and the function it must point at before we redirect it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallSite {
     /// Address of the `call` instruction.
     pub at: Rva,
@@ -15,7 +20,7 @@ pub struct CallSite {
 }
 
 /// Everything that differs between executables.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Build {
     /// Shown in the log.
     pub name: &'static str,
@@ -83,7 +88,10 @@ const fn call(at: Rva, target: Rva) -> CallSite {
 
 const SET_STYLES_BYTES: [u8; 11] = [0x48, 0x89, 0x5c, 0x24, 0x18, 0x57, 0xb8, 0x20, 0x00, 0x00, 0x00];
 
-/// Supported executables, both game version 4.78.54.485.
+/// `mov rdx, [rcx+20h]; mov rcx, [rcx+18h]; jmp`: `unsubscribe` takes the handle and the list from a subscription.
+const UNSUBSCRIBE_BYTES: [u8; 9] = [0x48, 0x8b, 0x51, 0x20, 0x48, 0x8b, 0x49, 0x18, 0xe9];
+
+/// Known executables, both from Steam and game version 4.78.54.485. `Build::locate` handles others.
 pub const BUILDS: [Build; 2] = [
     Build {
         name: "bg3_dx11.exe 4.78.54.485",
@@ -283,6 +291,108 @@ impl Build {
         BUILDS
             .iter()
             .find(|build| (build.timestamp, build.image_size) == (timestamp, image_size))
+    }
+
+    /// Finds all addresses in an executable that is not in `BUILDS` by the code around them.
+    ///
+    /// The patterns also contain the offsets this mod relies on, so code that uses others does not match.
+    ///
+    /// # Errors
+    /// The names of what is missing or not as expected. All of it is needed.
+    pub(crate) fn locate(code: &Code<'_>, timestamp: u32, image_size: u32) -> Result<Self, Vec<&'static str>> {
+        let found = locate::find(code, PATTERNS);
+        let mut missing: Vec<&'static str> = PATTERNS
+            .iter()
+            .map(|&(name, _)| name)
+            .filter(|name| !found.contains_key(name))
+            .collect();
+        missing.dedup();
+        let mut address = |name: &'static str| {
+            let address = found.get(name).and_then(|&at| Rva::try_from(at).ok());
+            address.unwrap_or_else(|| {
+                missing.push(name);
+                0
+            })
+        };
+        let unsubscribe = address("unsubscribe");
+        let set_styles = address("set_styles");
+        let live_styles = address("live_styles");
+        let xaml_provider = address("xaml_provider");
+        let settings = address("settings");
+        let mut site = |name: &'static str| {
+            let site = found.get(name).and_then(|&at| code.call(at));
+            let site = site.and_then(|(at, target)| Some(call(at.try_into().ok()?, target.try_into().ok()?)));
+            site.unwrap_or_else(|| {
+                missing.push(name);
+                call(0, 0)
+            })
+        };
+        let build = Self {
+            name: "an unlisted build of the game, found by its code",
+            timestamp,
+            image_size,
+            rebuild: ["rebuild 0", "rebuild 1"].map(&mut site),
+            load_styles: site("load_styles"),
+            load_sub_styles: ["load_sub_styles 0", "load_sub_styles 1", "load_sub_styles 2"].map(&mut site),
+            add_sub_styles: ["add_sub_styles 0", "add_sub_styles 1", "add_sub_styles 2"].map(&mut site),
+            mod_styles: site("mod_styles"),
+            mod_styles_live: site("mod_styles_live"),
+            styles_ready: site("styles_ready"),
+            page_check: site("page_check"),
+            dependency_scan: site("dependency_scan"),
+            restyle_view: site("restyle_view"),
+            unsubscribe_styles: site("unsubscribe_styles"),
+            restore_state: site("restore_state"),
+            parse_xaml_text: site("parse_xaml_text"),
+            build_xaml_objects: site("build_xaml_objects"),
+            parser_ctor: site("parser_ctor"),
+            parser_dtor: site("parser_dtor"),
+            canvas_update: site("canvas_update"),
+            uri_ctor: site("uri_ctor"),
+            tooltips_init: site("tooltips_init"),
+            tooltips_reset: site("tooltips_reset"),
+            unsubscribe,
+            set_styles,
+            set_styles_bytes: SET_STYLES_BYTES,
+            live_styles,
+            xaml_provider,
+            settings,
+        };
+        // Calls of the same function must agree on it, and the found functions must be the right ones.
+        let same = |sites: &[CallSite]| {
+            sites
+                .array_windows()
+                .all(|[one, other]| one.target == other.target && one.at != other.at)
+        };
+        // These patterns only check offsets, and belong to a function that was found in another way.
+        let inside = |name: &str, function: usize| {
+            let at = found.get(name).copied().unwrap_or(0);
+            (function..function.saturating_add(0x100)).contains(&at)
+        };
+        let list_function = code.code_operand((unsubscribe as usize).saturating_add(UNSUBSCRIBE_BYTES.len()), 0);
+        let checks = [
+            ("list entries", inside("list entries", list_function.unwrap_or(0))),
+            (
+                "parser fields",
+                inside("parser fields", build.parser_ctor.target as usize),
+            ),
+            ("uri size", inside("uri size", build.uri_ctor.target as usize)),
+            ("same rebuild", same(&build.rebuild)),
+            ("same load_sub_styles", same(&build.load_sub_styles)),
+            ("same add_sub_styles", same(&build.add_sub_styles)),
+            ("same mod_styles", same(&[build.mod_styles, build.mod_styles_live])),
+            (
+                "same settings",
+                found.get("settings") == found.get("settings, colour-blind"),
+            ),
+            (
+                "unsubscribe code",
+                code.bytes(unsubscribe as usize) == Some(UNSUBSCRIBE_BYTES),
+            ),
+        ];
+        missing.extend(checks.iter().filter(|(_, good)| !good).map(|&(name, _)| name));
+        missing.dedup();
+        if missing.is_empty() { Ok(build) } else { Err(missing) }
     }
 
     /// Every call that gets redirected.

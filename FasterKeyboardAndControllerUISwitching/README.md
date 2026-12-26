@@ -46,7 +46,7 @@ and one line per switch, with `reused` once both interfaces have been used. `dro
 
 ## Compatibility
 
-- Game version **4.78.54.485**, DirectX 11 (`bg3_dx11.exe`) and Vulkan (`bg3.exe`). On any other version the mod does nothing and says so in the log.
+- Game version **4.78.54.485** (Patch 8, Hotfix 11), DirectX 11 (`bg3_dx11.exe`) and Vulkan (`bg3.exe`). The Steam version is recognized directly. In other versions, such as GOG, the mod looks for the same code, which makes the start slightly longer. If anything is missing, the mod does nothing and the log says what.
 - UI mods work as before. If the mod list, UI scale or colour-blind setting changes, the styles are read again.
 - It redirects 20 calls in the game's memory and leaves the called functions alone, so other native mods can still hook those. Game files are not changed.
 

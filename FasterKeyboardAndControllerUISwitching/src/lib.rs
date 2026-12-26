@@ -5,14 +5,16 @@ pub mod config;
 pub mod doc;
 pub mod game;
 mod hooks;
+mod locate;
 mod log;
 pub mod patch;
+mod patterns;
 mod preparse;
 pub mod scan;
 pub mod xaml;
 
 use core::{ffi::c_void, ptr};
-use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
+use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf, time::Instant};
 
 use windows_sys::{
     Win32::{
@@ -67,10 +69,10 @@ unsafe fn start() {
     }
 }
 
-/// The supported build at `base`, if it is one.
+/// The build at `base`: a known one, or one whose addresses can be found.
 ///
 /// # Safety
-/// `base` must be a mapped executable.
+/// `base` must be a mapped executable that stays loaded, and nothing may change its code meanwhile.
 unsafe fn identify(base: usize) -> Option<&'static game::Build> {
     // SAFETY: mapped executables start with valid headers.
     let (timestamp, image_size) = unsafe {
@@ -80,13 +82,30 @@ unsafe fn identify(base: usize) -> Option<&'static game::Build> {
         let headers = ptr::read_unaligned(headers.cast::<IMAGE_NT_HEADERS64>());
         (headers.FileHeader.TimeDateStamp, headers.OptionalHeader.SizeOfImage)
     };
-    let build = game::Build::find(timestamp, image_size);
-    if build.is_none() {
-        log::line(format_args!(
-            "not active: unknown game version ({timestamp:#x}, {image_size:#x}). Look for an update of this mod."
-        ));
+    if let Some(build) = game::Build::find(timestamp, image_size) {
+        return Some(build);
     }
-    build
+    let started = Instant::now();
+    // SAFETY: as for this function.
+    let located = unsafe { locate::Code::of(base) }
+        .ok_or_else(|| vec!["the code"])
+        .and_then(|code| game::Build::locate(&code, timestamp, image_size));
+    let took = started.elapsed().as_millis();
+    match located {
+        Ok(build) => {
+            log::line(format_args!(
+                "unlisted game build ({timestamp:#x}, {image_size:#x}), everything found in {took} ms"
+            ));
+            Some(Box::leak(Box::new(build)))
+        }
+        Err(missing) => {
+            log::line(format_args!(
+                "not active: unknown game version ({timestamp:#x}, {image_size:#x}), not found: {}. Look for an update of this mod, or report this line.",
+                missing.join(", ")
+            ));
+            None
+        }
+    }
 }
 
 /// # Safety
