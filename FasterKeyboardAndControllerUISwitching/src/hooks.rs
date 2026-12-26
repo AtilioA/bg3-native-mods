@@ -951,6 +951,19 @@ mod tests {
         assert_ne!(base, 0);
         // SAFETY: a mapped image starts with its headers.
         let build = unsafe { crate::identify(base) }.expect("unknown game version");
+        // The patterns must find the same addresses that are listed.
+        // SAFETY: a mapped image that stays loaded and does not run.
+        let code = unsafe { crate::locate::Code::of(base) }.unwrap();
+        let located = game::Build::locate(&code, build.timestamp, build.image_size);
+        assert_eq!(
+            located
+                .map(|found| Build {
+                    name: build.name,
+                    ..found
+                })
+                .as_ref(),
+            Ok(build)
+        );
         let target = |site: &game::CallSite| {
             let at = base + site.at as usize;
             // SAFETY: inside the mapped image.
