@@ -26,13 +26,18 @@ endif()
 set_property(TARGET ${PROJECT_NAME} PROPERTY
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-set(GAME_BIN "C:/Program Files (x86)/Steam/steamapps/common/Baldurs Gate 3/bin")
-
-add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "$<TARGET_FILE:${PROJECT_NAME}>"
-        "${GAME_BIN}/NativeMods/${PROJECT_NAME}.dll"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "$<TARGET_FILE:${PROJECT_NAME}>"
-        "${GAME_BIN}/${PROJECT_NAME}.asi"
-)
+# Optional dev convenience: copy the built DLL into the game directory after
+# build, but only when it exists. Skipped on machines without the game so the
+# distributed source builds cleanly anywhere.
+set(GAME_BIN "C:/Program Files (x86)/Steam/steamapps/common/Baldurs Gate 3/bin" CACHE PATH
+    "BG3 bin directory to auto-install the built DLL into")
+if(EXISTS "${GAME_BIN}")
+    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:${PROJECT_NAME}>"
+            "${GAME_BIN}/NativeMods/${PROJECT_NAME}.dll"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:${PROJECT_NAME}>"
+            "${GAME_BIN}/${PROJECT_NAME}.asi"
+    )
+endif()
