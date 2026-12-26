@@ -1,9 +1,0 @@
-/target/
-/dist/
-__pycache__/
-# Decompiled game code and bulky captures stay local.
-/prototype/decompiled/
-/prototype/results/*
-!/prototype/results/bg3-ui-switch-speedup.png
-!/prototype/results/fault-*.txt
-!/prototype/results/hold-crash-gamemenu.log
