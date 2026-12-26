@@ -35,29 +35,38 @@ static uintptr_t FileOffsetToVA(HMODULE module, uint32_t fileOffset) {
     return 0;
 }
 
-static bool PatchMemory(uintptr_t addr, size_t len) {
+static bool PatchMemory(uintptr_t addr, size_t len, const uint8_t* replacement) {
     DWORD oldProtect;
     if (!VirtualProtect(reinterpret_cast<void*>(addr), len, PAGE_READWRITE, &oldProtect))
         return false;
-    memset(reinterpret_cast<void*>(addr), 0, len);
+    memcpy(reinterpret_cast<void*>(addr), replacement, len);
     VirtualProtect(reinterpret_cast<void*>(addr), len, oldProtect, &oldProtect);
     return true;
 }
 
 struct PatchTarget {
     uint32_t fileOffset;
-    size_t   length;
-    const char* expectedPrefix;
+    size_t   length;        // bytes to overwrite
+    size_t   verifyLength;  // bytes of expectedPrefix verified before patching
+    const uint8_t* expectedPrefix;
+    const uint8_t* replacement;
 };
 
+// Entry of the mod.io subscription-list response handler (RVA 0x38B9770).
+// bg3_dx11.exe 4.69.95.620 (Patch 8): .text VA=0x1000 raw=0x600.
+// Prologue: mov [rsp+20h],rbx; push rbp/rsi/rdi/r12-r15.
+static const uint8_t kSyncHandlerPrefix[16] = {
+    0x48, 0x89, 0x5C, 0x24, 0x20, 0x55, 0x56, 0x57,
+    0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57,
+};
+static const uint8_t kReturnZero[3] = { 0x31, 0xC0, 0xC3 }; // xor eax, eax; ret
+
 static const PatchTarget kTargets[] = {
-    // Mod.io HTTP header (sent with every API request)
-    {0x5882758, 16, "X-Modio-Platform"},
-    // Mod.io API endpoints + keys (game IDs 6238 and 6715)
-    {0x5882C38, 29, "https://g-6238.modapi.io/v1/"},
-    {0x5882C58, 33, "REDACTED________________________"},
-    {0x5882C80, 29, "https://g-6715.modapi.io/v1/"},
-    {0x5882CA0, 33, "REDACTED________________________"},
+    // Subscription-sync response handler: parses each "me/subscribed" page and
+    // requests the next page. Both call sites ignore the return value, so an
+    // early return drops subscription-list responses without side effects.
+    // Browsing, sign-in and manual downloads are handled by other paths.
+    {0x38B8D70, 3, 16, kSyncHandlerPrefix, kReturnZero},
 };
 
 static void ApplyPatches(HMODULE hExe) {
@@ -72,14 +81,14 @@ static void ApplyPatches(HMODULE hExe) {
             continue;
         }
 
-        if (memcmp(reinterpret_cast<void*>(addr), t.expectedPrefix, t.length) != 0) {
+        if (memcmp(reinterpret_cast<void*>(addr), t.expectedPrefix, t.verifyLength) != 0) {
             Log("[IGMMDisabler] Unexpected data at 0x%X (VA=0x%llX): version mismatch?\n",
                 t.fileOffset, static_cast<unsigned long long>(addr));
             failed++;
             continue;
         }
 
-        if (PatchMemory(addr, t.length)) {
+        if (PatchMemory(addr, t.length, t.replacement)) {
             Log("[IGMMDisabler] Patched %zu bytes at 0x%X\n", t.length, t.fileOffset);
             patched++;
         } else {
