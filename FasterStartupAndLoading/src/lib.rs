@@ -19,6 +19,7 @@ mod stats;
 mod story;
 mod streaming;
 mod strings;
+mod threads;
 mod ticks;
 
 use core::{ffi::c_void, ptr};
@@ -95,6 +96,8 @@ struct Config {
     module_overlap: bool,
     /// Collect script garbage at the normal rate while the tick limit is lifted.
     script_cleanup: bool,
+    /// Skip the game's cleanup of ending threads until its allocator exists.
+    early_threads: bool,
 }
 
 impl Default for Config {
@@ -121,6 +124,7 @@ impl Default for Config {
             letter_case: true,
             module_overlap: true,
             script_cleanup: true,
+            early_threads: true,
         }
     }
 }
@@ -186,6 +190,7 @@ impl Config {
                 "letter_case" => set_bool(&mut config.letter_case, value),
                 "module_overlap" => set_bool(&mut config.module_overlap, value),
                 "script_cleanup" => set_bool(&mut config.script_cleanup, value),
+                "early_threads" => set_bool(&mut config.early_threads, value),
                 "story_cache" => set_bool(&mut config.story_cache, value),
                 "uncap" if value.eq_ignore_ascii_case("server") => {
                     config.uncap = Loops {
@@ -254,6 +259,9 @@ unsafe fn start(dll: &Path) {
     // SAFETY: the executable matches `build`, before its code runs (caller).
     unsafe {
         state::install(base, build);
+        if config.early_threads {
+            log(format_args!("early_threads: {}", threads::install(base, build)));
+        }
         if let Some(count) = config.workers {
             log(format_args!("workers: {}", image::set_workers(base, build, count)));
         }
@@ -352,6 +360,7 @@ mod tests {
             letter_case: false,
             module_overlap: false,
             script_cleanup: false,
+            early_threads: false,
         };
         assert_eq!(
             Config::parse(&shipped.replace("= 12", "= 0").replace("= true", "= false\r")),

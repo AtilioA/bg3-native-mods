@@ -88,8 +88,18 @@ pub(crate) unsafe fn replace(base: usize, build: &Build, import: Import, replace
     unsafe {
         let kernel = GetModuleHandleA(c"kernel32.dll".as_ptr().cast());
         let expected = GetProcAddress(kernel, name.as_ptr().cast()).map_or(0, |function| function as usize);
-        ptr::read(entry) == expected && write(entry, replacement, PAGE_READWRITE)
+        replace_pointer(entry as usize, expected, replacement)
     }
+}
+
+/// Replaces a pointer in the executable if it is `expected`.
+///
+/// # Safety
+/// `at` must be a pointer inside the mapped executable.
+pub(crate) unsafe fn replace_pointer(at: usize, expected: usize, replacement: usize) -> bool {
+    let at = at as *mut usize;
+    // SAFETY: mapped memory (caller).
+    unsafe { ptr::read(at) == expected && write(at, replacement, PAGE_READWRITE) }
 }
 
 /// # Safety
@@ -150,6 +160,8 @@ mod tests {
                 install(base, build).unwrap();
                 install(base, build).unwrap_err();
             }
+            assert!(crate::threads::install(base, build));
+            assert!(!crate::threads::install(base, build));
             assert!(set_workers(base, build, 12));
             assert_eq!(ptr::read((base + build.worker_limit + 1) as *const u8), 12);
             assert!(!set_workers(base, build, 12), "only the original code is accepted");

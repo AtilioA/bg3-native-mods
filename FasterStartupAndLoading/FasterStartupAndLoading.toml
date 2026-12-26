@@ -29,6 +29,8 @@ stats_table = true
 node_search = true
 # Compare paths faster.
 letter_case = true
+# Prevent errors when a thread of another native mod ends while the game starts.
+early_threads = true
 
 # --- Loading a save ---
 

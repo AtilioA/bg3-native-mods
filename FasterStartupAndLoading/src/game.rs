@@ -87,6 +87,8 @@ pub(crate) struct Build {
     pub(crate) streaming: Streaming,
     /// `(start, found, added)`
     pub(crate) strings: (usize, usize, usize),
+    /// `(callback_entry, cleanup, allocator)`
+    pub(crate) threads: (usize, usize, usize),
     /// `(limit, server_call, client_call)`
     pub(crate) ticks: (usize, usize, usize),
 }
@@ -162,6 +164,7 @@ pub(crate) const DX11: Build = Build {
         timer_starts: [0x488_dc9f, 0x488_dd62],
     },
     strings: (0x419_513e, 0x419_5388, 0x419_53fa),
+    threads: (0x529_6f98, 0x4e6_6390, 0x604_c130),
     ticks: (0x412_2c60, 0x5e_4ed7, 0x3f7_75c9),
 };
 
@@ -236,6 +239,7 @@ pub(crate) const VULKAN: Build = Build {
         timer_starts: [0x48a_80bf, 0x48a_8182],
     },
     strings: (0x41c_b65e, 0x41c_b8a8, 0x41c_b91a),
+    threads: (0x52a_e340, 0x4e7_c0d0, 0x62d_58e0),
     ticks: (0x415_9220, 0x5e_5e47, 0x3f7_a748),
 };
 
