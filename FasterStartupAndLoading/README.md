@@ -44,6 +44,7 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 | `dlss_settings` | `true` | Loads NVIDIA driver settings once while DLSS starts instead of seven times. |
 | `module_overlap` | `true` | Loads localization, data banks, content, templates, and stats in parallel. Off below 8 logical processors or with `--cpuLimit`. |
 | `pak_lookup` | `true` | Skips paks that do not contain the folder of the requested file. |
+| `pak_folders` | `true` | Remembers which paks have each mod's folders and asks only those. Helps most with many mods. Needs `pak_lookup`. |
 | `strings` | `true` | Caches entries in the game's name table to speed up lookups. |
 | `stats_clear` | `true` | Clears only the used slice of the stats line-splitting buffer. |
 | `stats_search` | `true` | Speeds up duplicate checks while reading stats names and texts. |

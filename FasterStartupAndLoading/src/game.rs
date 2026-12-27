@@ -22,6 +22,21 @@ pub(crate) struct Lookup {
     pub(crate) lock_calls: [usize; 3],
 }
 
+/// Addresses used by `folders`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Folders {
+    pub(crate) file: usize,
+    pub(crate) folder: usize,
+    pub(crate) manager: usize,
+    pub(crate) lock: usize,
+    /// Import table entry.
+    pub(crate) unlock: usize,
+    pub(crate) has_folder: usize,
+    /// `(call, function)`
+    pub(crate) lists: [(usize, usize); 2],
+    pub(crate) in_pak: (usize, usize),
+}
+
 /// Addresses used by `module`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Module {
@@ -86,6 +101,7 @@ pub(crate) struct Build {
     /// `(lower, decode)`
     pub(crate) letters: (usize, usize),
     pub(crate) lookup: Lookup,
+    pub(crate) folders: Folders,
     pub(crate) module: Module,
     /// `(search, not_found)`
     pub(crate) nodes: (usize, usize),
@@ -130,6 +146,16 @@ pub(crate) const DX11: Build = Build {
         walk_call: 0x415_b683,
         lock_list: 0x412_6d80,
         lock_calls: [0x410_a252, 0x410_a3c3, 0x410_a901],
+    },
+    folders: Folders {
+        file: 0x40e_6160,
+        folder: 0x40e_6240,
+        manager: 0x604_c218,
+        lock: 0x412_6d10,
+        unlock: 0x524_b658,
+        has_folder: 0x418_1630,
+        lists: [(0x40e_5e20, 0x418_1890), (0x40e_6050, 0x418_19e0)],
+        in_pak: (0x417_f28e, 0x414_0f00),
     },
     module: Module {
         check: 0x18b_50ed,
@@ -206,6 +232,16 @@ pub(crate) const VULKAN: Build = Build {
         walk_call: 0x419_1ba3,
         lock_list: 0x415_d310,
         lock_calls: [0x414_0692, 0x414_0803, 0x414_0d41],
+    },
+    folders: Folders {
+        file: 0x411_c710,
+        folder: 0x411_c7f0,
+        manager: 0x62d_59c8,
+        lock: 0x415_d2a0,
+        unlock: 0x526_2640,
+        has_folder: 0x41b_7b50,
+        lists: [(0x411_c3d0, 0x41b_7db0), (0x411_c600, 0x41b_7f00)],
+        in_pak: (0x41b_57ae, 0x417_7490),
     },
     module: Module {
         check: 0x18b_651d,
@@ -316,6 +352,8 @@ impl Build {
             stats: 0,
         };
         let nvidia = call("nvidia");
+        let lists = ["folders.list 0", "folders.list 1"].map(&mut call);
+        let in_pak = call("folders.in_pak");
         let lock_list = lock_calls.map(|(_, function)| function)[0];
         let find_node = at("lookup.find_node");
 
@@ -332,6 +370,21 @@ impl Build {
             templates: follow("module.templates_job", job(module.templates_job)),
             stats: follow("module.stats_job", job(module.stats_job)),
             ..module
+        };
+        // Both patterns cover all of the function, so these offsets are right.
+        let (file, folder) = (at("folders.file"), at("folders.folder"));
+        let inside = |start: usize, offset: usize| start.checked_add(offset).filter(|_| start != 0);
+        let called = |start, offset| code.call(inside(start, offset)?).map(|(_, function)| function);
+        let data = |start, offset| code.data_operand(inside(start, offset)?, 0);
+        let folders = Folders {
+            file,
+            folder,
+            manager: follow("folders.file", data(file, 0x1b)),
+            lock: follow("folders.file", called(file, 0x29)),
+            unlock: follow("folders.file", data(file, 0xa9)),
+            has_folder: follow("folders.folder", called(folder, 0x4c)),
+            lists,
+            in_pak,
         };
         // `sub rsp, 28h; call`.
         let lower = at("letters");
@@ -384,6 +437,7 @@ impl Build {
                 lock_list,
                 lock_calls: lock_calls.map(|(at, _)| at),
             },
+            folders,
             module,
             nodes: (at("nodes.search"), at("nodes.not_found")),
             nvidia,

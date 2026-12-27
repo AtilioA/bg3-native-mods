@@ -19,6 +19,8 @@ dlss_settings = true
 module_overlap = true
 # Skip paks that do not have the folder of a file.
 pak_lookup = true
+# Remember which paks have the folders of each mod. Helps most with many mods. Needs pak_lookup.
+pak_folders = true
 # Find names faster.
 strings = true
 # Read stats faster.

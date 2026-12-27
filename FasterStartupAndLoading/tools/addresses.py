@@ -28,6 +28,12 @@ ADDRESSES = {
     "lookup.find_node": target(0x414101F),
     "lookup index": covering(0x41801CA, 0x41801CA, 0x4180206),
     "lookup path": covering(0x4183744, 0x4183744, 0x4183758),
+    # All of both functions: they are replaced. Also the list of paks, its lock, and the root of a pak's tree.
+    "folders.file": covering(0x40E6160, 0x40E6160, 0x40E6237),
+    "folders.folder": covering(0x40E6240, 0x40E6240, 0x40E62D1),
+    "folders.list 0": 0x40E5E20,
+    "folders.list 1": 0x40E6050,
+    "folders.in_pak": 0x417F28E,
     "module.check": covering(0x18B50ED, 0x18B50ED, 0x18B5101),
     "module.tags": target(0x5B2661),
     "module.slow 0": target(0x5B22F1),

@@ -12,6 +12,7 @@ use std::{
 
 use crate::{
     clock::now,
+    folders,
     game::Build,
     patch::{self, Redirect},
 };
@@ -114,12 +115,17 @@ pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Er
     unsafe { patch::redirect(&[clear, add, remove, walk, find, exists, size]) }
 }
 
+/// Changes when the list of paks may have changed. Stays the same while the list is locked for reading.
+pub(crate) fn changes() -> u64 {
+    CHANGES.load(Ordering::Acquire)
+}
+
 unsafe extern "system" fn lock_list(lock: *mut c_void) {
     let function = LOCK_LIST_AT.load(Ordering::Relaxed);
     // SAFETY: the game's own call.
     unsafe { mem::transmute::<usize, LockList>(function)(lock) };
     // Nobody is going through the list now, and those who do later see the new number.
-    CHANGES.fetch_add(1, Ordering::Relaxed);
+    CHANGES.fetch_add(1, Ordering::Release);
 }
 
 unsafe extern "system" fn open_from_list(pak: usize, result: usize, path: usize, third: usize, fourth: usize) -> usize {
@@ -150,6 +156,10 @@ unsafe extern "system" fn find(index: *const Index, path: *const Path, in_root: 
     if !WALKING.get() {
         // SAFETY: the original call.
         return unsafe { file(index, path, in_root, other) };
+    }
+    // SAFETY: the list is locked for reading while the game goes through it.
+    if unsafe { folders::lacks(index.cast(), path.cast()) } {
+        return core::ptr::null_mut();
     }
     // SAFETY: the game's own arguments.
     unsafe { find_with(index, path, in_root, other, file, node) }

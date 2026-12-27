@@ -166,6 +166,62 @@ pub(crate) const PATTERNS: &[(&str, Pattern)] = &[
         },
     ),
     (
+        "folders.file",
+        Pattern {
+            address: Address::At(0),
+            code: "48 89 5c 24 08 48 89 74 24 10 48 89 7c 24 18 41 56 48 83 ec 30 4c 8b f1 48 8b 35 ?? ?? ?? ?? 48 8d be 90 00 00 00 48 8b cf e8 ?? ?? ?? ?? 48 8b 5e 10 8b 46 1c 48 8d 34 c3 48 3b f3 74 74 48 8b 0b 49 8b c6 41 83 7e 14 10 72 03 49 8b 06 48 89 44 24 20 41 8b 46 10 89 44 24 28 48 8b 49 40 48 85 c9 74 15 45 33 c9 41 b0 01 48 8d 54 24 20 e8 ?? ?? ?? ?? 48 85 c0 75 06 48 83 c3 08 eb ba 48 8b 00 48 b9 ff ff ff ff ff ff 00 00 48 23 c1 48 b9 ef be ad de ef be 00 00 48 3b c1 0f 95 c3 48 85 ff 74 09 48 8b cf ff 15 ?? ?? ?? ?? 0f b6 c3 eb 10 48 85 ff 74 09 48 8b cf ff 15 ?? ?? ?? ?? 32 c0 48 8b 5c 24 40 48 8b 74 24 48 48 8b 7c 24 50 48 83 c4 30 41 5e c3",
+        },
+    ),
+    (
+        "folders.folder",
+        Pattern {
+            address: Address::At(0),
+            code: "48 89 5c 24 08 48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 20 48 8b e9 48 8b 35 ?? ?? ?? ?? 48 8d be 90 00 00 00 48 8b cf e8 ?? ?? ?? ?? 48 8b 5e 10 8b 46 1c 48 8d 34 c3 48 3b f3 74 30 48 8b 03 48 8b 48 40 48 85 c9 74 0c 48 8b d5 e8 ?? ?? ?? ?? 84 c0 75 06 48 83 c3 08 eb dd 48 85 ff 74 09 48 8b cf ff 15 ?? ?? ?? ?? b0 01 eb 10 48 85 ff 74 09 48 8b cf ff 15 ?? ?? ?? ?? 32 c0 48 8b 5c 24 30 48 8b 6c 24 38 48 8b 74 24 40 48 83 c4 20 5f c3",
+        },
+    ),
+    (
+        "folders.list 0",
+        Pattern {
+            address: Address::At(0),
+            code: "e8 ?? ?? ?? ?? 48 83 c3 08 48 3b df 75 d2 45 33 ff 48 85 f6 74 09 48 8b ce",
+        },
+    ),
+    (
+        "folders.list 0",
+        Pattern {
+            address: Address::At(20),
+            code: "48 8d 44 24 58 48 89 44 24 20 45 0f b6 cf 4d 8b c5 49 8b d4 e8 ?? ?? ?? ??",
+        },
+    ),
+    (
+        "folders.list 1",
+        Pattern {
+            address: Address::At(0),
+            code: "e8 ?? ?? ?? ?? 48 83 c3 08 48 3b df 75 d2 48 85 f6 74 09 48 8b ce ff 15 ?? ?? ?? ??",
+        },
+    ),
+    (
+        "folders.list 1",
+        Pattern {
+            address: Address::At(20),
+            code: "48 8d 44 24 38 48 89 44 24 20 45 0f b6 cd 4d 8b c4 49 8b d7 e8 ?? ?? ?? ??",
+        },
+    ),
+    (
+        "folders.in_pak",
+        Pattern {
+            address: Address::At(0),
+            code: "e8 ?? ?? ?? ?? 84 c0 75 5b 48 ff c7 48 3b 7d 88 48 8b 44 24 60 72 bb 48 85 db",
+        },
+    ),
+    (
+        "folders.in_pak",
+        Pattern {
+            address: Address::At(19),
+            code: "49 8b 57 50 41 8b 47 60 48 89 55 c0 89 45 c8 48 8d 55 c0 e8 ?? ?? ?? ??",
+        },
+    ),
+    (
         "module.check",
         Pattern {
             address: Address::At(0),
