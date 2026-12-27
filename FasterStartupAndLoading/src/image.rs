@@ -279,6 +279,7 @@ mod tests {
                 |base, build| crate::streaming::install(base, build, true, true),
                 |base, build| crate::nvidia::install(base, build),
                 |base, build| crate::scripts::install(base, build),
+                |base, build| crate::honour::install(base, build),
                 |base, build| crate::stats::install(base, build),
                 |base, build| crate::stats::install_search(base, build),
                 |base, build| crate::stats::install_table(base, build),

@@ -86,6 +86,19 @@ pub(crate) struct Streaming {
     pub(crate) timer_starts: [usize; 2],
 }
 
+/// Addresses used by `honour`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Honour {
+    /// `(call, function)`
+    pub(crate) load: (usize, usize),
+    pub(crate) add_rules: (usize, usize),
+    /// Pointer to the server.
+    pub(crate) server: usize,
+    pub(crate) find: usize,
+    pub(crate) describe: usize,
+    pub(crate) append: usize,
+}
+
 /// All executable-specific addresses for one supported game binary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Build {
@@ -114,6 +127,7 @@ pub(crate) struct Build {
     /// `(start_call, start)`
     pub(crate) nvidia: (usize, usize),
     pub(crate) collect_scripts: usize,
+    pub(crate) honour: Honour,
     pub(crate) stats: Stats,
     /// `(call, compile)`
     pub(crate) story: (usize, usize),
@@ -190,6 +204,14 @@ pub(crate) const DX11: Build = Build {
     tables: (0xf0_5f37, 0xef_0a87),
     nvidia: (0x407_1b12, 0x40b_d270),
     collect_scripts: 0x396_c480,
+    honour: Honour {
+        load: (0x5e_7e3b, 0x184_8770),
+        add_rules: (0x2f9_e1c3, 0x2f9_dae0),
+        server: 0x5ff_13f0,
+        find: 0x3bc_9a80,
+        describe: 0x3af_0ad0,
+        append: 0x11b_35a0,
+    },
     stats: Stats {
         memset: 0x4e6_7cca,
         calls: [0x3c7_16cb, 0x3c7_16df, 0x3c7_16f3],
@@ -281,6 +303,14 @@ pub(crate) const VULKAN: Build = Build {
     tables: (0xf0_6fa7, 0xef_1af7),
     nvidia: (0x407_854b, 0x40d_8ed0),
     collect_scripts: 0x396_c3e0,
+    honour: Honour {
+        load: (0x5e_8e06, 0x184_9bb0),
+        add_rules: (0x2f9_e023, 0x2f9_d940),
+        server: 0x627_ad40,
+        find: 0x3bc_9f70,
+        describe: 0x3af_0c00,
+        append: 0x11b_4610,
+    },
     stats: Stats {
         memset: 0x4e7_d9ea,
         calls: [0x3c7_1f1b, 0x3c7_1f2f, 0x3c7_1f43],
@@ -368,6 +398,8 @@ impl Build {
             stats: 0,
         };
         let nvidia = call("nvidia");
+        let load = call("honour.load");
+        let add_rules = call("honour.add_rules");
         let lists = ["folders.list 0", "folders.list 1"].map(&mut call);
         let in_pak = call("folders.in_pak");
         let [textures, names] = ["tables.textures", "tables.names"].map(|name| call(name).1);
@@ -402,6 +434,15 @@ impl Build {
             has_folder: follow("folders.folder", called(folder, 0x4c)),
             lists,
             in_pak,
+        };
+        let rules = at("honour.rules");
+        let honour = Honour {
+            load,
+            add_rules,
+            server: follow("honour.rules", data(rules, 0x3a)),
+            find: follow("honour.rules", called(rules, 0xd3)),
+            describe: follow("honour.rules", called(rules, 0x135)),
+            append: follow("honour.rules", called(rules, 0x142)),
         };
         // Before changing anything, `tables` compares the code there.
         let tables = (
@@ -478,6 +519,7 @@ impl Build {
             tables,
             nvidia,
             collect_scripts: at("collect_scripts"),
+            honour,
             stats: Stats {
                 memset: stats_calls.map(|(_, function)| function)[0],
                 calls: stats_calls.map(|(at, _)| at),

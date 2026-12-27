@@ -6,6 +6,7 @@ mod clock;
 mod files;
 mod folders;
 mod game;
+mod honour;
 mod image;
 mod index;
 mod letters;
@@ -116,6 +117,8 @@ struct Config {
     module_overlap: bool,
     /// Let scripts of mods start while the icon atlases still load. Needs `module_overlap`.
     atlas_overlap: bool,
+    /// Load the module of Honour saves at start if the newest save, or the last loaded one, needs it.
+    honour_module: bool,
     /// Collect script garbage at the normal rate while the tick limit is lifted.
     script_cleanup: bool,
     /// Skip the game's cleanup of ending threads until its allocator exists.
@@ -153,6 +156,7 @@ impl Default for Config {
             letter_case: true,
             module_overlap: true,
             atlas_overlap: true,
+            honour_module: true,
             script_cleanup: true,
             early_threads: true,
         }
@@ -227,6 +231,7 @@ impl Config {
                 "letter_case" => set_bool(&mut config.letter_case, value),
                 "module_overlap" => set_bool(&mut config.module_overlap, value),
                 "atlas_overlap" => set_bool(&mut config.atlas_overlap, value),
+                "honour_module" => set_bool(&mut config.honour_module, value),
                 "script_cleanup" => set_bool(&mut config.script_cleanup, value),
                 "early_threads" => set_bool(&mut config.early_threads, value),
                 "story_cache" => set_bool(&mut config.story_cache, value),
@@ -288,6 +293,7 @@ impl Config {
         drop("asset_tables", &mut self.asset_tables, &["tables"]);
         drop("letter_case", &mut self.letter_case, &["letters"]);
         drop("module_overlap", &mut self.module_overlap, &["module"]);
+        drop("honour_module", &mut self.honour_module, &["client", "honour"]);
         drop(
             "script_cleanup",
             &mut self.script_cleanup,
@@ -321,6 +327,7 @@ pub unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_vo
 
 /// # Safety
 /// Must run before the game's code starts.
+#[expect(clippy::too_many_lines, reason = "one step per setting")]
 unsafe fn start(dll: &Path) {
     if let Ok(file) = File::create(dll.with_file_name("FasterStartupAndLoading.log")) {
         let _ = LOG.set(Mutex::new(file));
@@ -421,6 +428,9 @@ unsafe fn start(dll: &Path) {
                 module::install(base, build, config.atlas_overlap)
             ));
         }
+        if config.honour_module {
+            log(format_args!("honour_module: {:?}", honour::install(base, build)));
+        }
         if config.script_cleanup {
             log(format_args!("script_cleanup: {:?}", scripts::install(base, build)));
         }
@@ -454,6 +464,7 @@ mod tests {
         assert_eq!(
             config,
             Config {
+                honour_module: false,
                 read_ahead: false,
                 script_cleanup: false,
                 short_menu_wait: false,
@@ -495,6 +506,7 @@ mod tests {
             letter_case: false,
             module_overlap: false,
             atlas_overlap: false,
+            honour_module: false,
             script_cleanup: false,
             early_threads: false,
         };

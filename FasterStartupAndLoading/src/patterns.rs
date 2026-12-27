@@ -467,6 +467,41 @@ pub(crate) const PATTERNS: &[(&str, Pattern)] = &[
         },
     ),
     (
+        "honour.load",
+        Pattern {
+            address: Address::At(0),
+            code: "e8 ?? ?? ?? ?? eb 03 49 8b c5 48 8b d0 48 8b cf e8 ?? ?? ?? ?? 48 8b 9e 90 00 00 00",
+        },
+    ),
+    (
+        "honour.load",
+        Pattern {
+            address: Address::At(25),
+            code: "48 81 c2 c0 01 00 00 48 8d 4d a8 e8 ?? ?? ?? ?? 45 33 c0 48 8b d0 48 8b cb e8 ?? ?? ?? ??",
+        },
+    ),
+    (
+        "honour.add_rules",
+        Pattern {
+            address: Address::At(0),
+            code: "e8 ?? ?? ?? ?? 45 8b 4e 34 8b 44 24 6c 49 3b c1 41 0f 94 c0 48 8b 7c 24 60",
+        },
+    ),
+    (
+        "honour.add_rules",
+        Pattern {
+            address: Address::At(24),
+            code: "48 3b df 75 b0 48 8d 4c 24 58 e8 ?? ?? ?? ?? 4c 8d 44 24 58 49 8d 56 48 e8 ?? ?? ?? ??",
+        },
+    ),
+    (
+        "honour.rules",
+        Pattern {
+            address: Address::At(0),
+            code: "48 89 5c 24 08 55 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24 d9 48 81 ec f0 00 00 00 48 8b 05 ?? ?? ?? ?? 48 33 c4 48 89 45 17 4d 8b e8 4c 8b f2 48 8b 35 ?? ?? ?? ?? 4c 8b 3d ?? ?? ?? ?? 48 8b ce e8 ?? ?? ?? ?? 48 8b f8 48 8b ce e8 ?? ?? ?? ?? 48 8b d8 48 8b ce e8 ?? ?? ?? ?? 4c 8b c8 48 8b ce e8 ?? ?? ?? ?? 48 89 7c 24 28 48 89 5c 24 20 4c 8b c0 49 8b d6 48 8d 4c 24 38 e8 ?? ?? ?? ?? 90 45 33 e4 48 8b 5c 24 38 48 85 db 74 0f 48 63 44 24 44 48 8d 0c 40 4c 8d 34 cb eb 03 4d 8b f4 49 3b de 0f 84 ?? ?? ?? ?? 66 0f 1f 44 00 00 48 8b cb 83 7b 14 10 72 03 48 8b 0b 8b 43 10 48 89 4c 24 48 89 45 87 48 8d 54 24 48 49 8d 8f d0 00 00 00 e8 ?? ?? ?? ?? 48 8b f0 48 8b 15 ?? ?? ?? ?? 48 8b c8 e8 ?? ?? ?? ?? 84 c0 0f 85 ?? ?? ?? ?? 41 8b cc 45 8b 45 14 45 85 c0 74 30 4d 8b 4d 08 44 8b 56 08 66 66 0f 1f 84 00 00 00 00 00 8b c1 48 6b d0 78 46 39 14 0a 74 09 ff c1 41 3b c8 72 ed eb 09 83 f9 ff 0f 85 ?? ?? ?? ?? 48 8d 55 97 48 8b ce e8 ?? ?? ?? ?? 90 48 8b d0 49 8d 4d 08 e8 ?? ?? ?? ??",
+        },
+    ),
+    (
         "stats.call 0",
         Pattern {
             address: Address::At(0),

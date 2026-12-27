@@ -52,6 +52,9 @@ early_threads = true
 uncap = true
 # Clean up scripts at the normal rate while uncap works.
 script_cleanup = true
+# If your newest save is an Honour save, start with the modules it needs, so it does not load all mods again.
+# A normal save or a new game after that loads all mods again instead.
+honour_module = true
 # Keep the compiled story for the next load.
 story_cache = true
 # Read files of the last load into memory while the main menu is up. Needs keep_paks.
