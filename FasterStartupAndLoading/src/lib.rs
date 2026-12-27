@@ -18,6 +18,7 @@ mod nvidia;
 mod paks;
 mod patch;
 mod patterns;
+mod removal;
 mod save;
 mod scripts;
 mod state;
@@ -112,6 +113,8 @@ struct Config {
     node_search: bool,
     /// Give tables of loaded textures and other assets room to grow.
     asset_tables: bool,
+    /// Find object templates to throw away without a search.
+    template_cleanup: bool,
     /// Make ASCII letters in paths lower case without a search.
     letter_case: bool,
     /// Load localization, data banks, stats, templates and content at the same time.
@@ -156,6 +159,7 @@ impl Default for Config {
             stats_table: true,
             node_search: true,
             asset_tables: true,
+            template_cleanup: true,
             letter_case: true,
             module_overlap: true,
             atlas_overlap: true,
@@ -232,6 +236,7 @@ impl Config {
                 "stats_table" => set_bool(&mut config.stats_table, value),
                 "node_search" => set_bool(&mut config.node_search, value),
                 "asset_tables" => set_bool(&mut config.asset_tables, value),
+                "template_cleanup" => set_bool(&mut config.template_cleanup, value),
                 "letter_case" => set_bool(&mut config.letter_case, value),
                 "module_overlap" => set_bool(&mut config.module_overlap, value),
                 "atlas_overlap" => set_bool(&mut config.atlas_overlap, value),
@@ -297,6 +302,7 @@ impl Config {
         drop("stats_table", &mut self.stats_table, &["stats.table"]);
         drop("node_search", &mut self.node_search, &["nodes"]);
         drop("asset_tables", &mut self.asset_tables, &["tables"]);
+        drop("template_cleanup", &mut self.template_cleanup, &["template_search"]);
         drop("letter_case", &mut self.letter_case, &["letters"]);
         drop("module_overlap", &mut self.module_overlap, &["module"]);
         drop("honour_module", &mut self.honour_module, &["client", "honour"]);
@@ -426,6 +432,9 @@ unsafe fn start(dll: &Path) {
         if config.asset_tables {
             log(format_args!("asset_tables: {:?}", tables::install(base, build)));
         }
+        if config.template_cleanup {
+            log(format_args!("template_cleanup: {:?}", removal::install(base, build)));
+        }
         if config.letter_case {
             log(format_args!("letter_case: {:?}", letters::install(base, build)));
         }
@@ -514,6 +523,7 @@ mod tests {
             stats_table: false,
             node_search: false,
             asset_tables: false,
+            template_cleanup: false,
             letter_case: false,
             module_overlap: false,
             atlas_overlap: false,

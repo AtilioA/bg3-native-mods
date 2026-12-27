@@ -61,6 +61,7 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 | `stats_table` | `true` | Expands the parsed stats formula hash table from 13 to 65,537 rows. |
 | `node_search` | `true` | Stops scanning sibling nodes when looking inside an empty LSF node. |
 | `asset_tables` | `true` | Gives the tables of loaded interface textures room to grow, instead of moving everything for each new one. |
+| `template_cleanup` | `true` | When a level loads, the game removes tens of thousands of cached object templates and searches a long list for each. This finds them directly. |
 | `letter_case` | `true` | Fast path for ASCII lowercase conversion in file paths. |
 | `early_threads` | `true` | Prevents errors when a thread of another DLL ends before the game has created its memory allocator. |
 | `uncap` | `true` | Lifts the 30 ticks/s limit up to 500 during loading waits. Also accepts `"server"` or `"client"`. |

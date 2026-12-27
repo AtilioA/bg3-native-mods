@@ -43,6 +43,8 @@ stats_table = true
 node_search = true
 # Load the pictures of many mods faster.
 asset_tables = true
+# Find cached object templates to remove without a search.
+template_cleanup = true
 # Compare paths faster.
 letter_case = true
 # Prevent errors when a thread of another native mod ends while the game starts.

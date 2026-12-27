@@ -516,6 +516,13 @@ pub(crate) const PATTERNS: &[(&str, Pattern)] = &[
         },
     ),
     (
+        "template_search",
+        Pattern {
+            address: Address::At(4),
+            code: "4c 8d 4a 10 33 c9 41 8b 51 0c 85 d2 74 14 4d 8b 01 0f 1f 44 00 00 49 39 34 c8 74 0b ff c1 3b ca 72 f4 b9 ff ff ff ff 48 63 d1 49 8b c9 e8 ?? ?? ?? ??",
+        },
+    ),
+    (
         "honour.load",
         Pattern {
             address: Address::At(0),

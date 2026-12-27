@@ -126,6 +126,8 @@ pub(crate) struct Build {
     pub(crate) pak_index: usize,
     /// Where two tables grow: `(textures, names)`
     pub(crate) tables: (usize, usize),
+    /// Where the game looks for an object template to throw away.
+    pub(crate) template_search: usize,
     /// `(start_call, start)`
     pub(crate) nvidia: (usize, usize),
     pub(crate) collect_scripts: usize,
@@ -208,6 +210,7 @@ pub(crate) const DX11: Build = Build {
     ],
     pak_index: 0x418_2167,
     tables: (0xf0_5f37, 0xef_0a87),
+    template_search: 0x3f1_7efe,
     nvidia: (0x407_1b12, 0x40b_d270),
     collect_scripts: 0x396_c480,
     script_step: 0x4d7_a950,
@@ -309,6 +312,7 @@ pub(crate) const VULKAN: Build = Build {
     ],
     pak_index: 0x41b_8687,
     tables: (0xf0_6fa7, 0xef_1af7),
+    template_search: 0x3f1_af8e,
     nvidia: (0x407_854b, 0x40d_8ed0),
     collect_scripts: 0x396_c3e0,
     script_step: 0x4d9_4d70,
@@ -525,6 +529,7 @@ impl Build {
             .map(&at),
             pak_index: at("pak_index"),
             tables,
+            template_search: at("template_search"),
             nvidia,
             collect_scripts: at("collect_scripts"),
             script_step: at("script_step"),
