@@ -29,4 +29,4 @@ These tools are for development. You don't need them to play.
 
 ## Licenses
 
-[Faster Startup and Loading](FasterStartupAndLoading/LICENSE), [Faster Keyboard and Controller UI Switching](FasterKeyboardAndControllerUISwitching/LICENSE) and [IGMMDisabler](IGMMDisabler/LICENSE) use the MIT license. There is no repository-wide license.
+Every project uses the MIT license: [Faster Startup and Loading](FasterStartupAndLoading/LICENSE), [Faster Keyboard and Controller UI Switching](FasterKeyboardAndControllerUISwitching/LICENSE), [IGMMDisabler](IGMMDisabler/LICENSE), [LooseOverPak](LooseOverPak/LICENSE), [LoadProfiler](LoadProfiler/LICENSE) and [OsirisBench](OsirisBench/LICENSE).
