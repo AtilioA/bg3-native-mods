@@ -60,6 +60,7 @@ ADDRESSES = {
     "nodes.not_found": target(0x40FB83C, 0x40FB82D, 0x40FB84A),
     "nvidia": {"at": 0x4071B12, "vulkan": 0x407854B},
     "collect_scripts": 0x396C480,
+    "script_step": 0x4D7A950,
     "honour.load": 0x5E7E3B,
     # Up to the last call in the loop.
     "honour.rules": covering(0x2F9DAE0, 0x2F9DAE0, 0x2F9DC22),

@@ -18,6 +18,25 @@ const STEPS: u8 = 2;
 /// A little less than a tick of the game, 33 ms.
 const TICK: Duration = Duration::from_millis(30);
 
+/// `mov [rsp+10h], rbp`, first instruction of a step of garbage collection (`void (State*)`), which Lua takes by itself
+/// after it has allocated some memory.
+const STEP_START: [u8; 5] = [0x48, 0x89, 0x6c, 0x24, 0x10];
+/// Offset from a Lua state to what it shares with its coroutines.
+const SHARED: usize = 0x18;
+/// Lua counts from here to 0, where it takes the next step.
+const NEXT_STEP: isize = -(4 << 20);
+/// Scripts that use more memory than this are cleaned up as usual.
+const MOST_BYTES: isize = 512 << 20;
+
+/// Memory of a Lua state: together, the two are the bytes in use.
+#[repr(C)]
+struct Shared {
+    allocate: [usize; 2],
+    total: isize,
+    /// Bytes since the last step.
+    debt: isize,
+}
+
 /// Lua states and when their garbage was last collected.
 static COLLECTED: Mutex<Vec<(usize, Instant)>> = Mutex::new(Vec::new());
 static FIRST_SKIP: OnceLock<()> = OnceLock::new();
@@ -73,9 +92,68 @@ fn due(collected: &mut Vec<(usize, Instant)>, state: usize, now: Instant) -> boo
     true
 }
 
+/// Loading allocates much memory that stays in use, so looking for garbage again and again finds little. This leaves it
+/// for later: the game also collects garbage in every tick.
+///
+/// # Safety
+/// `base` must be the executable matching `build`, and its code must not have started.
+pub(crate) unsafe fn install_later(base: usize, build: &Build) -> Result<(), patch::Error> {
+    // `push rcx; sub rsp, 20h`: keeps the argument and aligns the stack.
+    let mut code = vec![0x51, 0x48, 0x83, 0xec, 0x20];
+    patch::call(&mut code, later as *const () as usize);
+    // `add rsp, 20h; pop rcx; test al, al; jz +1; ret`.
+    code.extend([0x48, 0x83, 0xc4, 0x20, 0x59, 0x84, 0xc0, 0x74, 1, 0xc3]);
+    code.extend(STEP_START);
+    // SAFETY: as in `install`.
+    unsafe {
+        patch::splice(&[Splice {
+            at: base.wrapping_add(build.script_step),
+            expected: &STEP_START,
+            code,
+        }])
+    }
+}
+
+/// # Safety
+/// `state` must be a Lua state of the game, on the thread that uses it.
+unsafe extern "system" fn later(state: usize) -> bool {
+    if !server_works(client_state()) {
+        return false;
+    }
+    // SAFETY: the state is valid and only this thread uses it (caller).
+    unsafe { postpone(&mut **(state.wrapping_add(SHARED) as *const *mut Shared)) }
+}
+
+/// Does what Lua does while garbage collection is stopped, but only for the next few MB.
+fn postpone(shared: &mut Shared) -> bool {
+    let used = shared.total.saturating_add(shared.debt);
+    if used > MOST_BYTES {
+        return false;
+    }
+    shared.total = used.saturating_sub(NEXT_STEP);
+    shared.debt = NEXT_STEP;
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn postpones_steps_up_to_a_limit() {
+        let mut shared = Shared {
+            allocate: [0; 2],
+            total: 100 << 20,
+            debt: 100,
+        };
+        assert!(postpone(&mut shared));
+        assert_eq!((shared.total, shared.debt), ((104 << 20) + 100, NEXT_STEP));
+        assert_eq!(std::mem::offset_of!(Shared, debt), 0x18);
+        shared.total = MOST_BYTES;
+        shared.debt = 1;
+        assert!(!postpone(&mut shared));
+        assert_eq!(shared.debt, 1);
+    }
 
     #[test]
     fn collects_once_per_normal_tick() {

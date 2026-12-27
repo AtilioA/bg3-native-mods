@@ -495,6 +495,13 @@ pub(crate) const PATTERNS: &[(&str, Pattern)] = &[
         },
     ),
     (
+        "script_step",
+        Pattern {
+            address: Address::At(0),
+            code: "48 89 6c 24 10 48 89 74 24 18 57 48 83 ec 20 48 8b 71 18 48 8b e9",
+        },
+    ),
+    (
         "honour.load",
         Pattern {
             address: Address::At(0),

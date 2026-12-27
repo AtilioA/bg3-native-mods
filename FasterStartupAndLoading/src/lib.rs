@@ -120,6 +120,8 @@ struct Config {
     honour_module: bool,
     /// Collect script garbage at the normal rate while the tick limit is lifted.
     script_cleanup: bool,
+    /// Leave the garbage of the game's scripts for after loading.
+    late_cleanup: bool,
     /// Skip the game's cleanup of ending threads until its allocator exists.
     early_threads: bool,
 }
@@ -156,6 +158,7 @@ impl Default for Config {
             atlas_overlap: true,
             honour_module: true,
             script_cleanup: true,
+            late_cleanup: true,
             early_threads: true,
         }
     }
@@ -230,6 +233,7 @@ impl Config {
                 "atlas_overlap" => set_bool(&mut config.atlas_overlap, value),
                 "honour_module" => set_bool(&mut config.honour_module, value),
                 "script_cleanup" => set_bool(&mut config.script_cleanup, value),
+                "late_cleanup" => set_bool(&mut config.late_cleanup, value),
                 "early_threads" => set_bool(&mut config.early_threads, value),
                 "story_cache" => set_bool(&mut config.story_cache, value),
                 "uncap" if value.eq_ignore_ascii_case("server") => {
@@ -296,6 +300,7 @@ impl Config {
             &mut self.script_cleanup,
             &["client", "collect_scripts"],
         );
+        drop("late_cleanup", &mut self.late_cleanup, &["client", "script_step"]);
         for on in [&mut self.uncap.server, &mut self.uncap.client] {
             drop("uncap", on, &["client", "ticks"]);
         }
@@ -431,6 +436,9 @@ unsafe fn start(dll: &Path) {
         if config.script_cleanup {
             log(format_args!("script_cleanup: {:?}", scripts::install(base, build)));
         }
+        if config.late_cleanup {
+            log(format_args!("late_cleanup: {:?}", scripts::install_later(base, build)));
+        }
     }
 }
 
@@ -464,6 +472,7 @@ mod tests {
                 honour_module: false,
                 read_ahead: false,
                 script_cleanup: false,
+                late_cleanup: false,
                 short_menu_wait: false,
                 stats_clear: false,
                 uncap: Loops::default(),
@@ -504,6 +513,7 @@ mod tests {
             atlas_overlap: false,
             honour_module: false,
             script_cleanup: false,
+            late_cleanup: false,
             early_threads: false,
         };
         assert_eq!(

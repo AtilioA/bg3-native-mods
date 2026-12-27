@@ -127,6 +127,7 @@ pub(crate) struct Build {
     /// `(start_call, start)`
     pub(crate) nvidia: (usize, usize),
     pub(crate) collect_scripts: usize,
+    pub(crate) script_step: usize,
     pub(crate) honour: Honour,
     pub(crate) stats: Stats,
     /// `(call, compile)`
@@ -206,6 +207,7 @@ pub(crate) const DX11: Build = Build {
     tables: (0xf0_5f37, 0xef_0a87),
     nvidia: (0x407_1b12, 0x40b_d270),
     collect_scripts: 0x396_c480,
+    script_step: 0x4d7_a950,
     honour: Honour {
         load: (0x5e_7e3b, 0x184_8770),
         find: 0x3bc_9a80,
@@ -305,6 +307,7 @@ pub(crate) const VULKAN: Build = Build {
     tables: (0xf0_6fa7, 0xef_1af7),
     nvidia: (0x407_854b, 0x40d_8ed0),
     collect_scripts: 0x396_c3e0,
+    script_step: 0x4d9_4d70,
     honour: Honour {
         load: (0x5e_8e06, 0x184_9bb0),
         find: 0x3bc_9f70,
@@ -518,6 +521,7 @@ impl Build {
             tables,
             nvidia,
             collect_scripts: at("collect_scripts"),
+            script_step: at("script_step"),
             honour,
             stats: Stats {
                 memset: stats_calls.map(|(_, function)| function)[0],
