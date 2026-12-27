@@ -64,7 +64,7 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 | `early_threads` | `true` | Prevents errors when a thread of another DLL ends before the game has created its memory allocator. |
 | `uncap` | `true` | Lifts the 30 ticks/s limit up to 500 during loading waits. Also accepts `"server"` or `"client"`. |
 | `script_cleanup` | `true` | Keeps script garbage collection at its normal rate while `uncap` is active. |
-| `honour_module` | `true` | If the newest save is an Honour save, or the last loaded one had Honour rules, loads the two extra modules of Honour mode at the start of the game. Without that, the game loads all mods again for such a save. If you then load a normal save or start a new game, the game loads all mods again for that instead. Turn it off if you mostly do that. |
+| `honour_module` | `true` | If the newest save has Honour rules (Honour mode, or a custom game with them), loads the two extra modules of Honour mode at the start of the game. Without that, the game loads all mods again for such a save. If you then load a normal save or start a new game, the game loads all mods again for that instead. Turn it off if you mostly do that. |
 | `story_cache` | `true` | Keeps the last 3 compiled story results (about 32 MB each) in `%LOCALAPPDATA%\FasterStartupAndLoading`. |
 | `read_ahead` | `true` | Reads pak ranges from the last load while the main menu is up. Needs `keep_paks`. |
 | `skip_textures` | `true` | Does not wait for background virtual textures on loading screens. Surfaces may look blurry for a moment. |

@@ -509,20 +509,6 @@ pub(crate) const PATTERNS: &[(&str, Pattern)] = &[
         },
     ),
     (
-        "honour.add_rules",
-        Pattern {
-            address: Address::At(0),
-            code: "e8 ?? ?? ?? ?? 45 8b 4e 34 8b 44 24 6c 49 3b c1 41 0f 94 c0 48 8b 7c 24 60",
-        },
-    ),
-    (
-        "honour.add_rules",
-        Pattern {
-            address: Address::At(24),
-            code: "48 3b df 75 b0 48 8d 4c 24 58 e8 ?? ?? ?? ?? 4c 8d 44 24 58 49 8d 56 48 e8 ?? ?? ?? ??",
-        },
-    ),
-    (
         "honour.rules",
         Pattern {
             address: Address::At(0),

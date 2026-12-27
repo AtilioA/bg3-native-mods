@@ -3,23 +3,22 @@
 //! The game still compares its modules with those of each save or new game, and loads them again if they differ, so a
 //! wrong guess costs time and nothing else.
 //!
-//! Honour saves have their own folders. A custom game with Honour rules does not, so this also notes whether the last
-//! loaded save needed the module.
+//! Honour mode has its own folders, but a custom game with the same rules does not, so this reads the save itself.
 
 use core::{ffi::c_void, mem, slice};
 use std::{
-    env, fs, io,
+    env, fs,
     path::{Path, PathBuf},
     sync::{
         OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
-    time::SystemTime,
 };
 
 use crate::{
     game::Build,
     patch::{self, Redirect},
+    save,
 };
 
 const NAME: &str = "HonourX";
@@ -64,26 +63,22 @@ struct List {
 }
 
 type Load = unsafe extern "system" fn(*mut c_void, *mut List, u8) -> *mut c_void;
-type AddRules = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut List);
 type Find = unsafe extern "system" fn(usize, *const View) -> *const Found;
 type Describe = unsafe extern "system" fn(*const Found, *mut Entry) -> *mut Entry;
 type Append = unsafe extern "system" fn(*mut c_void, *const Entry) -> u32;
 
-/// The game's functions, and the pointers to client and server, which each have a list of installed mods.
+/// The game's functions, and the pointer to the client, which has a list of installed mods.
 struct Game {
     load: Load,
-    add_rules: AddRules,
     find: Find,
     describe: Describe,
     append: Append,
     client: usize,
-    server: usize,
 }
 
 static GAME: OnceLock<Game> = OnceLock::new();
-/// Offsets of the list of installed mods: the client has a pointer to it, the server the list itself.
+/// Offset of the client's pointer to the list of installed mods.
 const CLIENT_MODS: usize = 0x140;
-const SERVER_MODS: usize = 0xd0;
 
 /// # Safety
 /// `base` must be the executable matching `build`, and its code must not have started.
@@ -94,29 +89,20 @@ pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Er
     let game = unsafe {
         Game {
             load: mem::transmute::<usize, Load>(at(honour.load.1)),
-            add_rules: mem::transmute::<usize, AddRules>(at(honour.add_rules.1)),
             find: mem::transmute::<usize, Find>(at(honour.find)),
             describe: mem::transmute::<usize, Describe>(at(honour.describe)),
             append: mem::transmute::<usize, Append>(at(honour.append)),
             client: at(build.client),
-            server: at(honour.server),
         }
     };
     let _ = GAME.set(game);
     // SAFETY: same signatures (caller for the rest).
     unsafe {
-        patch::redirect(&[
-            Redirect {
-                at: at(honour.load.0),
-                expected: at(honour.load.1),
-                replacement: load as *const () as usize,
-            },
-            Redirect {
-                at: at(honour.add_rules.0),
-                expected: at(honour.add_rules.1),
-                replacement: add_rules as *const () as usize,
-            },
-        ])
+        patch::redirect(&[Redirect {
+            at: at(honour.load.0),
+            expected: at(honour.load.1),
+            replacement: load as *const () as usize,
+        }])
     }
 }
 
@@ -188,90 +174,49 @@ unsafe extern "system" fn load(request: *mut c_void, list: *mut List, reload: u8
     }
 }
 
-/// Adds the modules that the rules of a save need to those of its mods.
-unsafe extern "system" fn add_rules(session: *mut c_void, rules: *mut c_void, list: *mut List) {
-    let Some(game) = GAME.get() else { return };
-    // SAFETY: the original call, then reading what it finished.
-    let needed = unsafe {
-        (game.add_rules)(session, rules, list);
-        follow(game.server)
-            .and_then(|server| module(game, server.wrapping_add(SERVER_MODS)))
-            .is_some_and(|found| has(list, (*found).id))
-    };
-    if let Err(error) = keep(needed) {
-        crate::log(format_args!("honour_module: {error}"));
-    }
-}
-
-/// Whether the next save to load probably needs the module.
+/// Whether the newest save, and so probably the next one to load, needs the module.
 fn expected() -> bool {
-    let newest = env::var_os("LOCALAPPDATA").and_then(|local| {
-        newest_is_honour(&PathBuf::from(local).join("Larian Studios/Baldur's Gate 3/PlayerProfiles"))
-    });
-    newest == Some(true) || note().is_some_and(|note| note.exists())
-}
-
-/// Whether the newest save of all profiles is in a folder for Honour saves.
-fn newest_is_honour(profiles: &Path) -> Option<bool> {
-    let saves = folders(profiles).flat_map(|(profile, _)| {
-        let saves = profile.join("Savegames");
-        folders(&saves.join("Story")).chain(folders(&saves)).collect::<Vec<_>>()
-    });
-    saves
-        .filter(|(save, _)| save.file_name().is_some_and(|name| name != "Story"))
-        .map(|(save, changed)| {
-            let honour = save.to_string_lossy().ends_with("__HonourMode");
-            // Such a save is replaced in place, which does not always change the time of its folder.
-            let changed = if honour {
-                newest_file(&save).unwrap_or(changed)
-            } else {
-                changed
-            };
-            (changed, honour)
+    let Some(local) = env::var_os("LOCALAPPDATA") else {
+        return false;
+    };
+    let profiles = PathBuf::from(local).join("Larian Studios/Baldur's Gate 3/PlayerProfiles");
+    newest(&profiles).is_some_and(|save| {
+        save::has_honour_rules(&save).unwrap_or_else(|error| {
+            crate::log(format_args!("honour_module: cannot read the newest save: {error}"));
+            save.parent()
+                .is_some_and(|folder| folder.to_string_lossy().ends_with("__HonourMode"))
         })
-        .max()
-        .map(|(_, honour)| honour)
-}
-
-fn folders(at: &Path) -> impl Iterator<Item = (PathBuf, SystemTime)> {
-    fs::read_dir(at).into_iter().flatten().flatten().filter_map(|entry| {
-        let data = entry.metadata().ok()?;
-        data.is_dir().then_some((entry.path(), data.modified().ok()?))
     })
 }
 
-fn newest_file(folder: &Path) -> Option<SystemTime> {
-    let files = fs::read_dir(folder).ok()?.flatten();
-    files.filter_map(|entry| entry.metadata().ok()?.modified().ok()).max()
+/// The newest save of all profiles. Some saves are replaced in place, which does not always change the time of their
+/// folder, so this looks at the files.
+fn newest(profiles: &Path) -> Option<PathBuf> {
+    let saves = entries(profiles).flat_map(|profile| {
+        let saves = profile.path().join("Savegames");
+        entries(&saves.join("Story")).chain(entries(&saves)).collect::<Vec<_>>()
+    });
+    let files = saves.flat_map(|save| entries(&save.path()).collect::<Vec<_>>());
+    files
+        .filter(|file| {
+            Path::new(&file.file_name())
+                .extension()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("lsv"))
+        })
+        .filter_map(|file| Some((file.metadata().ok()?.modified().ok()?, file.path())))
+        .max()
+        .map(|(_, path)| path)
 }
 
-/// The file that exists if the last loaded save needed the module.
-fn note() -> Option<PathBuf> {
-    Some(
-        PathBuf::from(env::var_os("LOCALAPPDATA")?)
-            .join("FasterStartupAndLoading")
-            .join("honour"),
-    )
-}
-
-fn keep(needed: bool) -> io::Result<()> {
-    let Some(note) = note() else { return Ok(()) };
-    if needed == note.exists() {
-        return Ok(());
-    }
-    if needed {
-        if let Some(folder) = note.parent() {
-            fs::create_dir_all(folder)?;
-        }
-        fs::write(note, [])
-    } else {
-        fs::remove_file(note)
-    }
+/// What is in a folder, nothing if it is none.
+fn entries(folder: &Path) -> impl Iterator<Item = fs::DirEntry> + use<> {
+    fs::read_dir(folder).into_iter().flatten().flatten()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, SystemTime};
 
     #[test]
     fn matches_the_game_layout() {
@@ -303,22 +248,31 @@ mod tests {
     }
 
     #[test]
-    fn looks_at_the_newest_save() {
+    fn finds_the_newest_save() {
         let profiles = env::temp_dir().join(format!("fsl-honour-{}", std::process::id()));
         let _ = fs::remove_dir_all(&profiles);
-        assert_eq!(newest_is_honour(&profiles), None);
+        assert_eq!(newest(&profiles), None);
         let saves = profiles.join("Public/Savegames/Story");
-        let add = |name: &str, seconds| {
+        let add = |name: &str, seconds, bytes: &[u8]| {
             let folder = saves.join(name);
             fs::create_dir_all(&folder).unwrap();
-            let file = fs::File::create(folder.join("save.lsv")).unwrap();
-            file.set_modified(SystemTime::now() + std::time::Duration::from_secs(seconds))
+            let path = folder.join("save.lsv");
+            fs::write(&path, bytes).unwrap();
+            fs::write(folder.join("save.WebP"), []).unwrap();
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(SystemTime::now() + Duration::from_secs(seconds))
                 .unwrap();
+            path
         };
-        add("Tav-1__QuickSave_1", 0);
-        assert_eq!(newest_is_honour(&profiles), Some(false));
-        add("1-2__HonourMode", 60);
-        assert_eq!(newest_is_honour(&profiles), Some(true));
+        let normal = add("Tav-1__QuickSave_1", 60, &save::tests::custom(false));
+        assert_eq!(newest(&profiles), Some(normal.clone()));
+        assert!(!save::has_honour_rules(&normal).unwrap());
+        let honour = add("1-2__HonourMode", 120, &save::tests::honour_mode());
+        assert_eq!(newest(&profiles), Some(honour.clone()));
+        assert!(save::has_honour_rules(&honour).unwrap());
+        let custom = add("Tav-1__QuickSave_1", 180, &save::tests::custom(true));
+        assert_eq!(newest(&profiles), Some(custom.clone()));
+        assert!(save::has_honour_rules(&custom).unwrap());
         fs::remove_dir_all(&profiles).unwrap();
     }
 }

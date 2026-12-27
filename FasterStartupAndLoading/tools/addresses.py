@@ -61,7 +61,6 @@ ADDRESSES = {
     "nvidia": {"at": 0x4071B12, "vulkan": 0x407854B},
     "collect_scripts": 0x396C480,
     "honour.load": 0x5E7E3B,
-    "honour.add_rules": 0x2F9E1C3,
     # Up to the last call in the loop.
     "honour.rules": covering(0x2F9DAE0, 0x2F9DAE0, 0x2F9DC22),
     "stats.call 0": 0x3C716CB,

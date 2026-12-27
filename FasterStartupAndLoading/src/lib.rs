@@ -18,6 +18,7 @@ mod nvidia;
 mod paks;
 mod patch;
 mod patterns;
+mod save;
 mod scripts;
 mod state;
 mod stats;
