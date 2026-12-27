@@ -37,6 +37,8 @@ stats_search = true
 stats_table = true
 # Read files with thousands of templates faster.
 node_search = true
+# Load the pictures of many mods faster.
+asset_tables = true
 # Compare paths faster.
 letter_case = true
 # Prevent errors when a thread of another native mod ends while the game starts.

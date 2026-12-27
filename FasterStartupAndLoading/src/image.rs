@@ -283,6 +283,7 @@ mod tests {
                 |base, build| crate::stats::install_search(base, build),
                 |base, build| crate::stats::install_table(base, build),
                 |base, build| crate::nodes::install(base, build),
+                |base, build| crate::tables::install(base, build),
                 |base, build| crate::letters::install(base, build),
                 |base, build| crate::module::install(base, build),
             ] {

@@ -23,6 +23,7 @@ mod stats;
 mod story;
 mod streaming;
 mod strings;
+mod tables;
 mod threads;
 mod ticks;
 
@@ -107,6 +108,8 @@ struct Config {
     stats_table: bool,
     /// Do not go through all siblings of a node that has none inside.
     node_search: bool,
+    /// Give tables of loaded textures and other assets room to grow.
+    asset_tables: bool,
     /// Make ASCII letters in paths lower case without a search.
     letter_case: bool,
     /// Load localization, data banks, stats, templates and content at the same time.
@@ -144,6 +147,7 @@ impl Default for Config {
             stats_search: true,
             stats_table: true,
             node_search: true,
+            asset_tables: true,
             letter_case: true,
             module_overlap: true,
             script_cleanup: true,
@@ -216,6 +220,7 @@ impl Config {
                 "stats_search" => set_bool(&mut config.stats_search, value),
                 "stats_table" => set_bool(&mut config.stats_table, value),
                 "node_search" => set_bool(&mut config.node_search, value),
+                "asset_tables" => set_bool(&mut config.asset_tables, value),
                 "letter_case" => set_bool(&mut config.letter_case, value),
                 "module_overlap" => set_bool(&mut config.module_overlap, value),
                 "script_cleanup" => set_bool(&mut config.script_cleanup, value),
@@ -276,6 +281,7 @@ impl Config {
         );
         drop("stats_table", &mut self.stats_table, &["stats.table"]);
         drop("node_search", &mut self.node_search, &["nodes"]);
+        drop("asset_tables", &mut self.asset_tables, &["tables"]);
         drop("letter_case", &mut self.letter_case, &["letters"]);
         drop("module_overlap", &mut self.module_overlap, &["module"]);
         drop(
@@ -399,6 +405,9 @@ unsafe fn start(dll: &Path) {
         if config.node_search {
             log(format_args!("node_search: {:?}", nodes::install(base, build)));
         }
+        if config.asset_tables {
+            log(format_args!("asset_tables: {:?}", tables::install(base, build)));
+        }
         if config.letter_case {
             log(format_args!("letter_case: {:?}", letters::install(base, build)));
         }
@@ -475,6 +484,7 @@ mod tests {
             stats_search: false,
             stats_table: false,
             node_search: false,
+            asset_tables: false,
             letter_case: false,
             module_overlap: false,
             script_cleanup: false,

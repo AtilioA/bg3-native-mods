@@ -109,6 +109,8 @@ pub(crate) struct Build {
     pub(crate) pak_loops: [usize; 9],
     /// Where entries of a pak's folder move.
     pub(crate) pak_index: usize,
+    /// Where two tables grow: `(textures, names)`
+    pub(crate) tables: (usize, usize),
     /// `(start_call, start)`
     pub(crate) nvidia: (usize, usize),
     pub(crate) collect_scripts: usize,
@@ -185,6 +187,7 @@ pub(crate) const DX11: Build = Build {
         0x40e_5de7, 0x40e_6018, 0x412_f286, 0x3ec_2ec4, 0x3ec_4788, 0x3c9_4a02, 0x3bc_9005, 0x415_b65f, 0x40e_7cae,
     ],
     pak_index: 0x418_2167,
+    tables: (0xf0_5f37, 0xef_0a87),
     nvidia: (0x407_1b12, 0x40b_d270),
     collect_scripts: 0x396_c480,
     stats: Stats {
@@ -275,6 +278,7 @@ pub(crate) const VULKAN: Build = Build {
         0x411_c397, 0x411_c5c8, 0x416_5816, 0x3ec_56d4, 0x3ec_6f98, 0x3c9_5252, 0x3bc_94f5, 0x419_1b7f, 0x411_e27e,
     ],
     pak_index: 0x41b_8687,
+    tables: (0xf0_6fa7, 0xef_1af7),
     nvidia: (0x407_854b, 0x40d_8ed0),
     collect_scripts: 0x396_c3e0,
     stats: Stats {
@@ -366,6 +370,7 @@ impl Build {
         let nvidia = call("nvidia");
         let lists = ["folders.list 0", "folders.list 1"].map(&mut call);
         let in_pak = call("folders.in_pak");
+        let [textures, names] = ["tables.textures", "tables.names"].map(|name| call(name).1);
         let lock_list = lock_calls.map(|(_, function)| function)[0];
         let find_node = at("lookup.find_node");
 
@@ -398,6 +403,11 @@ impl Build {
             lists,
             in_pak,
         };
+        // Before changing anything, `tables` compares the code there.
+        let tables = (
+            follow("tables.textures", inside(textures, 0x27)),
+            follow("tables.names", inside(names, 0x47)),
+        );
         // `sub rsp, 28h; call`.
         let lower = at("letters");
         let decode = lower.checked_add(4).and_then(|at| code.call(at)).map(|(_, to)| to);
@@ -465,6 +475,7 @@ impl Build {
             ]
             .map(&at),
             pak_index: at("pak_index"),
+            tables,
             nvidia,
             collect_scripts: at("collect_scripts"),
             stats: Stats {

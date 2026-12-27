@@ -726,6 +726,34 @@ pub(crate) const PATTERNS: &[(&str, Pattern)] = &[
         },
     ),
     (
+        "tables.textures",
+        Pattern {
+            address: Address::At(0),
+            code: "e8 ?? ?? ?? ?? 48 8b 45 ef 84 c0 75 1a 41 8b 07 0f 57 c0 33 c9 0f 11 03",
+        },
+    ),
+    (
+        "tables.textures",
+        Pattern {
+            address: Address::At(28),
+            code: "48 8d 4d 97 e8 ?? ?? ?? ?? 48 8d 4d f7 e8 ?? ?? ?? ?? 4c 8d 45 87 41 8b d6 48 8b ce e8 ?? ?? ?? ??",
+        },
+    ),
+    (
+        "tables.names",
+        Pattern {
+            address: Address::At(0),
+            code: "e8 ?? ?? ?? ?? 90 83 7d d4 10 72 11 e8 ?? ?? ?? ?? 48 8b 55 c0 48 8b c8 e8 ?? ?? ?? ?? 49 8b c6",
+        },
+    ),
+    (
+        "tables.names",
+        Pattern {
+            address: Address::At(25),
+            code: "48 8d 4d c0 e8 ?? ?? ?? ?? 90 4c 8d 4d c0 4c 8d 45 a0 49 8b d6 48 8d 4e 58 e8 ?? ?? ?? ??",
+        },
+    ),
+    (
         "threads.cleanup",
         Pattern {
             address: Address::At(0),
