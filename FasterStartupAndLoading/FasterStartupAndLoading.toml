@@ -11,6 +11,8 @@ workers = 12
 short_menu_wait = true
 # Remember which data folders do not exist.
 missing_folders = true
+# Remember which mods have no loose files. Helps most with many mods. Needs missing_folders.
+missing_mods = true
 # Remember which files exist, instead of asking again for each read. Needs missing_folders.
 existing_files = true
 # Keep paks open. Paks cannot be replaced while the game runs.

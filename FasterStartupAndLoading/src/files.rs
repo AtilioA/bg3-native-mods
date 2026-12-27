@@ -1,6 +1,8 @@
 //! The game asks Windows whether a loose version exists before it opens any file from a pak. For most of them not even
 //! the folder exists, so one answer is enough for all files in it. If the folder exists, one listing is.
 //!
+//! Most mods have no loose files at all. Then `Public/<Mod>` does not exist, which answers for all folders inside.
+//!
 //! The game also asks again and again for what does exist: for the pak, each time it opens a file from it.
 
 use std::{
@@ -47,6 +49,12 @@ enum Folder {
 type Folders = HashMap<Box<[u16]>, (u64, Folder)>;
 
 static FOLDERS: LazyLock<RwLock<Folders>> = LazyLock::new(RwLock::default);
+/// Folders of whole mods, when each was looked at, and whether it was missing.
+type Mods = HashMap<Box<[u16]>, (u64, bool)>;
+
+static MODS: LazyLock<RwLock<Mods>> = LazyLock::new(RwLock::default);
+static USE_MODS: AtomicBool = AtomicBool::new(false);
+
 /// Attributes of what exists, by path, and when they were asked for. `None`: they count until the game ends.
 type Existing = HashMap<Box<[u16]>, (Option<u64>, u32)>;
 
@@ -55,7 +63,8 @@ static USE_EXISTING: AtomicBool = AtomicBool::new(false);
 
 /// # Safety
 /// As [`image::replace`].
-pub(crate) unsafe fn install(base: usize, build: &Build, existing: bool) -> bool {
+pub(crate) unsafe fn install(base: usize, build: &Build, mods: bool, existing: bool) -> bool {
+    USE_MODS.store(mods, Ordering::Relaxed);
     USE_EXISTING.store(existing, Ordering::Relaxed);
     // SAFETY: same signature (caller for the rest).
     unsafe {
@@ -128,6 +137,42 @@ fn only_read(folder: &[u16]) -> bool {
     inside_data(folder).is_some()
 }
 
+/// The folders above this one that can belong to a whole mod: `Public/<Mod>`, `Generated/Public/<Mod>`.
+fn mods_above(folder: &[u16]) -> impl Iterator<Item = &[u16]> {
+    let start = inside_data(folder).filter(|&start| {
+        // Windows ignores these at the end of a name, so it can mean another one.
+        let unusual = |part: &[u16]| matches!(part.last(), None | Some(0x20 | 0x2e));
+        !folder
+            .get(start..)
+            .is_none_or(|inside| inside.split(|&c| is_separator(c)).any(unusual))
+    });
+    start.into_iter().flat_map(move |start| {
+        let separators = folder.iter().enumerate().skip(start).filter(|&(_, &c)| is_separator(c));
+        separators.skip(1).take(2).filter_map(|(end, _)| folder.get(..end))
+    })
+}
+
+/// Whether the folder of the whole mod is missing.
+fn mod_missing(folder: &[u16], time: u64) -> bool {
+    mods_above(folder).any(|above| {
+        let known = MODS.read().unwrap_or_else(PoisonError::into_inner).get(above).copied();
+        if let Some((since, missing)) = known
+            && time.wrapping_sub(since) < VALID
+        {
+            return missing;
+        }
+        let path: Vec<u16> = above.iter().copied().chain([0]).collect();
+        // SAFETY: a null-terminated path, and its error code.
+        let missing = unsafe {
+            GetFileAttributesW(path.as_ptr()) == INVALID_FILE_ATTRIBUTES
+                && matches!(GetLastError(), ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
+        };
+        let mut mods = MODS.write().unwrap_or_else(PoisonError::into_inner);
+        mods.insert(above.into(), (time, missing));
+        missing
+    })
+}
+
 fn list(folder: &[u16]) -> Option<Folder> {
     let mut names = HashSet::new();
     for entry in fs::read_dir(OsString::from_wide(folder)).ok()? {
@@ -193,6 +238,12 @@ unsafe fn ask(path: *const u16, folder: &[u16], name: &[u16], time: u64) -> u32 
             // SAFETY: the original call.
             return unsafe { GetFileAttributesW(path) };
         }
+    } else if USE_MODS.load(Ordering::Relaxed)
+        && folder.len().saturating_add(name.len()) < LONGEST
+        && plain(name).is_some()
+        && mod_missing(folder, time)
+    {
+        answer = Some(ERROR_PATH_NOT_FOUND);
     }
     if let Some(error) = answer {
         // SAFETY: what Windows reports for this file.
@@ -278,6 +329,52 @@ mod tests {
         }
         fs::write(root.join("a.txt"), "").unwrap();
         assert_ne!(attributes_of(&root.join("a.txt")).0, INVALID_FILE_ATTRIBUTES);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn remembers_mods_without_loose_files() {
+        let wide = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+        let above = |text: &str| -> Vec<String> { mods_above(&wide(text)).map(String::from_utf16_lossy).collect() };
+        assert_eq!(
+            above(r"C:\Data\x\..\Data/Public/M/a/b"),
+            [r"C:\Data\x\..\Data/Public/M", r"C:\Data\x\..\Data/Public/M/a"]
+        );
+        assert_eq!(
+            above(r"C:\data\Generated\Public\M\a"),
+            [r"C:\data\Generated\Public", r"C:\data\Generated\Public\M"]
+        );
+        for none in [
+            r"C:\Data\Public\M",
+            r"C:\Data\Other\M\a",
+            r"C:\Data\Public\M\..\a",
+            r"C:\Data\Public\M.\a",
+            r"C:\x\Public\M\a",
+        ] {
+            assert_eq!(above(none), [""; 0], "{none}");
+        }
+
+        USE_MODS.store(true, Ordering::Relaxed);
+        let root = env::temp_dir().join(format!("load-speedup-mods-{}", process::id()));
+        let public = root.join("Data").join("Public");
+        fs::create_dir_all(public.join("Loose")).unwrap();
+        let mod_folder = public.join("Packed");
+        assert_eq!(attributes_of(&mod_folder.join("a").join("a.txt")), MISSING);
+        let other = mod_folder.join("b");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("a.txt"), "").unwrap();
+        assert_eq!(
+            attributes_of(&other.join("a.txt")),
+            MISSING,
+            "remembered for the whole mod"
+        );
+        wait();
+        assert_ne!(attributes_of(&other.join("a.txt")).0, INVALID_FILE_ATTRIBUTES);
+        let loose = public.join("Loose");
+        assert_eq!(attributes_of(&loose.join("a").join("a.txt")), MISSING);
+        fs::create_dir_all(loose.join("b")).unwrap();
+        fs::write(loose.join("b").join("a.txt"), "").unwrap();
+        assert_ne!(attributes_of(&loose.join("b").join("a.txt")).0, INVALID_FILE_ATTRIBUTES);
         fs::remove_dir_all(root).unwrap();
     }
 
