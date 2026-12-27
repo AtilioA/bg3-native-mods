@@ -40,6 +40,7 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 | `workers` | `12` | Worker pool limit (6 to 16; `0` keeps the game's limit of 6). Never exceeds CPU cores minus 3. |
 | `short_menu_wait` | `true` | Shortens the menu reveal delay from 0.5 s / 0.9 s to 0.1 s. Buttons keep their animations. |
 | `missing_folders` | `true` | Remembers missing data folders and directory listings for 1 s instead of asking Windows per file. |
+| `existing_files` | `true` | Remembers which files exist: paks that `keep_paks` holds open until exit, files in `Data` for 1 s. Needs `missing_folders`. |
 | `keep_paks` | `true` | Keeps pak files and views open until exit. Paks cannot be replaced while the game runs. |
 | `dlss_settings` | `true` | Loads NVIDIA driver settings once while DLSS starts instead of seven times. |
 | `module_overlap` | `true` | Loads localization, data banks, content, templates, and stats in parallel. Off below 8 logical processors or with `--cpuLimit`. |

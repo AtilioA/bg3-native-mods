@@ -48,6 +48,8 @@ struct File {
 struct State {
     /// By handle. Files are never removed.
     files: HashMap<usize, File>,
+    /// Paths of `files`.
+    paths: HashSet<Box<[u16]>>,
     /// Handles nobody is using.
     idle: HashMap<Key, Vec<usize>>,
     /// The mappings of `files`.
@@ -92,6 +94,12 @@ pub(crate) unsafe fn install(base: usize, build: &Build) -> bool {
 pub(crate) fn is_pak(handle: usize) -> bool {
     let state = STATE.read().unwrap_or_else(PoisonError::into_inner);
     state.files.contains_key(&handle)
+}
+
+/// Whether this pak stays open until the game ends. Nobody can delete, replace or rename it then.
+pub(crate) fn keeps_open(path: &[u16]) -> bool {
+    let state = STATE.read().unwrap_or_else(PoisonError::into_inner);
+    state.paths.contains(path)
 }
 
 pub(crate) fn path(handle: usize) -> Option<String> {
@@ -163,6 +171,7 @@ unsafe extern "system" fn create(
             used: true,
         };
         let mut state = STATE.write().unwrap_or_else(PoisonError::into_inner);
+        state.paths.insert(name.into());
         state.files.insert(handle as usize, file);
     }
     handle

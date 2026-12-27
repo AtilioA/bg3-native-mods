@@ -11,6 +11,8 @@ workers = 12
 short_menu_wait = true
 # Remember which data folders do not exist.
 missing_folders = true
+# Remember which files exist, instead of asking again for each read. Needs missing_folders.
+existing_files = true
 # Keep paks open. Paks cannot be replaced while the game runs.
 keep_paks = true
 # Load the graphics driver's settings once while DLSS starts, instead of seven times.

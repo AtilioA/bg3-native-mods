@@ -67,6 +67,9 @@ struct Config {
     workers: Option<u8>,
     /// Remember folders that do not exist, instead of asking Windows for every file in them.
     missing_folders: bool,
+    /// Remember what exists: paks that are kept open until the game ends, files in `Data` briefly. Needs
+    /// `missing_folders`.
+    existing_files: bool,
     /// Keep paks mapped, instead of mapping and unmapping every file in them.
     keep_paks: bool,
     /// Read what the last load read from paks while the main menu is up. Needs `keep_paks`.
@@ -112,6 +115,7 @@ impl Default for Config {
         Self {
             workers: Some(12),
             missing_folders: true,
+            existing_files: true,
             keep_paks: true,
             read_ahead: true,
             uncap: Loops {
@@ -185,6 +189,7 @@ impl Config {
                     }
                 }
                 "missing_folders" => set_bool(&mut config.missing_folders, value),
+                "existing_files" => set_bool(&mut config.existing_files, value),
                 "keep_paks" => set_bool(&mut config.keep_paks, value),
                 "read_ahead" => set_bool(&mut config.read_ahead, value),
                 "pak_lookup" => set_bool(&mut config.pak_lookup, value),
@@ -322,7 +327,10 @@ unsafe fn start(dll: &Path) {
             log(format_args!("workers: {}", image::set_workers(base, build, count)));
         }
         if config.missing_folders {
-            log(format_args!("missing_folders: {}", files::install(base, build)));
+            log(format_args!(
+                "missing_folders: {}",
+                files::install(base, build, config.existing_files)
+            ));
         }
         if config.keep_paks {
             let kept = paks::install(base, build);
@@ -429,6 +437,7 @@ mod tests {
         let off = Config {
             workers: None,
             missing_folders: false,
+            existing_files: false,
             keep_paks: false,
             read_ahead: false,
             uncap: Loops::default(),

@@ -1,5 +1,7 @@
 //! The game asks Windows whether a loose version exists before it opens any file from a pak. For most of them not even
 //! the folder exists, so one answer is enough for all files in it. If the folder exists, one listing is.
+//!
+//! The game also asks again and again for what does exist: for the pak, each time it opens a file from it.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -7,7 +9,10 @@ use std::{
     fs,
     os::windows::ffi::OsStringExt,
     slice,
-    sync::{LazyLock, PoisonError, RwLock},
+    sync::{
+        LazyLock, PoisonError, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use windows_sys::Win32::{
@@ -19,6 +24,7 @@ use crate::{
     clock::now,
     game::Build,
     image::{self, Import},
+    paks,
 };
 
 /// A file or folder created while the game runs is noticed after this many milliseconds.
@@ -41,10 +47,16 @@ enum Folder {
 type Folders = HashMap<Box<[u16]>, (u64, Folder)>;
 
 static FOLDERS: LazyLock<RwLock<Folders>> = LazyLock::new(RwLock::default);
+/// Attributes of what exists, by path, and when they were asked for. `None`: they count until the game ends.
+type Existing = HashMap<Box<[u16]>, (Option<u64>, u32)>;
+
+static EXISTING: LazyLock<RwLock<Existing>> = LazyLock::new(RwLock::default);
+static USE_EXISTING: AtomicBool = AtomicBool::new(false);
 
 /// # Safety
 /// As [`image::replace`].
-pub(crate) unsafe fn install(base: usize, build: &Build) -> bool {
+pub(crate) unsafe fn install(base: usize, build: &Build, existing: bool) -> bool {
+    USE_EXISTING.store(existing, Ordering::Relaxed);
     // SAFETY: same signature (caller for the rest).
     unsafe {
         image::replace(
@@ -56,11 +68,11 @@ pub(crate) unsafe fn install(base: usize, build: &Build) -> bool {
     }
 }
 
-/// The folder part and the name of a null-terminated path.
+/// A null-terminated path, its folder part and its name.
 ///
 /// # Safety
 /// `path` must be null or a null-terminated string that outlives the result.
-unsafe fn split<'a>(path: *const u16) -> Option<(&'a [u16], &'a [u16])> {
+unsafe fn split<'a>(path: *const u16) -> Option<[&'a [u16]; 3]> {
     if path.is_null() {
         return None;
     }
@@ -72,7 +84,7 @@ unsafe fn split<'a>(path: *const u16) -> Option<(&'a [u16], &'a [u16])> {
     let end = path
         .iter()
         .rposition(|&c| c == u16::from(b'\\') || c == u16::from(b'/'))?;
-    Some((path.get(..end)?, path.get(end.checked_add(1)?..)?))
+    Some([path, path.get(..end)?, path.get(end.checked_add(1)?..)?])
 }
 
 /// A name in lower case, if Windows can only mean exactly this name: plain ASCII, no short `~1` form, no pattern, and
@@ -83,16 +95,37 @@ fn plain(name: &[u16]) -> Option<String> {
     (name.chars().all(simple) && !name.is_empty() && !name.ends_with(['.', ' '])).then(|| name.to_ascii_lowercase())
 }
 
-/// Whether this is one of the game's data folders, which it only reads. In others it could write a file and look for it
-/// right away.
+fn is_separator(c: u16) -> bool {
+    c == u16::from(b'\\') || c == u16::from(b'/')
+}
+
+/// Where the path inside `Data` starts, if this is one of the game's data folders, which it only reads. In others it
+/// could write a file and look for it right away.
+fn inside_data(folder: &[u16]) -> Option<usize> {
+    const DATA: &[u8] = b"data";
+    let is = |part: &[u16], name: &[u8]| {
+        part.len() == name.len()
+            && part
+                .iter()
+                .zip(name)
+                .all(|(&c, &n)| u8::try_from(c).is_ok_and(|c| c.eq_ignore_ascii_case(&n)))
+    };
+    let mut end = folder.len();
+    // From the last part to the first: the part, and where the one after it starts.
+    let parts = folder.rsplit(|&c| is_separator(c)).map(|part| {
+        let after = end.saturating_add(1);
+        end = end.saturating_sub(part.len().saturating_add(1));
+        (part, after)
+    });
+    let start = parts.skip(1).find(|(part, _)| is(part, DATA))?.1;
+    let mut parts = folder.get(start..)?.split(|&c| is_separator(c));
+    let first = parts.next()?;
+    let known: [&[u8]; 4] = [b"public", b"mods", b"generated", b"localization"];
+    (known.iter().any(|name| is(first, name)) && !parts.any(|part| is(part, b".."))).then_some(start)
+}
+
 fn only_read(folder: &[u16]) -> bool {
-    let folder = String::from_utf16_lossy(folder).to_ascii_lowercase().replace('/', "\\");
-    folder.rsplit_once("\\data\\").is_some_and(|(_, inside)| {
-        let mut parts = inside.split('\\');
-        let first = parts.next();
-        first.is_some_and(|first| ["public", "mods", "generated", "localization"].contains(&first))
-            && !parts.any(|part| part == "..")
-    })
+    inside_data(folder).is_some()
 }
 
 fn list(folder: &[u16]) -> Option<Folder> {
@@ -108,11 +141,41 @@ fn list(folder: &[u16]) -> Option<Folder> {
 
 unsafe extern "system" fn attributes(path: *const u16) -> u32 {
     // SAFETY: the game passes a null-terminated path, as Windows requires.
-    let Some((folder, name)) = (unsafe { split(path) }) else {
+    let Some([whole, folder, name]) = (unsafe { split(path) }) else {
         // SAFETY: the original call.
         return unsafe { GetFileAttributesW(path) };
     };
     let time = now();
+    let existing = USE_EXISTING.load(Ordering::Relaxed);
+    if existing && let Some(found) = still_exists(whole, time) {
+        return found;
+    }
+    // SAFETY: as above.
+    let found = unsafe { ask(path, folder, name, time) };
+    if existing && found != INVALID_FILE_ATTRIBUTES {
+        let until_exit = paks::keeps_open(whole);
+        if until_exit || only_read(folder) {
+            let mut existing = EXISTING.write().unwrap_or_else(PoisonError::into_inner);
+            existing.insert(whole.into(), ((!until_exit).then_some(time), found));
+        }
+    }
+    found
+}
+
+/// The attributes of something that existed a moment ago, or that nobody can delete.
+fn still_exists(path: &[u16], time: u64) -> Option<u32> {
+    let existing = EXISTING.read().unwrap_or_else(PoisonError::into_inner);
+    let &(since, attributes) = existing.get(path)?;
+    since
+        .is_none_or(|since| time.wrapping_sub(since) < VALID)
+        .then_some(attributes)
+}
+
+/// Answers from what is known about the folder, or asks Windows.
+///
+/// # Safety
+/// `path` must be null-terminated, and consist of `folder` and `name`.
+unsafe fn ask(path: *const u16, folder: &[u16], name: &[u16], time: u64) -> u32 {
     let mut seen = false;
     let mut answer = None;
     if let Some((since, known)) = FOLDERS.read().unwrap_or_else(PoisonError::into_inner).get(folder)
@@ -167,7 +230,7 @@ mod tests {
     const MISSING: (u32, u32) = (INVALID_FILE_ATTRIBUTES, ERROR_PATH_NOT_FOUND);
     const ABSENT: (u32, u32) = (INVALID_FILE_ATTRIBUTES, ERROR_FILE_NOT_FOUND);
 
-    fn ask(path: &Path) -> (u32, u32) {
+    fn attributes_of(path: &Path) -> (u32, u32) {
         let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: a null-terminated path.
         unsafe {
@@ -185,33 +248,50 @@ mod tests {
         let root = env::temp_dir().join(format!("load-speedup-{}", process::id()));
         fs::create_dir_all(&root).unwrap();
         let folder = root.join("Data").join("Public").join("new");
-        assert_eq!(ask(&folder.join("a.txt")), MISSING);
+        assert_eq!(attributes_of(&folder.join("a.txt")), MISSING);
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("A b.TXT"), "").unwrap();
-        assert_eq!(ask(&folder.join("a.txt")), MISSING, "remembered");
+        assert_eq!(attributes_of(&folder.join("a.txt")), MISSING, "remembered");
         wait();
-        assert_eq!(ask(&folder.join("a.txt")), ABSENT);
-        assert_eq!(ask(&folder.join("a.txt")), ABSENT, "listed now");
+        assert_eq!(attributes_of(&folder.join("a.txt")), ABSENT);
+        assert_eq!(attributes_of(&folder.join("a.txt")), ABSENT, "listed now");
         fs::write(folder.join("a.txt"), "").unwrap();
-        assert_eq!(ask(&folder.join("a.txt")), ABSENT, "remembered");
+        assert_eq!(attributes_of(&folder.join("a.txt")), ABSENT, "remembered");
         for exists in ["a b.txt", "A B.txt", "a B.TXT.", "a b.txt "] {
-            assert_ne!(ask(&folder.join(exists)).0, INVALID_FILE_ATTRIBUTES, "{exists}");
+            assert_ne!(
+                attributes_of(&folder.join(exists)).0,
+                INVALID_FILE_ATTRIBUTES,
+                "{exists}"
+            );
         }
-        assert_eq!(ask(&folder.join("b.txt")), ABSENT);
+        assert_eq!(attributes_of(&folder.join("b.txt")), ABSENT);
         wait();
-        assert_ne!(ask(&folder.join("a.txt")).0, INVALID_FILE_ATTRIBUTES);
+        assert_ne!(attributes_of(&folder.join("a.txt")).0, INVALID_FILE_ATTRIBUTES);
         // Elsewhere the game may make folders and files, so nothing is remembered.
         let made = root.join("made");
-        assert_eq!(ask(&made.join("a.txt")), MISSING);
+        assert_eq!(attributes_of(&made.join("a.txt")), MISSING);
         fs::create_dir_all(&made).unwrap();
         fs::write(made.join("a.txt"), "").unwrap();
-        assert_ne!(ask(&made.join("a.txt")).0, INVALID_FILE_ATTRIBUTES);
+        assert_ne!(attributes_of(&made.join("a.txt")).0, INVALID_FILE_ATTRIBUTES);
         for _ in 0..3 {
-            assert_eq!(ask(&root.join("a.txt")), ABSENT);
+            assert_eq!(attributes_of(&root.join("a.txt")), ABSENT);
         }
         fs::write(root.join("a.txt"), "").unwrap();
-        assert_ne!(ask(&root.join("a.txt")).0, INVALID_FILE_ATTRIBUTES);
+        assert_ne!(attributes_of(&root.join("a.txt")).0, INVALID_FILE_ATTRIBUTES);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn remembers_what_exists() {
+        let path = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+        let mut existing = EXISTING.write().unwrap();
+        existing.insert(path("files test 1").into(), (Some(5000), 0x20));
+        existing.insert(path("files test 2").into(), (None, 0x21));
+        drop(existing);
+        assert_eq!(still_exists(&path("files test 1"), 5000 + VALID - 1), Some(0x20));
+        assert_eq!(still_exists(&path("files test 1"), 5000 + VALID), None);
+        assert_eq!(still_exists(&path("files test 2"), u64::MAX), Some(0x21));
+        assert_eq!(still_exists(&path("files test 3"), 0), None);
     }
 
     #[test]
