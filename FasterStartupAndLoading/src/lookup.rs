@@ -235,7 +235,9 @@ unsafe fn find_with(
                     },
                 );
             }
-            if let Some(absent) = absent.first_mut().filter(|_| missing) {
+            // Not simply the first: another native mod may have looked something up during `ask`.
+            let ours = absent.iter_mut().find(|absent| absent.folder == folder);
+            if let Some(absent) = ours.filter(|_| missing) {
                 absent.trees.push(tree as usize);
                 absent.next = absent.trees.len();
             }

@@ -16,7 +16,7 @@ use windows_sys::{
         Security::SECURITY_ATTRIBUTES,
         Storage::FileSystem::{
             CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_BEGIN, FILE_FLAG_RANDOM_ACCESS, FILE_FLAG_SEQUENTIAL_SCAN,
-            FILE_SHARE_READ, OPEN_EXISTING, SetFilePointerEx,
+            FILE_SHARE_READ, GetFileSizeEx, OPEN_EXISTING, SetFilePointerEx,
         },
         System::Memory::{
             CreateFileMappingW, FILE_MAP_READ, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
@@ -52,8 +52,8 @@ struct State {
     paths: HashSet<Box<[u16]>>,
     /// Handles nobody is using.
     idle: HashMap<Key, Vec<usize>>,
-    /// The mappings of `files`.
-    kept: HashSet<usize>,
+    /// The mappings of `files`, and the sizes of the files. A mapping itself only knows whole pages.
+    kept: HashMap<usize, usize>,
     /// Start and size of our view of each of `kept`, or `None` if Windows did not give us one.
     mapped: HashMap<usize, Option<(usize, usize)>>,
     /// Size of all views ever kept, by start. They stay mapped, because the game may still read from them.
@@ -128,6 +128,12 @@ unsafe fn pak_path<'a>(path: *const u16) -> Option<&'a [u16]> {
     pak.then_some(path)
 }
 
+/// Whether the path means the same file whatever the current folder is.
+fn absolute(path: &[u16]) -> bool {
+    let is = |at: usize, c: u8| path.get(at) == Some(&c.into());
+    (is(0, b'\\') && is(1, b'\\')) || (is(1, b':') && (is(2, b'\\') || is(2, b'/')))
+}
+
 unsafe extern "system" fn create(
     path: *const u16,
     access: u32,
@@ -147,7 +153,7 @@ unsafe extern "system" fn create(
         && flags & !(FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_RANDOM_ACCESS) == 0
         && template.is_null();
     // SAFETY: the game passes a null-terminated path, as Windows requires.
-    let Some(name) = (unsafe { pak_path(path) }).filter(|_| plain) else {
+    let Some(name) = (unsafe { pak_path(path) }).filter(|name| plain && absolute(name)) else {
         return open();
     };
     let key = (name.into(), share, flags);
@@ -199,18 +205,21 @@ unsafe extern "system" fn create_mapping(
         return mapping as HANDLE;
     }
     let mapping = make();
-    if !mapping.is_null() {
+    let mut size = 0;
+    // SAFETY: a file that the game has open.
+    let known = unsafe { GetFileSizeEx(file, &raw mut size) } != 0;
+    if let (false, true, Ok(size)) = (mapping.is_null(), known, size.try_into()) {
         kept.mapping = Some(mapping as usize);
-        state.kept.insert(mapping as usize);
+        state.kept.insert(mapping as usize, size);
     }
     mapping
 }
 
-/// A view of the whole file.
+/// A view of the whole file, which has that size.
 ///
 /// # Safety
 /// `handle` must be a readable file mapping.
-unsafe fn map_pak(handle: HANDLE) -> Option<(usize, usize)> {
+unsafe fn map_pak(handle: HANDLE, size: usize) -> Option<(usize, usize)> {
     // SAFETY: a file mapping (caller); the buffers have the sizes given.
     unsafe {
         let view = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 0);
@@ -220,7 +229,7 @@ unsafe fn map_pak(handle: HANDLE) -> Option<(usize, usize)> {
         let mut region = MEMORY_BASIC_INFORMATION::default();
         let known = VirtualQuery(view.Value, &raw mut region, mem::size_of_val(&region));
         if known != 0 {
-            return Some((view.Value as usize, region.RegionSize));
+            return Some((view.Value as usize, region.RegionSize.min(size)));
         }
         UnmapViewOfFile(view);
         None
@@ -237,14 +246,14 @@ unsafe extern "system" fn map(handle: HANDLE, access: u32, high: u32, low: u32, 
     let key = handle as usize;
     let state = STATE.read().unwrap_or_else(PoisonError::into_inner);
     let find = |state: &State| state.mapped.get(&key).copied();
-    let (kept, known) = (state.kept.contains(&key), find(&state));
+    let (kept, known) = (state.kept.get(&key).copied(), find(&state));
     drop(state);
-    if access == FILE_MAP_READ && kept {
+    if let (FILE_MAP_READ, Some(size)) = (access, kept) {
         let view = known.unwrap_or_else(|| {
             let mut state = STATE.write().unwrap_or_else(PoisonError::into_inner);
             find(&state).unwrap_or_else(|| {
                 // SAFETY: the game asks to map this handle for reading.
-                let view = unsafe { map_pak(handle) };
+                let view = unsafe { map_pak(handle, size) };
                 state.mapped.insert(key, view);
                 state.views.extend(view);
                 view
@@ -281,7 +290,7 @@ unsafe extern "system" fn unmap(address: *const c_void) -> BOOL {
 unsafe extern "system" fn close(handle: HANDLE) -> BOOL {
     let key = handle as usize;
     let state = STATE.read().unwrap_or_else(PoisonError::into_inner);
-    if state.kept.contains(&key) {
+    if state.kept.contains_key(&key) {
         return TRUE;
     }
     let ours = state.files.contains_key(&key);
@@ -381,6 +390,17 @@ mod tests {
     }
 
     #[test]
+    fn keeps_only_absolute_paths() {
+        let absolute = |path: &str| absolute(&path.encode_utf16().collect::<Vec<_>>());
+        assert!([r"C:\x.pak", "C:/x.pak", r"\\?\C:\x.pak"].into_iter().all(absolute));
+        assert!(
+            !["x.pak", r"C:x.pak", r"\x.pak", r"Data\x.pak"]
+                .into_iter()
+                .any(absolute)
+        );
+    }
+
+    #[test]
     fn finds_the_view_of_an_address() {
         let state = State {
             views: BTreeMap::from([(100, 10), (110, 5), (200, 1)]),
@@ -433,10 +453,10 @@ mod tests {
                 if kept {
                     assert_eq!(read(0x1_0000, 10), first + 0x1_0000);
                 }
-                assert!(
-                    map(handle, FILE_MAP_READ, 0, 0x1_0000, 1 << 30).is_null(),
-                    "past the end fails as before"
-                );
+                for length in [data.len() - 0x1_0000 + 1, 1 << 30] {
+                    let view = map(handle, FILE_MAP_READ, 0, 0x1_0000, length);
+                    assert!(view.is_null(), "past the end fails as before");
+                }
                 assert_eq!((close(handle), close(file)), (TRUE, TRUE));
                 let state = STATE.read().unwrap();
                 assert_eq!(state.mapped.contains_key(&mapping), kept);
