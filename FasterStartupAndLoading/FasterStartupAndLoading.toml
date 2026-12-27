@@ -25,6 +25,8 @@ module_overlap = true
 pak_lookup = true
 # Remember which paks have the folders of each mod. Helps most with many mods. Needs pak_lookup.
 pak_folders = true
+# Let the game go through only these paks, instead of skipping the others one by one. Needs pak_folders.
+pak_lists = true
 # Find names faster.
 strings = true
 # Read stats faster.

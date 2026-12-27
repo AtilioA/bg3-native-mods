@@ -84,6 +84,8 @@ struct Config {
     pak_lookup: bool,
     /// Remember which paks have the folders of each mod. Needs `pak_lookup`.
     pak_folders: bool,
+    /// Let the game go through only these paks. Needs `pak_folders`.
+    pak_lists: bool,
     /// For tests: compare every answer of `pak_folders` with the game's.
     pak_folders_check: bool,
     /// Load the graphics driver's settings once while DLSS starts, not seven times.
@@ -128,6 +130,7 @@ impl Default for Config {
             story_cache: true,
             pak_lookup: true,
             pak_folders: true,
+            pak_lists: true,
             pak_folders_check: false,
             dlss_settings: true,
             strings: true,
@@ -199,6 +202,7 @@ impl Config {
                 "pak_lookup" => set_bool(&mut config.pak_lookup, value),
                 "pak_folders" => set_bool(&mut config.pak_folders, value),
                 "pak_folders_check" => set_bool(&mut config.pak_folders_check, value),
+                "pak_lists" => set_bool(&mut config.pak_lists, value),
                 "dlss_settings" => set_bool(&mut config.dlss_settings, value),
                 "strings" => set_bool(&mut config.strings, value),
                 "skip_textures" => set_bool(&mut config.skip_textures, value),
@@ -253,6 +257,7 @@ impl Config {
         drop("story_cache", &mut self.story_cache, &["story"]);
         drop("pak_lookup", &mut self.pak_lookup, &["lookup"]);
         drop("pak_folders", &mut self.pak_folders, &["lookup", "folders"]);
+        drop("pak_lists", &mut self.pak_lists, &["lookup", "folders", "pak_loops"]);
         drop("dlss_settings", &mut self.dlss_settings, &["nvidia"]);
         drop("strings", &mut self.strings, &["strings"]);
         drop("skip_textures", &mut self.skip_textures, &READY);
@@ -353,10 +358,11 @@ unsafe fn start(dll: &Path) {
             let lookup = lookup::install(base, build);
             log(format_args!("pak_lookup: {lookup:?}"));
             if config.pak_folders && lookup.is_ok() {
-                log(format_args!(
-                    "pak_folders: {:?}",
-                    folders::install(base, build, config.pak_folders_check)
-                ));
+                let folders = folders::install(base, build, config.pak_folders_check);
+                log(format_args!("pak_folders: {folders:?}"));
+                if config.pak_lists && folders.is_ok() {
+                    log(format_args!("pak_lists: {:?}", folders::install_loops(base, build)));
+                }
             }
         }
         if config.dlss_settings {
@@ -449,6 +455,7 @@ mod tests {
             story_cache: false,
             pak_lookup: false,
             pak_folders: false,
+            pak_lists: false,
             pak_folders_check: false,
             dlss_settings: false,
             strings: false,

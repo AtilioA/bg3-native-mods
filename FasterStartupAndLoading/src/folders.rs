@@ -6,8 +6,10 @@
 //!
 //! The game changes its list of paks and their contents only while the list is locked for writing. Whoever asks holds
 //! that lock for reading, so an answer is right until `lookup` has seen the next lock for writing.
+//!
+//! Where the game itself goes through the list, `install_loops` gives it a list with only these paks.
 
-use core::{ffi::c_void, mem, ptr, slice};
+use core::{ffi::c_void, mem, ops, ptr, slice};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -98,7 +100,18 @@ struct Owners {
     /// In the game's order.
     ordered: Vec<usize>,
     sorted: Vec<usize>,
+    /// The paks of `ordered`.
+    #[expect(dead_code, reason = "keeps the memory of `range`")]
+    paks: Vec<*const Pak>,
+    /// Start and end of `paks`, for the game's loops.
+    range: [*const *const Pak; 2],
 }
+
+// SAFETY: the pointers are only used while the game's list is locked, which keeps its paks. `range` is about `paks`,
+// which never changes.
+unsafe impl Send for Owners {}
+// SAFETY: as above.
+unsafe impl Sync for Owners {}
 
 struct Known {
     changes: u64,
@@ -177,6 +190,15 @@ impl Manager {
     /// # Safety
     /// The list must be locked.
     unsafe fn indexes(&self) -> impl Iterator<Item = *const Index> {
+        // SAFETY: as here.
+        unsafe { self.with_files() }.map(|(_, index)| index)
+    }
+
+    /// The paks that have a list of files, in the game's order.
+    ///
+    /// # Safety
+    /// As `indexes`.
+    unsafe fn with_files(&self) -> impl Iterator<Item = (*const Pak, *const Index)> {
         let paks = if self.paks.is_null() {
             &[]
         } else {
@@ -185,8 +207,8 @@ impl Manager {
         };
         // SAFETY: entries are paks; the game reads them without a check too.
         paks.iter()
-            .map(|&pak| unsafe { (*pak).index })
-            .filter(|index| !index.is_null())
+            .map(|&pak| unsafe { (pak, (*pak).index) })
+            .filter(|(_, index)| !index.is_null())
     }
 }
 
@@ -241,9 +263,8 @@ unsafe fn owners(manager: *const Manager, path: &[u8], changes: u64, node: FindN
         // SAFETY: as here.
         let owners = Arc::new(unsafe { ask_all(manager, folder, node) }?);
         let mut known = KNOWN.write().unwrap_or_else(PoisonError::into_inner);
-        known.folders.insert(folder.into(), Arc::clone(&owners));
-        drop(known);
-        owners
+        // Never replaces one: another thread may be going through its `range`.
+        Arc::clone(known.folders.entry(folder.into()).or_insert(owners))
     };
     LAST.set(Some(Last {
         changes,
@@ -290,9 +311,10 @@ unsafe fn root<'a>(index: *const Index) -> Option<&'a [u8]> {
 unsafe fn ask_all(manager: *const Manager, folder: &[u8], node: FindNode) -> Option<Owners> {
     let path = Path::new(folder)?;
     let mut ordered = Vec::new();
+    let mut paks = Vec::new();
     // SAFETY: the list is locked (caller), so its paks stay.
     unsafe {
-        for index in (*manager).indexes() {
+        for (pak, index) in (*manager).with_files() {
             let may_have = if (*index).other != 0 {
                 true
             } else if let Some(root) = root(index) {
@@ -303,12 +325,19 @@ unsafe fn ask_all(manager: *const Manager, folder: &[u8], node: FindNode) -> Opt
             };
             if may_have {
                 ordered.push(index as usize);
+                paks.push(pak);
             }
         }
     }
     let mut sorted = ordered.clone();
     sorted.sort_unstable();
-    Some(Owners { ordered, sorted })
+    let ops::Range { start, end } = paks.as_ptr_range();
+    Some(Owners {
+        ordered,
+        sorted,
+        range: [start, end],
+        paks,
+    })
 }
 
 fn address(at: usize) -> usize {
@@ -459,6 +488,100 @@ unsafe extern "system" fn pak_has_file(pak: *const Pak, path: *const Path) -> u8
     }
 }
 
+/// The paks to go through for a path, or null for all.
+///
+/// # Safety
+/// The game must have locked its list, and may use the result only until it unlocks it.
+unsafe extern "system" fn paks_for(path: *const Text) -> *const [*const *const Pak; 2] {
+    // SAFETY: the game's own path and list (caller).
+    unsafe {
+        let (path, manager, node) = ((*path).bytes(), manager(), node());
+        let Some(owners) = owners(manager, path, lookup::changes(), node) else {
+            return ptr::null();
+        };
+        if CHECK.load(Ordering::Relaxed)
+            && let Some(whole) = Path::new(path)
+        {
+            for index in (*manager).indexes() {
+                if owners.sorted.binary_search(&(index as usize)).is_err() {
+                    let same = (*index).tree.is_null() || node((*index).tree, &raw const whole).is_null();
+                    compare(same, path);
+                }
+            }
+        }
+        // `KNOWN` keeps it until the list changes, for which the game must unlock it first.
+        &raw const owners.range
+    }
+}
+
+/// How one of the game's loops through the list starts: `mov rbx, [list+10h]; mov eax, [list+1ch]; lea list, [rbx+rax*8]`,
+/// the first pak and the end. `list` is `rdi` or `rsi`.
+struct Loop {
+    start: [u8; 11],
+    /// `mov rdi, [rax+8]`, or `rsi`.
+    end: [u8; 4],
+}
+
+const LOOP_RDI: Loop = Loop {
+    start: [0x48, 0x8b, 0x5f, 0x10, 0x8b, 0x47, 0x1c, 0x48, 0x8d, 0x3c, 0xc3],
+    end: [0x48, 0x8b, 0x78, 8],
+};
+const LOOP_RSI: Loop = Loop {
+    start: [0x48, 0x8b, 0x5e, 0x10, 0x8b, 0x46, 0x1c, 0x48, 0x8d, 0x34, 0xc3],
+    end: [0x48, 0x8b, 0x70, 8],
+};
+/// `mov rcx, r12`: where the loop has the path. Likewise `r14`, `r15`, `lea rcx, [rbp-20h]`.
+const R12: &[u8] = &[0x4c, 0x89, 0xe1];
+const R14: &[u8] = &[0x4c, 0x89, 0xf1];
+const R15: &[u8] = &[0x4c, 0x89, 0xf9];
+const LOCAL: &[u8] = &[0x48, 0x8d, 0x4d, 0xe0];
+/// In the order of `Build::pak_loops`.
+const LOOPS: [(Loop, &[u8]); 9] = [
+    (LOOP_RDI, R12),
+    (LOOP_RDI, R15),
+    (LOOP_RDI, R14),
+    (LOOP_RDI, R14),
+    (LOOP_RDI, R14),
+    (LOOP_RDI, R14),
+    (LOOP_RDI, LOCAL),
+    (LOOP_RSI, R15),
+    (LOOP_RSI, R14),
+];
+
+/// The new start: asks `function` for the paks, and does what the game does if it returns null.
+fn loop_start(at: &Loop, path: &[u8], function: usize) -> Vec<u8> {
+    let mut code = path.to_vec();
+    patch::call(&mut code, function);
+    code.extend([
+        0x48, 0x85, 0xc0, // test rax, rax
+        0x74, 9, // je all
+        0x48, 0x8b, 0x18, // mov rbx, [rax]
+    ]);
+    code.extend(at.end);
+    code.extend([0xeb, 11]); // jmp end; all:
+    code.extend(at.start);
+    code
+}
+
+/// Gives the game's loops only the paks that may have a path. Needs [`install`].
+///
+/// # Safety
+/// As [`install`].
+pub(crate) unsafe fn install_loops(base: usize, build: &Build) -> Result<(), patch::Error> {
+    let places: Vec<Splice<'_>> = LOOPS
+        .iter()
+        .zip(build.pak_loops)
+        .map(|((at, path), place)| Splice {
+            at: base.wrapping_add(place),
+            expected: &at.start,
+            code: loop_start(at, path, paks_for as *const () as usize),
+        })
+        .collect();
+    // SAFETY: the game has just called the function that locks the list, so the stack is ready for another call and
+    // only registers are in use that a call keeps. The new code sets the same registers (caller for the rest).
+    unsafe { patch::splice(&places) }
+}
+
 /// Needs `lookup`, which counts changes of the list.
 ///
 /// # Safety
@@ -504,6 +627,7 @@ pub(crate) unsafe fn install(base: usize, build: &'static Build, check: bool) ->
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc};
 
     const ROOT: &str = "C:/Game/Data";
 
@@ -604,6 +728,46 @@ mod tests {
         assert_eq!(cut(""), None);
         assert_eq!(cut("2/Public/A/x"), None, "another folder that starts alike");
         assert_eq!(folder(b"Public/A/x", &roots), None);
+    }
+
+    #[test]
+    fn loops_start_with_the_given_paks() {
+        static LIST: [usize; 2] = [0x1111, 0x2222];
+        unsafe extern "system" fn given(path: *const Text) -> *const [usize; 2] {
+            if path.is_null() { ptr::null() } else { &raw const LIST }
+        }
+        for (at, enter, leave) in [
+            // `push rbx; push rdi; sub rsp, 28h; mov r14, rcx; mov rdi, rdx`, and back: `lea rax, [rbx+rdi]`
+            (LOOP_RDI, [0x57, 0xfa], [0x3b, 0x5f]),
+            (LOOP_RSI, [0x56, 0xf2], [0x33, 0x5e]),
+        ] {
+            let mut code = vec![
+                0x53, enter[0], 0x41, 0x56, 0x48, 0x83, 0xec, 0x20, 0x49, 0x89, 0xce, 0x48, 0x8b, enter[1],
+            ];
+            code.extend(loop_start(&at, R14, given as *const () as usize));
+            code.extend([
+                0x48, 0x8d, 0x04, leave[0], 0x48, 0x83, 0xc4, 0x20, 0x41, 0x5e, leave[1], 0x5b, 0xc3,
+            ]);
+            let manager = Manager {
+                unused: [0; 2],
+                paks: 0x4000 as *const *const Pak,
+                capacity: 9,
+                count: 3,
+                unused2: [0; 0x70],
+                lock: [0],
+            };
+            // SAFETY: our own code in our own page.
+            unsafe {
+                let page = VirtualAlloc(ptr::null(), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+                ptr::copy_nonoverlapping(code.as_ptr(), page.cast(), code.len());
+                let sum = mem::transmute::<
+                    *mut c_void,
+                    unsafe extern "system" fn(*const Manager, *const Manager) -> usize,
+                >(page);
+                assert_eq!(sum(&raw const manager, &raw const manager), 0x3333);
+                assert_eq!(sum(ptr::null(), &raw const manager), 0x4000 + 0x4000 + 3 * 8);
+            }
+        }
     }
 
     /// The only test that uses `KNOWN`: tests run at the same time.

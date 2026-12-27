@@ -77,6 +77,16 @@ ADDRESSES = {
     "strings.start": covering(0x419513E, 0x419511F, 0x41953FE),
     "strings.found": covering(0x4195388, 0x419511F, 0x41953FE),
     "strings.added": covering(0x41953FA, 0x419511F, 0x41953FE),
+    # Each up to where the loop uses the path.
+    "pak_loops 0": covering(0x40E5DE7, 0x40E5DE7, 0x40E5E1D),
+    "pak_loops 1": covering(0x40E6018, 0x40E6018, 0x40E604D),
+    "pak_loops 2": covering(0x412F286, 0x412F286, 0x412F2B7),
+    "pak_loops 3": covering(0x3EC2EC4, 0x3EC2EC4, 0x3EC2EEB),
+    "pak_loops 4": covering(0x3EC4788, 0x3EC4788, 0x3EC47B6),
+    "pak_loops 5": covering(0x3C94A02, 0x3C94A02, 0x3C94A28),
+    "pak_loops 6": covering(0x3BC9005, 0x3BC9005, 0x3BC9038),
+    "pak_loops 7": covering(0x415B65F, 0x415B633, 0x415B683),
+    "pak_loops 8": covering(0x40E7CAE, 0x40E7CAE, 0x40E7CEF),
     "threads.cleanup": 0x4E66390,
     # The function that returns the allocator: `sub rsp, 28h; mov rax, [allocator]`. There is a second one like it.
     "threads.get_allocator": target(0x18B53D8, 0x18B53CF, 0x18B53FB),

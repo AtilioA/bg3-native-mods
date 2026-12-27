@@ -656,6 +656,69 @@ pub(crate) const PATTERNS: &[(&str, Pattern)] = &[
         },
     ),
     (
+        "pak_loops 0",
+        Pattern {
+            address: Address::At(0),
+            code: "48 8b 5f 10 8b 47 1c 48 8d 3c c3 48 3b df 74 3a 44 0f b6 7c 24 30 0f 1f 00 48 8b 03 48 8b 48 40 48 85 c9 74 19 48 8d 44 24 58 48 89 44 24 20 45 0f b6 cf 4d 8b c5 49 8b d4",
+        },
+    ),
+    (
+        "pak_loops 1",
+        Pattern {
+            address: Address::At(0),
+            code: "48 8b 5f 10 8b 47 1c 48 8d 3c c3 48 3b df 74 36 0f 1f 84 00 00 00 00 00 48 8b 03 48 8b 48 40 48 85 c9 74 19 48 8d 44 24 38 48 89 44 24 20 45 0f b6 cd 4d 8b c4 49 8b d7",
+        },
+    ),
+    (
+        "pak_loops 2",
+        Pattern {
+            address: Address::At(0),
+            code: "48 8b 5f 10 8b 47 1c 48 8d 3c c3 48 3b df 74 2f 66 66 0f 1f 84 00 00 00 00 00 48 8b 03 48 8b 48 40 48 85 c9 74 10 4c 8d 4c 24 38 45 33 c0 49 8b d6 e8 ?? ?? ?? ?? 48 83 c3 08 48 3b df 75 db 4c 63 7c 24 44",
+        },
+    ),
+    (
+        "pak_loops 3",
+        Pattern {
+            address: Address::At(0),
+            code: "48 8b 5f 10 8b 47 1c 48 8d 3c c3 48 3b df 74 25 48 8b 03 48 8b 48 40 48 85 c9 74 10 4c 8d 4c 24 40 41 b0 01 49 8b d6 e8 ?? ?? ?? ??",
+        },
+    ),
+    (
+        "pak_loops 4",
+        Pattern {
+            address: Address::At(0),
+            code: "48 8b 5f 10 8b 47 1c 48 8d 3c c3 48 3b df 74 2c 0f 1f 84 00 00 00 00 00 48 8b 03 48 8b 48 40 48 85 c9 74 0f 4c 8d 4d d8 41 b0 01 49 8b d6 e8 ?? ?? ?? ??",
+        },
+    ),
+    (
+        "pak_loops 5",
+        Pattern {
+            address: Address::At(0),
+            code: "48 8b 5f 10 8b 47 1c 48 8d 3c c3 48 3b df 74 24 48 8b 03 48 8b 48 40 48 85 c9 74 0f 4c 8d 4d d0 45 33 c0 49 8b d6 e8 ?? ?? ?? ??",
+        },
+    ),
+    (
+        "pak_loops 6",
+        Pattern {
+            address: Address::At(0),
+            code: "48 8b 5f 10 8b 47 1c 48 8d 3c c3 48 3b df 74 31 66 66 66 0f 1f 84 00 00 00 00 00 48 8b 03 48 8b 48 40 48 85 c9 74 11 4c 8d 4c 24 38 45 33 c0 48 8d 55 e0 e8 ?? ?? ?? ??",
+        },
+    ),
+    (
+        "pak_loops 7",
+        Pattern {
+            address: Address::At(44),
+            code: "49 8b cf 41 83 7f 14 10 72 03 49 8b 0f 41 8b 47 10 48 89 4d a7 89 45 af 48 8d be 90 00 00 00 48 89 7d bf 48 8b cf e8 ?? ?? ?? ?? 90 48 8b 5e 10 8b 46 1c 48 8d 34 c3 48 3b f3 74 30 90 c7 44 24 20 00 00 00 00 4c 8d 45 a7 48 8d 55 d7 48 8b 0b e8 ?? ?? ?? ??",
+        },
+    ),
+    (
+        "pak_loops 8",
+        Pattern {
+            address: Address::At(0),
+            code: "48 8b 5e 10 8b 46 1c 48 8d 34 c3 48 3b f3 74 5d 48 8b 0b 49 8b c6 41 83 7e 14 10 72 03 49 8b 06 48 89 44 24 40 41 8b 46 10 89 44 24 48 48 8b 49 40 48 85 c9 74 15 45 33 c9 41 b0 01 48 8d 54 24 40 e8 ?? ?? ?? ??",
+        },
+    ),
+    (
         "threads.cleanup",
         Pattern {
             address: Address::At(0),

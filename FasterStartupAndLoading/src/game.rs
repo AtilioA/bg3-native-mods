@@ -105,6 +105,8 @@ pub(crate) struct Build {
     pub(crate) module: Module,
     /// `(search, not_found)`
     pub(crate) nodes: (usize, usize),
+    /// Where the game's loops through all paks start, in the order of `folders::LOOPS`.
+    pub(crate) pak_loops: [usize; 9],
     /// `(start_call, start)`
     pub(crate) nvidia: (usize, usize),
     pub(crate) collect_scripts: usize,
@@ -177,6 +179,9 @@ pub(crate) const DX11: Build = Build {
         stats: 0x18b_7aa0,
     },
     nodes: (0x40f_b84a, 0x40f_b96b),
+    pak_loops: [
+        0x40e_5de7, 0x40e_6018, 0x412_f286, 0x3ec_2ec4, 0x3ec_4788, 0x3c9_4a02, 0x3bc_9005, 0x415_b65f, 0x40e_7cae,
+    ],
     nvidia: (0x407_1b12, 0x40b_d270),
     collect_scripts: 0x396_c480,
     stats: Stats {
@@ -263,6 +268,9 @@ pub(crate) const VULKAN: Build = Build {
         stats: 0x18b_8ed0,
     },
     nodes: (0x413_1c8a, 0x413_1dab),
+    pak_loops: [
+        0x411_c397, 0x411_c5c8, 0x416_5816, 0x3ec_56d4, 0x3ec_6f98, 0x3c9_5252, 0x3bc_94f5, 0x419_1b7f, 0x411_e27e,
+    ],
     nvidia: (0x407_854b, 0x40d_8ed0),
     collect_scripts: 0x396_c3e0,
     stats: Stats {
@@ -440,6 +448,18 @@ impl Build {
             folders,
             module,
             nodes: (at("nodes.search"), at("nodes.not_found")),
+            pak_loops: [
+                "pak_loops 0",
+                "pak_loops 1",
+                "pak_loops 2",
+                "pak_loops 3",
+                "pak_loops 4",
+                "pak_loops 5",
+                "pak_loops 6",
+                "pak_loops 7",
+                "pak_loops 8",
+            ]
+            .map(&at),
             nvidia,
             collect_scripts: at("collect_scripts"),
             stats: Stats {
