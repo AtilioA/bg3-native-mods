@@ -418,8 +418,9 @@ unsafe fn start(dll: &Path) {
             log(format_args!("dlss_settings: {:?}", nvidia::install(base, build)));
         }
         if config.strings {
-            log(format_args!("strings: {:?}", strings::install(base, build)));
-            if config.name_release {
+            let strings = strings::install(base, build);
+            log(format_args!("strings: {strings:?}"));
+            if config.name_release && strings.is_ok() {
                 log(format_args!(
                     "name_release: {:?}",
                     strings::install_release(base, build)
