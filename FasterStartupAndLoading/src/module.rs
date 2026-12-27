@@ -1,6 +1,6 @@
 //! The game loads its data (the module) in steps and starts a step only when all jobs of the one before are done:
 //!
-//! * 0: localization
+//! * 0: localization and sound
 //! * 1: data banks
 //! * 2: content, templates and stats
 //! * 3 and later: whatever needs all of that
@@ -16,6 +16,10 @@
 //! of mods. It runs right after localization. Another loads the icon atlases, for which it needs the textures in the content.
 //! It runs right after that. The normal game loads them after the scripts of mods, so scripts need not wait for it
 //! (`atlas_overlap`).
+//!
+//! Step 1 also tells the sound system that it is ready, which then prepares common sounds: music of the main menu,
+//! weapons, footsteps. If the job for sound is not done, their sound banks are missing and they stay silent. So step 1
+//! waits for that job.
 //!
 //! So the stats job waits in two places, and templates wait for the tags. Of about 130 banks, tags are loaded first, and
 //! the slowest right after. Step 2 starts before step 1: a worker that waits for smaller jobs takes
@@ -61,6 +65,9 @@ const STEP_AFTER: i32 = 3;
 /// `(job data or manager, ...)`; nothing here looks at the arguments.
 type Function = unsafe extern "system" fn(usize, usize, usize) -> usize;
 
+/// The last call of the sound job: `(manager, object, name, _, seconds, _, _)`
+type PlayEvent = unsafe extern "system" fn(usize, usize, usize, usize, f32, usize, usize) -> usize;
+
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static ADDRS: OnceLock<&'static game::Module> = OnceLock::new();
 static LOADER: AtomicUsize = AtomicUsize::new(0);
@@ -74,12 +81,13 @@ fn addrs() -> &'static game::Module {
 
 thread_local! {
     /// The jobs this thread is in, to never wait for one of them.
-    static INSIDE: Cell<Inside> = const { Cell::new(Inside { localization: false, other: false }) };
+    static INSIDE: Cell<Inside> = const { Cell::new(Inside { localization: false, sound: false, other: false }) };
 }
 
 #[derive(Clone, Copy)]
 struct Inside {
     localization: bool,
+    sound: bool,
     /// Content or templates.
     other: bool,
 }
@@ -103,6 +111,7 @@ impl Jobs {
 
 struct Progress {
     localization: Jobs,
+    sound: Jobs,
     banks: Jobs,
     /// Those of them in `SLOW`.
     slow: Jobs,
@@ -127,6 +136,7 @@ impl Progress {
     const fn new() -> Self {
         Self {
             localization: Jobs::new(),
+            sound: Jobs::new(),
             banks: Jobs::new(),
             slow: Jobs::new(),
             waiting: Vec::new(),
@@ -158,7 +168,7 @@ impl Progress {
                 self.tags.queued = self.tags.queued.wrapping_add(1);
                 Some(STEP_STATS)
             }
-            (1, STEP_AFTER) if self.taken >= 3 => {
+            (1, STEP_AFTER) if self.taken >= 3 && self.sound.all_done() => {
                 self.order = 2;
                 Some(STEP_BANKS)
             }
@@ -169,6 +179,7 @@ impl Progress {
             (0, _) if jobs == 0 => {
                 if step == STEP_LOCALIZATION {
                     self.localization.queued = self.localization.queued.wrapping_add(1);
+                    self.sound.queued = self.sound.queued.wrapping_add(1);
                 }
                 Some(step)
             }
@@ -214,6 +225,7 @@ pub(crate) unsafe fn install(base: usize, build: &'static Build, atlas_overlap: 
     let m = &build.module;
     let calls = [
         (m.localization, localization as Function),
+        (m.sound, sound),
         (m.last_bank, last_bank),
         (m.content, content),
         (m.formulas, formulas),
@@ -226,6 +238,16 @@ pub(crate) unsafe fn install(base: usize, build: &'static Build, atlas_overlap: 
         expected: base.wrapping_add(function),
         replacement: replacement as usize,
     });
+
+    let calls = [
+        calls.as_slice(),
+        &[Redirect {
+            at: base.wrapping_add(m.sound_end.0),
+            expected: base.wrapping_add(m.sound_end.1),
+            replacement: sound_end as PlayEvent as usize,
+        }],
+    ]
+    .concat();
 
     let mut check = vec![0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53]; // push r8, r9, r10, r11
     check.extend([0x48, 0x83, 0xec, 0x20]); // sub rsp, 20h: the stack is aligned here
@@ -398,6 +420,33 @@ unsafe extern "system" fn localization(a: usize, b: usize, c: usize) -> usize {
     result
 }
 
+/// Most of the sound job. `sound_end` follows in the same job.
+unsafe extern "system" fn sound(a: usize, b: usize, c: usize) -> usize {
+    let outer = INSIDE.get();
+    INSIDE.set(Inside { sound: true, ..outer });
+    // SAFETY: the game's own call.
+    let result = unsafe { original(addrs().sound.1, a, b, c) };
+    INSIDE.set(outer);
+    result
+}
+
+unsafe extern "system" fn sound_end(
+    manager: usize,
+    object: usize,
+    name: usize,
+    kind: usize,
+    seconds: f32,
+    first: usize,
+    second: usize,
+) -> usize {
+    let function = BASE.load(Ordering::Relaxed).wrapping_add(addrs().sound_end.1);
+    // SAFETY: the game's own call.
+    let result =
+        unsafe { mem::transmute::<usize, PlayEvent>(function)(manager, object, name, kind, seconds, first, second) };
+    change(|progress| progress.sound.done = progress.sound.queued);
+    result
+}
+
 unsafe extern "system" fn voices(a: usize, b: usize, c: usize) -> usize {
     if mem::take(&mut progress().voices) {
         return 0;
@@ -453,6 +502,11 @@ unsafe fn step_2(counted: bool) -> usize {
     let loader = LOADER.load(Ordering::Relaxed);
     let m = addrs();
     let outer = INSIDE.get();
+    if outer.sound {
+        // The sound job waits for this one, which may wait for step 1. Rather a few silent sounds than waiting forever.
+        crate::log(format_args!("module_overlap: step 2 inside the sound job"));
+        change(|progress| progress.sound.done = progress.sound.queued);
+    }
     // SAFETY: the game's own calls: content gets the module, the others a pointer to the address of the loader, which
     // they need only during the call. Each part counts as finished exactly once, after it has run.
     unsafe {
@@ -552,6 +606,8 @@ mod tests {
                 if ran.len() == 2 {
                     assert_eq!(progress.next(step, 0), None, "banks before step 2");
                     progress.taken = 3;
+                    assert_eq!(progress.next(step, 0), None, "banks before sound");
+                    progress.sound.done = round;
                 }
                 let jobs = u32::from(matches!(ran.len(), 1 | 2));
                 let now = progress.next(step, jobs).unwrap();
@@ -559,7 +615,14 @@ mod tests {
                 step = now + 1; // what the game does
             }
             assert_eq!(ran, [0, 2, 1, 3, 4, 5]);
-            assert_eq!([progress.localization.queued, progress.stats.queued], [round, round]);
+            assert_eq!(
+                [
+                    progress.localization.queued,
+                    progress.sound.queued,
+                    progress.stats.queued
+                ],
+                [round; 3]
+            );
         }
     }
 

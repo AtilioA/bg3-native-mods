@@ -39,6 +39,8 @@ ADDRESSES = {
     "module.slow 0": target(0x5B22F1),
     "module.slow 1": target(0x581BF6),
     "module.localization": 0x18BC43D,
+    "module.sound": 0x18BC647,
+    "module.sound_end": 0x18BC788,
     "module.last_bank": 0x18BC363,
     "module.content": 0x18BC4C8,
     "module.formulas": 0xEDAA11,

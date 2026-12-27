@@ -285,6 +285,34 @@ pub(crate) const PATTERNS: &[(&str, Pattern)] = &[
         },
     ),
     (
+        "module.sound",
+        Pattern {
+            address: Address::At(0),
+            code: "e8 ?? ?? ?? ?? 48 8b cb e8 ?? ?? ?? ?? 48 8b 15 ?? ?? ?? ?? 33 f6 f3 0f 10 35 ?? ?? ?? ?? 44 8b 82 60 06 00 00",
+        },
+    ),
+    (
+        "module.sound",
+        Pattern {
+            address: Address::At(25),
+            code: "48 8b 98 88 00 00 00 48 8b 41 18 48 8b d3 48 8b 48 10 48 8b 89 40 01 00 00 e8 ?? ?? ?? ??",
+        },
+    ),
+    (
+        "module.sound_end",
+        Pattern {
+            address: Address::At(0),
+            code: "e8 ?? ?? ?? ?? 48 8b 47 18 48 8b 5c 24 60 48 8b 74 24 68 0f 28 74 24 40",
+        },
+    ),
+    (
+        "module.sound_end",
+        Pattern {
+            address: Address::At(19),
+            code: "48 89 74 24 30 48 8b cb 48 89 44 24 28 f3 0f 11 74 24 20 e8 ?? ?? ?? ??",
+        },
+    ),
+    (
         "module.last_bank",
         Pattern {
             address: Address::At(15),
