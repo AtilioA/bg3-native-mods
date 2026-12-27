@@ -25,10 +25,11 @@ struct List {
 /// Where the last one was. Only a guess, so all lists share it.
 static LAST: AtomicUsize = AtomicUsize::new(0);
 
-/// Where the game's search starts: at `template`, or at 0 if it is not where expected.
+/// Where the game's search starts: at `template`, or at 0 if it is not in the list.
 ///
 /// The game goes through the templates in the order of the list, and puts the last one in the place of each it takes
-/// out. So the next is one further, or, from the middle on, at the end.
+/// out. So the next is one further, or, from the middle on, at the end. Templates that stay can be before them, so
+/// this searches as the game does if it is elsewhere, and then knows the place for the next.
 unsafe extern "system" fn start_of_search(list: *const List, template: usize) -> u32 {
     // SAFETY: the game's own list, which it has locked.
     let all = unsafe {
@@ -38,9 +39,13 @@ unsafe extern "system" fn start_of_search(list: *const List, template: usize) ->
         }
         slice::from_raw_parts(templates, count as usize)
     };
-    let at = guess(all, template, LAST.load(Ordering::Relaxed)).unwrap_or(0);
+    let at = place(all, template, LAST.load(Ordering::Relaxed)).unwrap_or(0);
     LAST.store(at, Ordering::Relaxed);
     at.try_into().unwrap_or(0)
+}
+
+fn place(all: &[usize], template: usize, last: usize) -> Option<usize> {
+    guess(all, template, last).or_else(|| all.iter().position(|&other| other == template))
 }
 
 fn guess(all: &[usize], template: usize, last: usize) -> Option<usize> {
@@ -91,6 +96,24 @@ mod tests {
         }
         assert_eq!(guess(&[], 1, 0), None);
         assert_eq!(guess(&[1, 2, 3, 4], 3, 0), None);
+    }
+
+    /// Templates of other levels, which stay, are before those that go.
+    #[test]
+    fn searches_once_if_some_stay() {
+        for stay in [0_usize, 1, 2, 50] {
+            let mut list: Vec<usize> = (0..stay + 1000).collect();
+            let (mut previous, mut searches) = (7, 0);
+            for template in stay..stay + 1000 {
+                searches += usize::from(guess(&list, template, previous).is_none());
+                let expected = list.iter().position(|&t| t == template).unwrap();
+                assert_eq!(place(&list, template, previous), Some(expected));
+                previous = expected;
+                list.swap_remove(expected);
+            }
+            assert!(searches <= 1, "{stay}: {searches}");
+            assert_eq!(list.len(), stay);
+        }
     }
 
     #[test]
