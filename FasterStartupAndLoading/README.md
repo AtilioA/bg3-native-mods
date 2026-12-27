@@ -4,15 +4,18 @@ Makes Baldur's Gate 3 start and load saves much faster.
 
 ![Start and load times with and without the mod](docs/speedup.png)
 
-Measured on one PC, medians of 7 runs each with the default options:
+Measured on one PC with the default options. The first three rows are medians of 7 runs each with version 0.1. The last is medians of 3 runs each with a test build of 0.2.0:
 
 | Load order | Start to main menu | Load a save from the menu |
 |---|---|---|
 | No other mods | 26.1 s -> **6.9 s** | 23.9 s -> **14.9 s** |
 | 45 mods *(with MinimalMainMenu)* | 20.1 s -> **10.3 s** | 29.8 s -> **15.3 s** |
 | 119 mods *(with MinimalMainMenu)* | 27.5 s -> **14.2 s** | 35.2 s -> **18.9 s** |
+| 1,206 mods, Honour save | 122.2 s -> **47.8 s** | 173.5 s -> **27.9 s** |
 
 Without `MinimalMainMenu`, the menu loads its 3D scene and takes longer without the mod, so the speedup is larger. Once the menu is ready, its first button also appears about 1 s sooner. The first load after installing or changing story mods compiles scripts as usual (about 4 s longer); later loads reuse the cached result.
+
+Honour saves need two extra modules, so the game loads all mods again when you switch between Honour and other saves. The mod avoids that for the kind of save it expects next (`honour_module`). If you load the other kind, it still happens once. With 1,206 mods, such a load took about 80 s instead of 25 s.
 
 ## What it does
 
@@ -20,6 +23,7 @@ Without `MinimalMainMenu`, the menu loads its 3D scene and takes longer without 
 - **Removes idle waits during loading:** lifts the 30 ticks/s cap while loading steps wait, skips waiting for streaming virtual textures behind loading screens, and shortens the menu reveal delay while keeping animations.
 - **Parallelizes game data loading:** runs localization, data banks, content, templates, and stats together on more worker threads (up to 12, capped to CPU cores minus 3).
 - **Speeds up lookups and parsing:** faster pak lookups, name table lookups, stats parsing/tables, LSF node searches, and ASCII path case conversion.
+- **Handles large load orders:** remembers which paks and loose files each mod has, instead of asking every pak and Windows for each file.
 - **Cuts redundant I/O and driver work:** keeps paks open, caches missing data folder checks, reads save-load pak ranges ahead on the main menu, and loads NVIDIA driver settings once while DLSS starts.
 
 The mod does not edit your save files. In tests, the loaded game data and saves made with and without the mod matched. As with any mod, keep a backup of important saves.
@@ -60,7 +64,7 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 | `early_threads` | `true` | Prevents errors when a thread of another DLL ends before the game has created its memory allocator. |
 | `uncap` | `true` | Lifts the 30 ticks/s limit up to 500 during loading waits. Also accepts `"server"` or `"client"`. |
 | `script_cleanup` | `true` | Keeps script garbage collection at its normal rate while `uncap` is active. |
-| `honour_module` | `true` | If the newest save is an Honour save, or the last loaded one had Honour rules, loads the two extra modules of Honour mode at the start of the game. Without that, the game loads all mods again for such a save. If you then load a normal save or start a new game, the game loads all mods again for that instead. |
+| `honour_module` | `true` | If the newest save is an Honour save, or the last loaded one had Honour rules, loads the two extra modules of Honour mode at the start of the game. Without that, the game loads all mods again for such a save. If you then load a normal save or start a new game, the game loads all mods again for that instead. Turn it off if you mostly do that. |
 | `story_cache` | `true` | Keeps the last 3 compiled story results (about 32 MB each) in `%LOCALAPPDATA%\FasterStartupAndLoading`. |
 | `read_ahead` | `true` | Reads pak ranges from the last load while the main menu is up. Needs `keep_paks`. |
 | `skip_textures` | `true` | Does not wait for background virtual textures on loading screens. Surfaces may look blurry for a moment. |
