@@ -45,7 +45,7 @@ The GOG executables of the same game version have another link time and size, an
 3. Add a `Build` to `BUILDS` in `src/game.rs`.
 4. Update `tools/addresses.py` and run `python tools/patterns.py`.
 5. `cargo test -- --ignored` checks the tables against the installed game and installs the mod into a mapped, not running, copy.
-6. Test in the game: `python tools/session.py SAVE_FOLDER 24 out/shot`, then `python tools/stress.py PID SAVE_FOLDER out/stress` with a few seeds.
+6. To run the optional in-game tests, add the directory containing the `bg3-agent-play` helper `game.py` to `PYTHONPATH`. This helper is not bundled. Run `python tools/session.py SAVE_FOLDER 24 out/shot`, then `python tools/stress.py PID SAVE_FOLDER out/stress` with a few seeds.
 
 ## Where the first switch spends its time
 

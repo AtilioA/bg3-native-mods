@@ -65,7 +65,7 @@ Conditions: `tools/ab.py`, runs alternating, startup speedhack at normal speed, 
 
 ## Limitations of the August measurements
 
-- "CPU ~1 %, not compute-bound" is unsupported. The earlier sampler sampled every thread that is not suspended, blocked ones included, so one saturated thread among ~100 also shows as ~1 %. `load-profiler` only samples threads whose cycle counter moved; on a dummy with 1 busy and 100 waiting threads it reports 99 % of a core for the busy one.
+- "CPU ~1 %, not compute-bound" is unsupported. The earlier sampler counted blocked threads, so one saturated thread among ~100 also showed as ~1 %. `load-profiler` only samples threads whose cycle counter moved; on a dummy with 1 busy and 100 waiting threads it reports 99 % of a core for the busy one.
 - "Frame budget" and "latency-bound pipeline" were guesses. Frame cap off changed nothing in August.
 - The build is different, so its RVAs are stale.
 
@@ -293,7 +293,7 @@ Exporting `Ext.Resource.GetAll` for every type crashes Script Extender, also wit
 
 ## Session L: load orders, 2026-12-25
 
-`tools/orders.py`, build `eeb6204`, 7 runs each, alternating, all switches of the ini against all off. Every run is in `LoadSpeedup/docs/runs.jsonl`. No run failed.
+`tools/orders.py`, build `eeb6204`, 7 runs each, alternating, all switches of the ini against all off. Every run is in [runs.jsonl](../../FasterStartupAndLoading/docs/runs.jsonl). No run failed.
 
 | Load order | Start without | with | Load without | with |
 |---|---|---|---|---|

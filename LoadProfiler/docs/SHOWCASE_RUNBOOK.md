@@ -2,7 +2,7 @@
 
 Goal: one MP4 that shows the same boot and the same save load twice, side by side, each with a running stopwatch. Left is without the mod, right is with it. The viewer sees the right clock stop while the left one keeps counting.
 
-Part A runs offline. Start part B only when BG3 is closed.
+These notes describe the original benchmark, before LoadSpeedup became Faster Startup and Loading. The filenames and options refer to that build. Part A runs offline. Start part B only when BG3 is closed.
 
 ## Facts
 

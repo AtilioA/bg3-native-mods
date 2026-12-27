@@ -1,6 +1,6 @@
 # IGMMDisabler
 
-Native mod for Baldur's Gate 3 that stops the in-game mod manager's (mod.io) network traffic. It patches five string constants in `bg3_dx11.exe` — the mod.io API endpoints, API keys, and platform header — at load time, before the game initializes its mod.io systems. All mod.io requests then fail immediately and the game's mod.io systems enter offline state.
+Stops Baldur's Gate 3 from automatically downloading mods you removed but still subscribe to on mod.io. It skips subscription sync without disabling sign-in, browsing or manual downloads. It does not unsubscribe you.
 
 ## Install
 
@@ -14,14 +14,14 @@ Requires a native plugin loader:
 After launching the game, check `IGMMDisabler.log` next to the DLL. A successful run shows:
 
 ```
-[IGMMDisabler] Patched 5/5 targets (0 failed)
+[IGMMDisabler] Patched 1/1 targets (0 failed)
 ```
 
-The patch targets are verified against specific `bg3_dx11.exe` versions. On a different game version the log shows `Unexpected data at ... version mismatch?` and the patch is skipped — the mod fails safely and never writes to memory it has not verified.
+The mod checks the first 16 bytes of the subscription handler at an offset from `bg3_dx11.exe` 4.69.95.620. If they differ, it skips the patch and logs `Unexpected data at ... version mismatch?`.
 
 ## Build from source
 
-Requires CMake 3.21+ and Visual Studio 2022 (x64 toolchain). No external dependencies.
+Requires CMake 3.21+ and Visual Studio 2022 (x64 toolchain). If CMake finds the configured game directory, the build also copies the mod there as both a DLL and an ASI. Use only one loader.
 
 ```powershell
 .\build.ps1
