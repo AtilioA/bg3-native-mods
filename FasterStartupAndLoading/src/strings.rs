@@ -1,6 +1,8 @@
 //! The game keeps every name once, in a table of 65535 chains sorted by hash. Finding one means walking its chain from
 //! the start, and every step waits for memory. This remembers up to 16 entries of every chain and starts at the nearest
 //! one before the target. The game's own code does the rest, so the table is the same as without this.
+//!
+//! When nobody uses a name anymore, the game walks the chain in the same way to take it out.
 
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::LazyLock;
@@ -16,6 +18,9 @@ const START_CODE: [u8; 9] = [0x49, 0x8d, 0x3c, 0xc7, 0x48, 0x89, 0x7c, 0x24, 0x2
 const FOUND_CODE: [u8; 6] = [0x48, 0x8b, 0x7d, 0x87, 0x89, 0x1f];
 /// There, after it added the name: `[rbp+7]` = entry, `eax` = result, which the replaced code stores.
 const ADDED_CODE: [u8; 6] = [0x48, 0x8b, 0x5d, 0x87, 0x89, 0x03];
+
+/// In the game's "release": `rsi` = the first link of the chain, from `r15` = table, `rsi` = chain. The entry is in `r12`.
+const RELEASE_CODE: [u8; 9] = [0x49, 0x8d, 0x34, 0xf7, 0x48, 0x89, 0x74, 0x24, 0x20];
 
 const CHAINS: usize = 65535;
 /// Per chain, by the highest bits of the hash.
@@ -78,6 +83,33 @@ pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Er
                 code: added,
             },
         ])
+    }
+}
+
+/// Also starts there when the game takes out a name. A kept entry is never that name, because it is still used, and
+/// never goes away. The game counts itself as a user of the entry before the name, so that it stays: not needed for the
+/// one this starts at, as for the start of the chain.
+///
+/// # Safety
+/// As [`install`].
+pub(crate) unsafe fn install_release(base: usize, build: &Build) -> Result<(), patch::Error> {
+    LazyLock::force(&KEPT);
+    let mut code = vec![
+        0x49, 0x8d, 0x0c, 0xf7, // lea rcx, [r15+rsi*8]
+        0x41, 0x8b, 0x14, 0x24, // mov edx, [r12]
+    ];
+    patch::call(&mut code, start_of as *const () as usize);
+    code.extend([
+        0x48, 0x89, 0xc6, // mov rsi, rax
+        0x48, 0x89, 0x74, 0x24, 0x20, // mov [rsp+20h], rsi
+    ]);
+    // SAFETY: as in `install`. The replaced code is followed by a call.
+    unsafe {
+        patch::splice(&[Splice {
+            at: base.wrapping_add(build.name_release),
+            expected: &RELEASE_CODE,
+            code,
+        }])
     }
 }
 

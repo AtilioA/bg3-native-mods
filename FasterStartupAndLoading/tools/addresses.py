@@ -88,6 +88,8 @@ ADDRESSES = {
     "strings.start": covering(0x419513E, 0x419511F, 0x41953FE),
     "strings.found": covering(0x4195388, 0x419511F, 0x41953FE),
     "strings.added": covering(0x41953FA, 0x419511F, 0x41953FE),
+    # From the last user to the start of the walk: the fields of the entry and the chain.
+    "name_release": covering(0x4195506, 0x41954DA, 0x4195557),
     # Each up to where the loop uses the path.
     "pak_loops 0": covering(0x40E5DE7, 0x40E5DE7, 0x40E5E1D),
     "pak_loops 1": covering(0x40E6018, 0x40E6018, 0x40E604D),

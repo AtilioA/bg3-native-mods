@@ -740,6 +740,13 @@ pub(crate) const PATTERNS: &[(&str, Pattern)] = &[
         },
     ),
     (
+        "name_release",
+        Pattern {
+            address: Address::At(44),
+            code: "f0 0f c1 48 04 83 f9 01 0f 85 ?? ?? ?? ?? 8b 08 b8 01 80 00 80 f7 e1 c1 ea 0f 69 c2 ff ff 00 00 2b c8 48 63 f1 48 81 c6 18 02 00 00 49 8d 34 f7 48 89 74 24 20 4c 89 7c 24 28 e8 ?? ?? ?? ?? 48 63 c8 48 c1 e1 06 49 8b 87 00 10 00 00 90 90 4a 89 04 39 48 c7 84 24 90 00 00 00 00 00 00 00 c7 84 24 94 00 00 00 01 00 00 00 48 8b 1e 90 4c 8b f6 33 f6 45 32 ed 48 8b c3 48 c1 e8 20 a8 01",
+        },
+    ),
+    (
         "pak_loops 0",
         Pattern {
             address: Address::At(0),

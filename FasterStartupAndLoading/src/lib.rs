@@ -99,6 +99,8 @@ struct Config {
     dlss_settings: bool,
     /// Remember entries of the game's name table.
     strings: bool,
+    /// Take names that nobody uses out of the game's table faster. Needs `strings`.
+    name_release: bool,
     /// Do not wait for virtual textures behind loading screens.
     skip_textures: bool,
     /// Show the main menu sooner once it is ready.
@@ -154,6 +156,7 @@ impl Default for Config {
             pak_index: true,
             dlss_settings: true,
             strings: true,
+            name_release: true,
             skip_textures: true,
             short_menu_wait: true,
             stats_clear: true,
@@ -232,6 +235,7 @@ impl Config {
                 "pak_index" => set_bool(&mut config.pak_index, value),
                 "dlss_settings" => set_bool(&mut config.dlss_settings, value),
                 "strings" => set_bool(&mut config.strings, value),
+                "name_release" => set_bool(&mut config.name_release, value),
                 "skip_textures" => set_bool(&mut config.skip_textures, value),
                 "short_menu_wait" => set_bool(&mut config.short_menu_wait, value),
                 "stats_clear" => set_bool(&mut config.stats_clear, value),
@@ -295,6 +299,7 @@ impl Config {
         drop("pak_index", &mut self.pak_index, &["pak_index"]);
         drop("dlss_settings", &mut self.dlss_settings, &["nvidia"]);
         drop("strings", &mut self.strings, &["strings"]);
+        drop("name_release", &mut self.name_release, &["strings", "name_release"]);
         drop("skip_textures", &mut self.skip_textures, &READY);
         drop("short_menu_wait", &mut self.short_menu_wait, &["streaming"]);
         drop("stats_clear", &mut self.stats_clear, &["stats.call"]);
@@ -414,6 +419,12 @@ unsafe fn start(dll: &Path) {
         }
         if config.strings {
             log(format_args!("strings: {:?}", strings::install(base, build)));
+            if config.name_release {
+                log(format_args!(
+                    "name_release: {:?}",
+                    strings::install_release(base, build)
+                ));
+            }
         }
         // `read_ahead` needs to know when the menu appears.
         if config.skip_textures || config.short_menu_wait || config.read_ahead {
@@ -527,6 +538,7 @@ mod tests {
             pak_index: false,
             dlss_settings: false,
             strings: false,
+            name_release: false,
             skip_textures: false,
             short_menu_wait: false,
             stats_clear: false,

@@ -35,6 +35,8 @@ pak_lists = true
 pak_index = true
 # Find names faster.
 strings = true
+# Remove unused names from the same table faster. Needs strings.
+name_release = true
 # Read stats faster.
 stats_clear = true
 stats_search = true

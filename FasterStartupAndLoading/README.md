@@ -56,6 +56,7 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 | `pak_lists` | `true` | Lets the game go through only these paks, instead of skipping the others one by one. Needs `pak_folders`. |
 | `pak_index` | `true` | Sorts the files of a pak into folders faster when the game opens it. |
 | `strings` | `true` | Caches entries in the game's name table to speed up lookups. |
+| `name_release` | `true` | Uses the same entries to remove names from the table that nothing uses anymore. Needs `strings`. |
 | `stats_clear` | `true` | Clears only the used slice of the stats line-splitting buffer. |
 | `stats_search` | `true` | Speeds up duplicate checks while reading stats names and texts. |
 | `stats_table` | `true` | Expands the parsed stats formula hash table from 13 to 65,537 rows. |
