@@ -48,6 +48,7 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 | `pak_lookup` | `true` | Skips paks that do not contain the folder of the requested file. |
 | `pak_folders` | `true` | Remembers which paks have each mod's folders and asks only those. Helps most with many mods. Needs `pak_lookup`. |
 | `pak_lists` | `true` | Lets the game go through only these paks, instead of skipping the others one by one. Needs `pak_folders`. |
+| `pak_index` | `true` | Sorts the files of a pak into folders faster when the game opens it. |
 | `strings` | `true` | Caches entries in the game's name table to speed up lookups. |
 | `stats_clear` | `true` | Clears only the used slice of the stats line-splitting buffer. |
 | `stats_search` | `true` | Speeds up duplicate checks while reading stats names and texts. |

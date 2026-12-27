@@ -27,6 +27,8 @@ pak_lookup = true
 pak_folders = true
 # Let the game go through only these paks, instead of skipping the others one by one. Needs pak_folders.
 pak_lists = true
+# Open paks with many files faster.
+pak_index = true
 # Find names faster.
 strings = true
 # Read stats faster.

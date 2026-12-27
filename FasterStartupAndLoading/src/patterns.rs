@@ -719,6 +719,13 @@ pub(crate) const PATTERNS: &[(&str, Pattern)] = &[
         },
     ),
     (
+        "pak_index",
+        Pattern {
+            address: Address::At(0),
+            code: "8b 57 0c 48 3b d6 76 17 90 48 8b 07 48 8d 0c d0 48 8b 41 f8 48 89 01 48 ff ca 48 3b d6 77 ea ff 47 0c 48 8b 07 4c 89 3c f0 49 8b c7 48 8b 9c 24 88 00 00 00",
+        },
+    ),
+    (
         "threads.cleanup",
         Pattern {
             address: Address::At(0),

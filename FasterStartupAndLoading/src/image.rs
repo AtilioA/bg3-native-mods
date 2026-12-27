@@ -274,6 +274,7 @@ mod tests {
                     as unsafe fn(usize, &'static Build) -> Result<(), crate::patch::Error>,
                 |base, build| crate::folders::install(base, build, false),
                 |base, build| crate::folders::install_loops(base, build),
+                |base, build| crate::index::install(base, build),
                 |base, build| crate::strings::install(base, build),
                 |base, build| crate::streaming::install(base, build, true, true),
                 |base, build| crate::nvidia::install(base, build),

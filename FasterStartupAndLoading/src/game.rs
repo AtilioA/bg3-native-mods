@@ -107,6 +107,8 @@ pub(crate) struct Build {
     pub(crate) nodes: (usize, usize),
     /// Where the game's loops through all paks start, in the order of `folders::LOOPS`.
     pub(crate) pak_loops: [usize; 9],
+    /// Where entries of a pak's folder move.
+    pub(crate) pak_index: usize,
     /// `(start_call, start)`
     pub(crate) nvidia: (usize, usize),
     pub(crate) collect_scripts: usize,
@@ -182,6 +184,7 @@ pub(crate) const DX11: Build = Build {
     pak_loops: [
         0x40e_5de7, 0x40e_6018, 0x412_f286, 0x3ec_2ec4, 0x3ec_4788, 0x3c9_4a02, 0x3bc_9005, 0x415_b65f, 0x40e_7cae,
     ],
+    pak_index: 0x418_2167,
     nvidia: (0x407_1b12, 0x40b_d270),
     collect_scripts: 0x396_c480,
     stats: Stats {
@@ -271,6 +274,7 @@ pub(crate) const VULKAN: Build = Build {
     pak_loops: [
         0x411_c397, 0x411_c5c8, 0x416_5816, 0x3ec_56d4, 0x3ec_6f98, 0x3c9_5252, 0x3bc_94f5, 0x419_1b7f, 0x411_e27e,
     ],
+    pak_index: 0x41b_8687,
     nvidia: (0x407_854b, 0x40d_8ed0),
     collect_scripts: 0x396_c3e0,
     stats: Stats {
@@ -460,6 +464,7 @@ impl Build {
                 "pak_loops 8",
             ]
             .map(&at),
+            pak_index: at("pak_index"),
             nvidia,
             collect_scripts: at("collect_scripts"),
             stats: Stats {

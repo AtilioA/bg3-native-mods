@@ -87,6 +87,8 @@ ADDRESSES = {
     "pak_loops 6": covering(0x3BC9005, 0x3BC9005, 0x3BC9038),
     "pak_loops 7": covering(0x415B65F, 0x415B633, 0x415B683),
     "pak_loops 8": covering(0x40E7CAE, 0x40E7CAE, 0x40E7CEF),
+    # The whole loop.
+    "pak_index": covering(0x4182167, 0x4182167, 0x4182193),
     "threads.cleanup": 0x4E66390,
     # The function that returns the allocator: `sub rsp, 28h; mov rax, [allocator]`. There is a second one like it.
     "threads.get_allocator": target(0x18B53D8, 0x18B53CF, 0x18B53FB),

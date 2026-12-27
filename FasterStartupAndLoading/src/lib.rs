@@ -7,6 +7,7 @@ mod files;
 mod folders;
 mod game;
 mod image;
+mod index;
 mod letters;
 mod locate;
 mod lookup;
@@ -88,6 +89,8 @@ struct Config {
     pak_lists: bool,
     /// For tests: compare every answer of `pak_folders` with the game's.
     pak_folders_check: bool,
+    /// Move entries of a folder at once when a pak is opened.
+    pak_index: bool,
     /// Load the graphics driver's settings once while DLSS starts, not seven times.
     dlss_settings: bool,
     /// Remember entries of the game's name table.
@@ -132,6 +135,7 @@ impl Default for Config {
             pak_folders: true,
             pak_lists: true,
             pak_folders_check: false,
+            pak_index: true,
             dlss_settings: true,
             strings: true,
             skip_textures: true,
@@ -203,6 +207,7 @@ impl Config {
                 "pak_folders" => set_bool(&mut config.pak_folders, value),
                 "pak_folders_check" => set_bool(&mut config.pak_folders_check, value),
                 "pak_lists" => set_bool(&mut config.pak_lists, value),
+                "pak_index" => set_bool(&mut config.pak_index, value),
                 "dlss_settings" => set_bool(&mut config.dlss_settings, value),
                 "strings" => set_bool(&mut config.strings, value),
                 "skip_textures" => set_bool(&mut config.skip_textures, value),
@@ -258,6 +263,7 @@ impl Config {
         drop("pak_lookup", &mut self.pak_lookup, &["lookup"]);
         drop("pak_folders", &mut self.pak_folders, &["lookup", "folders"]);
         drop("pak_lists", &mut self.pak_lists, &["lookup", "folders", "pak_loops"]);
+        drop("pak_index", &mut self.pak_index, &["pak_index"]);
         drop("dlss_settings", &mut self.dlss_settings, &["nvidia"]);
         drop("strings", &mut self.strings, &["strings"]);
         drop("skip_textures", &mut self.skip_textures, &READY);
@@ -365,6 +371,9 @@ unsafe fn start(dll: &Path) {
                 }
             }
         }
+        if config.pak_index {
+            log(format_args!("pak_index: {:?}", index::install(base, build)));
+        }
         if config.dlss_settings {
             log(format_args!("dlss_settings: {:?}", nvidia::install(base, build)));
         }
@@ -457,6 +466,7 @@ mod tests {
             pak_folders: false,
             pak_lists: false,
             pak_folders_check: false,
+            pak_index: false,
             dlss_settings: false,
             strings: false,
             skip_textures: false,
