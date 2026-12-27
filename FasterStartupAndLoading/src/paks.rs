@@ -1,22 +1,26 @@
 //! The game maps and unmaps a view for every file it reads from a pak, and for some paks also opens and closes the pak
 //! itself each time. This keeps one view of the whole pak, and the files it opened, instead.
+//!
+//! Windows lets nobody delete or replace a pak that is open. The game does that when the player updates or removes a mod
+//! in its own mod manager, after it has closed the pak. So then this lets go of the pak as well.
 
 use core::{ffi::c_void, mem, ptr, slice};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{
         LazyLock, PoisonError, RwLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
 };
 
 use windows_sys::{
     Win32::{
-        Foundation::{CloseHandle, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE, TRUE},
+        Foundation::{CloseHandle, GENERIC_READ, GetLastError, HANDLE, INVALID_HANDLE_VALUE, SetLastError, TRUE},
         Security::SECURITY_ATTRIBUTES,
         Storage::FileSystem::{
-            CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_BEGIN, FILE_FLAG_RANDOM_ACCESS, FILE_FLAG_SEQUENTIAL_SCAN,
-            FILE_SHARE_READ, GetFileSizeEx, OPEN_EXISTING, SetFilePointerEx,
+            CopyFileW, CreateFileW, DeleteFileW, FILE_ATTRIBUTE_NORMAL, FILE_BEGIN, FILE_FLAG_RANDOM_ACCESS,
+            FILE_FLAG_SEQUENTIAL_SCAN, FILE_GENERIC_READ, FILE_SHARE_READ, GetFileSizeEx, MoveFileExW, OPEN_EXISTING,
+            SetFilePointerEx,
         },
         System::Memory::{
             CreateFileMappingW, FILE_MAP_READ, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
@@ -46,25 +50,81 @@ struct File {
 /// The game calls into this for every file and every handle it closes, so nothing here may take longer with more paks.
 #[derive(Default)]
 struct State {
-    /// By handle. Files are never removed.
+    /// By handle.
     files: HashMap<usize, File>,
     /// Paths of `files`.
     paths: HashSet<Box<[u16]>>,
     /// Handles nobody is using.
     idle: HashMap<Key, Vec<usize>>,
-    /// The mappings of `files`, and the sizes of the files. A mapping itself only knows whole pages.
-    kept: HashMap<usize, usize>,
+    /// The mappings of `files`.
+    kept: HashMap<usize, Mapping>,
     /// Start and size of our view of each of `kept`, or `None` if Windows did not give us one.
     mapped: HashMap<usize, Option<(usize, usize)>>,
-    /// Size of all views ever kept, by start. They stay mapped, because the game may still read from them.
-    views: BTreeMap<usize, usize>,
+    /// All of these views, by start.
+    views: BTreeMap<usize, View>,
+}
+
+struct Mapping {
+    /// Of the file. The mapping itself only knows whole pages.
+    size: usize,
+    /// How often the game has it open.
+    users: AtomicUsize,
+}
+
+struct View {
+    size: usize,
+    /// How many parts of it the game has.
+    users: AtomicUsize,
 }
 
 impl State {
-    /// Whether the address lies in a view.
-    fn in_view(&self, at: usize) -> bool {
-        let before = self.views.range(..=at).next_back();
-        before.is_some_and(|(&start, &size)| at.wrapping_sub(start) < size)
+    /// The view the address lies in.
+    fn view(&self, at: usize) -> Option<&View> {
+        let (&start, view) = self.views.range(..=at).next_back()?;
+        (at.wrapping_sub(start) < view.size).then_some(view)
+    }
+
+    /// A part of the view of this mapping, or `None` if it does not lie inside or there is no view.
+    fn serve(&self, mapping: usize, offset: Option<usize>, length: usize) -> Option<usize> {
+        let view = self.mapped.get(&mapping).copied().flatten()?;
+        let address = part(view, offset?, length)?;
+        self.view(address)?.users.fetch_add(1, Ordering::Relaxed);
+        Some(address)
+    }
+
+    /// Takes out what is kept of a pak, unless the game still uses it: views, and handles of mappings and files.
+    fn take(&mut self, path: &[u16]) -> Option<(Vec<usize>, Vec<usize>)> {
+        let same = |other: &[u16]| normal(other).eq(normal(path));
+        let ours = self.files.iter().filter(|(_, file)| same(&file.key.0));
+        let (mut files, mut mappings, mut views) = (Vec::new(), Vec::new(), Vec::new());
+        for (&handle, file) in ours {
+            if file.used {
+                return None;
+            }
+            files.push(handle);
+            let Some(mapping) = file.mapping else {
+                continue;
+            };
+            let view = self.mapped.get(&mapping).copied().flatten().map(|(start, _)| start);
+            let used = |users: &AtomicUsize| users.load(Ordering::Relaxed) != 0;
+            if self.kept.get(&mapping).is_some_and(|mapping| used(&mapping.users))
+                || view
+                    .and_then(|start| self.views.get(&start))
+                    .is_some_and(|view| used(&view.users))
+            {
+                return None;
+            }
+            mappings.push(mapping);
+            views.extend(view);
+        }
+        self.files.retain(|handle, _| !files.contains(handle));
+        self.paths.retain(|other| !same(other));
+        self.idle.retain(|key, _| !same(&key.0));
+        self.kept.retain(|mapping, _| !mappings.contains(mapping));
+        self.mapped.retain(|mapping, _| !mappings.contains(mapping));
+        self.views.retain(|start, _| !views.contains(start));
+        mappings.extend(files);
+        Some((views, mappings))
     }
 }
 
@@ -86,6 +146,9 @@ pub(crate) unsafe fn install(base: usize, build: &Build) -> bool {
                 Import::CreateFileMappingW,
                 create_mapping as *const () as usize,
             )
+            && image::replace(base, build, Import::DeleteFileW, delete as *const () as usize)
+            && image::replace(base, build, Import::MoveFileExW, rename as *const () as usize)
+            && image::replace(base, build, Import::CopyFileW, copy as *const () as usize)
             && image::replace(base, build, Import::CreateFileW, create as *const () as usize)
     }
 }
@@ -96,7 +159,7 @@ pub(crate) fn is_pak(handle: usize) -> bool {
     state.files.contains_key(&handle)
 }
 
-/// Whether this pak stays open until the game ends. Nobody can delete, replace or rename it then.
+/// Whether this pak stays open. Then only the game itself can delete, replace or rename it, see `forget`.
 pub(crate) fn keeps_open(path: &[u16]) -> bool {
     let state = STATE.read().unwrap_or_else(PoisonError::into_inner);
     state.paths.contains(path)
@@ -107,19 +170,114 @@ pub(crate) fn path(handle: usize) -> Option<String> {
     String::from_utf16(&state.files.get(&handle)?.key.0).ok()
 }
 
+/// The path in one form: lower case, only backslashes, without `\\?\`.
+pub(crate) fn normal(path: &[u16]) -> impl Iterator<Item = u16> {
+    const LONG: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
+    path.strip_prefix(&LONG)
+        .unwrap_or(path)
+        .iter()
+        .map(|&c| match u8::try_from(c) {
+            Ok(b'/') => b'\\'.into(),
+            Ok(c) => c.to_ascii_lowercase().into(),
+            Err(_) => c,
+        })
+}
+
+/// Closes a pak that the game itself has closed, because the game is about to change the file.
+///
+/// # Safety
+/// `path` must be null or a null-terminated string.
+unsafe fn let_go(path: *const u16) {
+    // SAFETY: null-terminated (caller).
+    let Some(name) = (unsafe { pak_path(path) }) else {
+        return;
+    };
+    let mut state = STATE.write().unwrap_or_else(PoisonError::into_inner);
+    let taken = state.take(name);
+    // Still locked: Windows may give the same handles and addresses to the next user right after this.
+    if let Some((views, handles)) = &taken {
+        for &view in views {
+            let view = MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: view as *mut c_void,
+            };
+            // SAFETY: our own view, and the game uses no part of it.
+            unsafe { UnmapViewOfFile(view) };
+        }
+        for &handle in handles {
+            // SAFETY: our own handle, which the game has closed.
+            unsafe { CloseHandle(handle as HANDLE) };
+        }
+    }
+    drop(state);
+    match taken {
+        None => crate::log(format_args!("keep_paks: the game changes a pak that it still uses")),
+        Some((_, handles)) if !handles.is_empty() => {
+            crate::log(format_args!("keep_paks: let go of a pak that the game changes"));
+        }
+        Some(_) => {}
+    }
+}
+
+/// Runs a call that changes these files.
+///
+/// # Safety
+/// Each must be null or a null-terminated string.
+unsafe fn change<const N: usize>(paths: [*const u16; N], call: impl FnOnce() -> BOOL) -> BOOL {
+    for path in paths {
+        // SAFETY: null-terminated (caller).
+        unsafe { let_go(path) };
+    }
+    let result = call();
+    // SAFETY: only the error code of the call, which must survive our bookkeeping.
+    let error = unsafe { GetLastError() };
+    for path in paths {
+        // SAFETY: null-terminated (caller).
+        if let Some(name) = unsafe { text(path) } {
+            crate::files::forget(name);
+        }
+    }
+    // SAFETY: as above.
+    unsafe { SetLastError(error) };
+    result
+}
+
+unsafe extern "system" fn delete(path: *const u16) -> BOOL {
+    // SAFETY: the original call.
+    unsafe { change([path], || DeleteFileW(path)) }
+}
+
+unsafe extern "system" fn rename(from: *const u16, to: *const u16, flags: u32) -> BOOL {
+    // SAFETY: the original call.
+    unsafe { change([from, to], || MoveFileExW(from, to, flags)) }
+}
+
+unsafe extern "system" fn copy(from: *const u16, to: *const u16, keep: BOOL) -> BOOL {
+    // SAFETY: the original call. It only reads the first file.
+    unsafe { change([to], || CopyFileW(from, to, keep)) }
+}
+
+/// The path without its null.
+///
+/// # Safety
+/// `path` must be null or a null-terminated string that outlives the result.
+unsafe fn text<'a>(path: *const u16) -> Option<&'a [u16]> {
+    if path.is_null() {
+        return None;
+    }
+    // SAFETY: null-terminated (caller).
+    unsafe {
+        let length = (0..0x8000_usize).find(|&index| *path.add(index) == 0)?;
+        Some(slice::from_raw_parts(path, length))
+    }
+}
+
 /// The path without its null, if it is a pak.
 ///
 /// # Safety
 /// `path` must be null or a null-terminated string that outlives the result.
 unsafe fn pak_path<'a>(path: *const u16) -> Option<&'a [u16]> {
-    if path.is_null() {
-        return None;
-    }
     // SAFETY: null-terminated (caller).
-    let path = unsafe {
-        let length = (0..0x8000_usize).find(|&index| *path.add(index) == 0)?;
-        slice::from_raw_parts(path, length)
-    };
+    let path = unsafe { text(path)? };
     let end = path.get(path.len().checked_sub(4)?..)?;
     let pak = end
         .iter()
@@ -154,6 +312,11 @@ unsafe extern "system" fn create(
         && template.is_null();
     // SAFETY: the game passes a null-terminated path, as Windows requires.
     let Some(name) = (unsafe { pak_path(path) }).filter(|name| plain && absolute(name)) else {
+        // To write to it, or to delete it once it is closed.
+        if access & !(GENERIC_READ | FILE_GENERIC_READ) != 0 || disposition != OPEN_EXISTING {
+            // SAFETY: as above.
+            unsafe { let_go(path) };
+        }
         return open();
     };
     let key = (name.into(), share, flags);
@@ -202,6 +365,9 @@ unsafe extern "system" fn create_mapping(
         return make();
     };
     if let Some(mapping) = kept.mapping {
+        if let Some(mapping) = state.kept.get(&mapping) {
+            mapping.users.fetch_add(1, Ordering::Relaxed);
+        }
         return mapping as HANDLE;
     }
     let mapping = make();
@@ -210,7 +376,8 @@ unsafe extern "system" fn create_mapping(
     let known = unsafe { GetFileSizeEx(file, &raw mut size) } != 0;
     if let (false, true, Ok(size)) = (mapping.is_null(), known, size.try_into()) {
         kept.mapping = Some(mapping as usize);
-        state.kept.insert(mapping as usize, size);
+        let users = AtomicUsize::new(1);
+        state.kept.insert(mapping as usize, Mapping { size, users });
     }
     mapping
 }
@@ -244,41 +411,51 @@ fn part((start, size): (usize, usize), offset: usize, length: usize) -> Option<u
 
 unsafe extern "system" fn map(handle: HANDLE, access: u32, high: u32, low: u32, length: usize) -> *mut c_void {
     let key = handle as usize;
+    let offset = (u64::from(high) << 32 | u64::from(low)).try_into().ok();
     let state = STATE.read().unwrap_or_else(PoisonError::into_inner);
-    let find = |state: &State| state.mapped.get(&key).copied();
-    let (kept, known) = (state.kept.get(&key).copied(), find(&state));
+    let kept = access == FILE_MAP_READ && state.kept.contains_key(&key);
+    let known = state.mapped.contains_key(&key);
+    let mut served = if kept { state.serve(key, offset, length) } else { None };
     drop(state);
-    if let (FILE_MAP_READ, Some(size)) = (access, kept) {
-        let view = known.unwrap_or_else(|| {
-            let mut state = STATE.write().unwrap_or_else(PoisonError::into_inner);
-            find(&state).unwrap_or_else(|| {
-                // SAFETY: the game asks to map this handle for reading.
-                let view = unsafe { map_pak(handle, size) };
-                state.mapped.insert(key, view);
-                state.views.extend(view);
-                view
-            })
-        });
-        let offset = (u64::from(high) << 32 | u64::from(low)).try_into().ok();
-        if let Some(address) = view.zip(offset).and_then(|(view, offset)| part(view, offset, length)) {
-            let served = SERVED.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-            if served.is_power_of_two() && served >= 1024 {
-                crate::log(format_args!("keep_paks: {served} views served"));
+    if kept && !known {
+        let mut state = STATE.write().unwrap_or_else(PoisonError::into_inner);
+        let size = state.kept.get(&key).map(|mapping| mapping.size);
+        if let (false, Some(size)) = (state.mapped.contains_key(&key), size) {
+            // SAFETY: the game asks to map this handle for reading.
+            let view = unsafe { map_pak(handle, size) };
+            state.mapped.insert(key, view);
+            if let Some((start, size)) = view {
+                let users = AtomicUsize::new(0);
+                state.views.insert(start, View { size, users });
             }
-            return address as *mut c_void;
         }
+        served = state.serve(key, offset, length);
+    }
+    if let Some(address) = served {
+        let served = SERVED.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        if served.is_power_of_two() && served >= 1024 {
+            crate::log(format_args!("keep_paks: {served} views served"));
+        }
+        return address as *mut c_void;
     }
     // SAFETY: the original call.
     unsafe { MapViewOfFile(handle, access, high, low, length) }.Value
 }
 
+/// One user less.
+fn fewer(users: &AtomicUsize) {
+    if users.load(Ordering::Relaxed) != 0 {
+        users.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 unsafe extern "system" fn unmap(address: *const c_void) -> BOOL {
     let state = STATE.read().unwrap_or_else(PoisonError::into_inner);
-    let kept = state.in_view(address as usize);
-    drop(state);
-    if kept {
+    if let Some(view) = state.view(address as usize) {
+        fewer(&view.users);
         return TRUE;
     }
+    drop(state);
     // SAFETY: the original call.
     unsafe {
         UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
@@ -290,7 +467,8 @@ unsafe extern "system" fn unmap(address: *const c_void) -> BOOL {
 unsafe extern "system" fn close(handle: HANDLE) -> BOOL {
     let key = handle as usize;
     let state = STATE.read().unwrap_or_else(PoisonError::into_inner);
-    if state.kept.contains_key(&key) {
+    if let Some(mapping) = state.kept.get(&key) {
+        fewer(&mapping.users);
         return TRUE;
     }
     let ours = state.files.contains_key(&key);
@@ -403,10 +581,20 @@ mod tests {
     #[test]
     fn finds_the_view_of_an_address() {
         let state = State {
-            views: BTreeMap::from([(100, 10), (110, 5), (200, 1)]),
+            views: [(100, 10), (110, 5), (200, 1)]
+                .map(|(start, size)| {
+                    (
+                        start,
+                        View {
+                            size,
+                            users: AtomicUsize::new(0),
+                        },
+                    )
+                })
+                .into(),
             ..State::default()
         };
-        let inside: Vec<usize> = (0..300).filter(|&at| state.in_view(at)).collect();
+        let inside: Vec<usize> = (0..300).filter(|&at| state.view(at).is_some()).collect();
         assert_eq!(inside, (100..115).chain([200]).collect::<Vec<_>>());
     }
 
@@ -460,8 +648,77 @@ mod tests {
                 assert_eq!((close(handle), close(file)), (TRUE, TRUE));
                 let state = STATE.read().unwrap();
                 assert_eq!(state.mapped.contains_key(&mapping), kept);
-                assert_eq!(state.views.len(), 1);
+                assert_eq!(state.view(first).is_some(), kept);
             }
         }
+    }
+
+    /// As the game's mod manager: the pak is closed, but this still has it open.
+    #[test]
+    fn lets_go_of_a_pak_the_game_changes() {
+        let root = env::temp_dir().join(format!("load-speedup-change-{}", process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let wide = |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().chain([0]).collect() };
+        let (pak, new, other) = (root.join("Mod.pak"), root.join("new.tmp"), root.join("other.pak"));
+        let use_it = |path: &Path| {
+            let file = open(path);
+            // SAFETY: a mapping of our own file.
+            unsafe {
+                let mapping = create_mapping(file, ptr::null(), PAGE_READONLY, 0, 0, ptr::null());
+                (file, mapping, map(mapping, FILE_MAP_READ, 0, 0, 4))
+            }
+        };
+        let content = |view: *mut c_void| {
+            // SAFETY: a view of 4 bytes.
+            unsafe { *view.cast::<[u8; 4]>() }
+        };
+        fs::write(&pak, "old!").unwrap();
+        fs::write(&other, "same").unwrap();
+        let (kept_file, kept_mapping, kept_view) = use_it(&other);
+        // The game may write the same path in another way.
+        let same = wide(Path::new(&pak.to_str().unwrap().to_uppercase().replace('\\', "/")));
+        // SAFETY: null-terminated paths, and open handles that are closed once.
+        unsafe {
+            let (file, mapping, view) = use_it(&pak);
+            assert_eq!(content(view), *b"old!");
+            for user in [Some(view), None] {
+                assert_eq!(delete(same.as_ptr()), 0, "still used");
+                assert_ne!(GetLastError(), 0, "the error of Windows");
+                let done = user.map_or_else(|| close(mapping), |view| unmap(view));
+                assert_eq!(done, TRUE);
+            }
+            assert_eq!(delete(same.as_ptr()), 0, "the file is still open");
+            assert_eq!(close(file), TRUE);
+            fs::remove_file(&pak).expect_err("kept open");
+            assert_eq!(delete(same.as_ptr()), TRUE);
+            assert!(!pak.exists());
+
+            fs::write(&pak, "two!").unwrap();
+            for (change, expected) in [(0, *b"new0"), (1, *b"new1"), (2, *b"new2")] {
+                let (file, mapping, view) = use_it(&pak);
+                assert_eq!((unmap(view), close(mapping), close(file)), (TRUE, TRUE, TRUE));
+                fs::write(&new, expected).unwrap();
+                match change {
+                    0 => assert_eq!(rename(wide(&new).as_ptr(), wide(&pak).as_ptr(), 1), TRUE),
+                    1 => assert_eq!(copy(wide(&new).as_ptr(), wide(&pak).as_ptr(), 0), TRUE),
+                    _ => {
+                        let path = wide(&pak);
+                        let file = create(path.as_ptr(), 0x4000_0000, 0, ptr::null(), 2, 0, ptr::null_mut());
+                        assert_ne!(file, INVALID_HANDLE_VALUE, "open to write");
+                        assert_eq!(close(file), TRUE);
+                        fs::write(&pak, expected).unwrap();
+                    }
+                }
+                let (file, mapping, view) = use_it(&pak);
+                assert_eq!(content(view), expected, "the new file");
+                assert_eq!((unmap(view), close(mapping), close(file)), (TRUE, TRUE, TRUE));
+            }
+            assert_eq!(content(kept_view), *b"same", "other paks stay");
+            assert_eq!(
+                (unmap(kept_view), close(kept_mapping), close(kept_file)),
+                (TRUE, TRUE, TRUE)
+            );
+        }
+        fs::remove_file(&other).expect_err("still kept open");
     }
 }

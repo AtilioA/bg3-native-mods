@@ -111,7 +111,7 @@ pub(crate) struct Build {
     pub(crate) missing: &'static [&'static str],
     pub(crate) worker_limit: usize,
     /// Import table RVAs ordered as `image::Import`.
-    pub(crate) imports: [usize; 7],
+    pub(crate) imports: [usize; 10],
     pub(crate) client: usize,
     /// `(lower, decode)`
     pub(crate) letters: (usize, usize),
@@ -163,6 +163,9 @@ pub(crate) const DX11: Build = Build {
         0x524_b4f8, // CreateFileW
         0x524_b3e0, // CreateFileMappingW
         0x524_b270, // ReadFile
+        0x524_b4d8, // DeleteFileW
+        0x524_b248, // MoveFileExW
+        0x524_b6d8, // CopyFileW
     ],
     client: 0x5fd_b270,
     letters: (0x414_8a30, 0x414_8630),
@@ -267,6 +270,9 @@ pub(crate) const VULKAN: Build = Build {
         0x526_24c8, // CreateFileW
         0x526_23f0, // CreateFileMappingW
         0x526_2240, // ReadFile
+        0x526_2438, // DeleteFileW
+        0x526_2288, // MoveFileExW
+        0x526_26d8, // CopyFileW
     ],
     client: 0x626_4c10,
     letters: (0x417_ef50, 0x417_eb50),

@@ -31,10 +31,13 @@ pub(crate) enum Import {
     CreateFileW = 4,
     CreateFileMappingW = 5,
     ReadFile = 6,
+    DeleteFileW = 7,
+    MoveFileExW = 8,
+    CopyFileW = 9,
 }
 
 /// The functions of `Import`, in that order.
-const IMPORTS: [&CStr; 7] = [
+const IMPORTS: [&CStr; 10] = [
     c"GetFileAttributesW",
     c"MapViewOfFile",
     c"UnmapViewOfFile",
@@ -42,6 +45,9 @@ const IMPORTS: [&CStr; 7] = [
     c"CreateFileW",
     c"CreateFileMappingW",
     c"ReadFile",
+    c"DeleteFileW",
+    c"MoveFileExW",
+    c"CopyFileW",
 ];
 
 /// # Safety
@@ -309,6 +315,9 @@ mod tests {
                 (Import::CreateFileW, c"CreateFileW"),
                 (Import::CreateFileMappingW, c"CreateFileMappingW"),
                 (Import::ReadFile, c"ReadFile"),
+                (Import::DeleteFileW, c"DeleteFileW"),
+                (Import::MoveFileExW, c"MoveFileExW"),
+                (Import::CopyFileW, c"CopyFileW"),
             ] {
                 let entry = (base + build.imports[import as usize]) as *mut usize;
                 // Not resolved, so the entry still points at the name in the file.

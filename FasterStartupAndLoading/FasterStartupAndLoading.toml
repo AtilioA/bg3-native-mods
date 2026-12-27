@@ -16,8 +16,7 @@ missing_folders = true
 missing_mods = true
 # Remember which files exist for a second, and paks held open by keep_paks until exit. Needs missing_folders.
 existing_files = true
-# Keep paks open until exit. Nothing can replace or delete them meanwhile.
-# Turn this off if the in-game Mod Manager cannot update or remove a mod.
+# Keep paks open until exit. Other programs cannot replace or delete them meanwhile.
 keep_paks = true
 # Load the graphics driver's settings once while DLSS starts, instead of seven times.
 dlss_settings = true

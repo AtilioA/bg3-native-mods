@@ -198,13 +198,21 @@ unsafe extern "system" fn attributes(path: *const u16) -> u32 {
     // SAFETY: as above.
     let found = unsafe { ask(path, folder, name, time) };
     if existing && found != INVALID_FILE_ATTRIBUTES {
+        let mut existing = EXISTING.write().unwrap_or_else(PoisonError::into_inner);
+        // With the lock, so `forget` comes after this if the pak is let go now.
         let until_exit = paks::keeps_open(whole);
         if until_exit || only_read(folder) {
-            let mut existing = EXISTING.write().unwrap_or_else(PoisonError::into_inner);
             existing.insert(whole.into(), ((!until_exit).then_some(time), found));
         }
     }
     found
+}
+
+/// The game may have deleted, moved or replaced this file. It asks right away whether that worked.
+pub(crate) fn forget(path: &[u16]) {
+    let same = |other: &[u16]| paks::normal(other).eq(paks::normal(path));
+    let mut existing = EXISTING.write().unwrap_or_else(PoisonError::into_inner);
+    existing.retain(|other, _| !same(other));
 }
 
 /// The attributes of something that existed a moment ago, or that nobody can delete.
