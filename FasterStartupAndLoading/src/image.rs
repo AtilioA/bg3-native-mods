@@ -294,6 +294,7 @@ mod tests {
                 |base, build| crate::nodes::install(base, build),
                 |base, build| crate::tables::install(base, build),
                 |base, build| crate::tables::install_passives(base, build),
+                |base, build| crate::tiles::install(base, build),
                 |base, build| crate::removal::install(base, build),
                 |base, build| crate::letters::install(base, build),
                 |base, build| crate::module::install(base, build, true),

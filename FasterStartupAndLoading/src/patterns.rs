@@ -523,6 +523,20 @@ pub(crate) const PATTERNS: &[(&str, Pattern)] = &[
         },
     ),
     (
+        "tile_sleep",
+        Pattern {
+            address: Address::At(0),
+            code: "e8 ?? ?? ?? ?? 8b 4c 24 30 42 8d 04 31 3b 44 24 60 0f 82 ?? ?? ?? ?? 45 85 ff 74 17",
+        },
+    ),
+    (
+        "tile_sleep",
+        Pattern {
+            address: Address::At(30),
+            code: "89 44 24 48 e8 ?? ?? ?? ?? 48 2b 45 b8 48 3d d0 07 00 00 0f 8f ?? ?? ?? ?? b9 01 00 00 00 e8 ?? ?? ?? ??",
+        },
+    ),
+    (
         "passives",
         Pattern {
             address: Address::At(0),

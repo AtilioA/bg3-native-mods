@@ -48,6 +48,8 @@ node_search = true
 asset_tables = true
 # Give the game's table of passives enough rows.
 passive_table = true
+# Notice sooner that textures are ready while the game starts. Helps with large texture mods.
+tile_waits = true
 # Remove cached object templates faster when a level loads.
 template_cleanup = true
 # Compare paths faster.

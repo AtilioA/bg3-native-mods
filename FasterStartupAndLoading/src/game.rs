@@ -128,6 +128,8 @@ pub(crate) struct Build {
     pub(crate) tables: (usize, usize),
     /// Where the game makes its table of passives.
     pub(crate) passives: usize,
+    /// Where the game sleeps while it waits for the first tiles of virtual textures, and the function it calls.
+    pub(crate) tile_sleep: (usize, usize),
     /// Where the game looks for an object template to throw away.
     pub(crate) template_search: usize,
     /// `(start_call, start)`
@@ -218,6 +220,7 @@ pub(crate) const DX11: Build = Build {
     pak_index: 0x418_2167,
     tables: (0xf0_5f37, 0xef_0a87),
     passives: 0x7a_24c9,
+    tile_sleep: (0x432_f9b2, 0x436_2020),
     template_search: 0x3f1_7efe,
     nvidia: (0x407_1b12, 0x40b_d270),
     collect_scripts: 0x396_c480,
@@ -325,6 +328,7 @@ pub(crate) const VULKAN: Build = Build {
     pak_index: 0x41b_8687,
     tables: (0xf0_6fa7, 0xef_1af7),
     passives: 0x7a_3569,
+    tile_sleep: (0x434_9db2, 0x437_c420),
     template_search: 0x3f1_af8e,
     nvidia: (0x407_854b, 0x40d_8ed0),
     collect_scripts: 0x396_c3e0,
@@ -426,6 +430,7 @@ impl Build {
         };
         let nvidia = call("nvidia");
         let load = call("honour.load");
+        let tile_sleep = call("tile_sleep");
         let lists = ["folders.list 0", "folders.list 1"].map(&mut call);
         let in_pak = call("folders.in_pak");
         let hash = call("tree_hash").1;
@@ -544,6 +549,7 @@ impl Build {
             pak_index: at("pak_index"),
             tables,
             passives: at("passives"),
+            tile_sleep,
             template_search: at("template_search"),
             nvidia,
             collect_scripts: at("collect_scripts"),

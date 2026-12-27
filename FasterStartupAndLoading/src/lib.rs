@@ -29,6 +29,7 @@ mod strings;
 mod tables;
 mod threads;
 mod ticks;
+mod tiles;
 
 use core::{ffi::c_void, ptr};
 use std::{
@@ -117,6 +118,8 @@ struct Config {
     asset_tables: bool,
     /// Give the table of passives more rows.
     passive_table: bool,
+    /// Sleep only shortly while the first tiles of virtual textures load.
+    tile_waits: bool,
     /// Find object templates to throw away without a search.
     template_cleanup: bool,
     /// Make ASCII letters in paths lower case without a search.
@@ -165,6 +168,7 @@ impl Default for Config {
             node_search: true,
             asset_tables: true,
             passive_table: true,
+            tile_waits: true,
             template_cleanup: true,
             letter_case: true,
             module_overlap: true,
@@ -244,6 +248,7 @@ impl Config {
                 "node_search" => set_bool(&mut config.node_search, value),
                 "asset_tables" => set_bool(&mut config.asset_tables, value),
                 "passive_table" => set_bool(&mut config.passive_table, value),
+                "tile_waits" => set_bool(&mut config.tile_waits, value),
                 "template_cleanup" => set_bool(&mut config.template_cleanup, value),
                 "letter_case" => set_bool(&mut config.letter_case, value),
                 "module_overlap" => set_bool(&mut config.module_overlap, value),
@@ -312,6 +317,7 @@ impl Config {
         drop("node_search", &mut self.node_search, &["nodes"]);
         drop("asset_tables", &mut self.asset_tables, &["tables"]);
         drop("passive_table", &mut self.passive_table, &["passives"]);
+        drop("tile_waits", &mut self.tile_waits, &["tile_sleep"]);
         drop("template_cleanup", &mut self.template_cleanup, &["template_search"]);
         drop("letter_case", &mut self.letter_case, &["letters"]);
         drop("module_overlap", &mut self.module_overlap, &["module"]);
@@ -449,6 +455,9 @@ unsafe fn start(dll: &Path) {
         if config.asset_tables {
             log(format_args!("asset_tables: {:?}", tables::install(base, build)));
         }
+        if config.tile_waits {
+            log(format_args!("tile_waits: {:?}", tiles::install(base, build)));
+        }
         if config.passive_table {
             log(format_args!(
                 "passive_table: {:?}",
@@ -548,6 +557,7 @@ mod tests {
             node_search: false,
             asset_tables: false,
             passive_table: false,
+            tile_waits: false,
             template_cleanup: false,
             letter_case: false,
             module_overlap: false,
