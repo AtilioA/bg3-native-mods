@@ -523,6 +523,13 @@ pub(crate) const PATTERNS: &[(&str, Pattern)] = &[
         },
     ),
     (
+        "passives",
+        Pattern {
+            address: Address::At(0),
+            code: "b9 28 01 00 00 e8 ?? ?? ?? ?? 48 8b c8 48 89 43 08 48 85 c0 74 08 48 05 28 01 00 00 eb 03 49 8b c7 48 2b c1 48 c1 f8 03 4c 63 c0 49 c1 e0 03 33 d2 e8 ?? ?? ?? ?? 45 8b d7 44 39 7b 04 76 58 0f 1f 84 00 00 00 00 00 41 8b c2 4c 8b 0c c5 00 00 00 00 4d 85 c9 74 37 41 8b 49 08 b8 4d 91 cf ba f7 e1 8b c1 2b c2 d1 e8 03 c2 c1 e8 05 6b c0 25 2b c8 4d 8b c1 4d 8b 09 8b d1 48 8b 4b 08 48 8b 04 d1 49 89 00 4c 89 04 d1 4d 85 c9 75 c9 41 ff c2 44 3b 53 04 72 b0 c7 43 04 25 00 00 00 e8 ?? ?? ?? ??",
+        },
+    ),
+    (
         "honour.load",
         Pattern {
             address: Address::At(0),

@@ -19,6 +19,40 @@ const GROW_NAMES: [u8; 13] = [0x44, 0x8d, 0x7d, 1, 0x41, 0x3b, 0xc7, 0x0f, 0x84,
 /// `lea r15d, [rbp+rbp+1]`
 const GROW_NAMES_MORE: [u8; 5] = [0x44, 0x8d, 0x7c, 0x2d, 1];
 
+/// The game finds passives in a table with 37 lists. With thousands of passives, each list has hundreds, and the game goes
+/// through one for every passive it looks up. The code that makes the table, and its three numbers: the bytes it needs, its
+/// end, and the number of lists.
+///
+/// `mov ecx, 128h`
+const PASSIVES_BYTES: [u8; 5] = [0xb9, 0x28, 1, 0, 0];
+/// `add rax, 128h`
+const PASSIVES_END: [u8; 6] = [0x48, 5, 0x28, 1, 0, 0];
+/// `mov dword ptr [rbx+4], 37`
+const PASSIVES_LISTS: [u8; 7] = [0xc7, 0x43, 4, 0x25, 0, 0, 0];
+/// A prime number, as the game always uses. 64 KB.
+const LISTS: u32 = 8191;
+
+/// # Safety
+/// As [`install`].
+pub(crate) unsafe fn install_passives(base: usize, build: &Build) -> Result<(), patch::Error> {
+    let with = |start: &[u8], number: u32| [start, number.to_le_bytes().as_slice()].concat();
+    let splice = |offset: usize, expected: &'static [u8], code| Splice {
+        at: base.wrapping_add(build.passives).wrapping_add(offset),
+        expected,
+        code,
+    };
+    let bytes = LISTS.wrapping_mul(8);
+    // SAFETY: the same instructions with other numbers. The table is empty, and the game reads the number of lists from
+    // it everywhere else.
+    unsafe {
+        patch::splice(&[
+            splice(0, &PASSIVES_BYTES, with(&[0xb9], bytes)),
+            splice(0x16, &PASSIVES_END, with(&[0x48, 5], bytes)),
+            splice(0x97, &PASSIVES_LISTS, with(&[0xc7, 0x43, 4], LISTS)),
+        ])
+    }
+}
+
 /// # Safety
 /// `base` must be the executable matching `build`, and its code must not have started.
 pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {

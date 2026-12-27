@@ -113,6 +113,8 @@ struct Config {
     node_search: bool,
     /// Give tables of loaded textures and other assets room to grow.
     asset_tables: bool,
+    /// Give the table of passives more rows.
+    passive_table: bool,
     /// Find object templates to throw away without a search.
     template_cleanup: bool,
     /// Make ASCII letters in paths lower case without a search.
@@ -159,6 +161,7 @@ impl Default for Config {
             stats_table: true,
             node_search: true,
             asset_tables: true,
+            passive_table: true,
             template_cleanup: true,
             letter_case: true,
             module_overlap: true,
@@ -236,6 +239,7 @@ impl Config {
                 "stats_table" => set_bool(&mut config.stats_table, value),
                 "node_search" => set_bool(&mut config.node_search, value),
                 "asset_tables" => set_bool(&mut config.asset_tables, value),
+                "passive_table" => set_bool(&mut config.passive_table, value),
                 "template_cleanup" => set_bool(&mut config.template_cleanup, value),
                 "letter_case" => set_bool(&mut config.letter_case, value),
                 "module_overlap" => set_bool(&mut config.module_overlap, value),
@@ -302,6 +306,7 @@ impl Config {
         drop("stats_table", &mut self.stats_table, &["stats.table"]);
         drop("node_search", &mut self.node_search, &["nodes"]);
         drop("asset_tables", &mut self.asset_tables, &["tables"]);
+        drop("passive_table", &mut self.passive_table, &["passives"]);
         drop("template_cleanup", &mut self.template_cleanup, &["template_search"]);
         drop("letter_case", &mut self.letter_case, &["letters"]);
         drop("module_overlap", &mut self.module_overlap, &["module"]);
@@ -432,6 +437,12 @@ unsafe fn start(dll: &Path) {
         if config.asset_tables {
             log(format_args!("asset_tables: {:?}", tables::install(base, build)));
         }
+        if config.passive_table {
+            log(format_args!(
+                "passive_table: {:?}",
+                tables::install_passives(base, build)
+            ));
+        }
         if config.template_cleanup {
             log(format_args!("template_cleanup: {:?}", removal::install(base, build)));
         }
@@ -523,6 +534,7 @@ mod tests {
             stats_table: false,
             node_search: false,
             asset_tables: false,
+            passive_table: false,
             template_cleanup: false,
             letter_case: false,
             module_overlap: false,

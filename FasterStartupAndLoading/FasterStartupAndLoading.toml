@@ -43,6 +43,8 @@ stats_table = true
 node_search = true
 # Load the pictures of many mods faster.
 asset_tables = true
+# Give the game's table of passives enough rows.
+passive_table = true
 # Find cached object templates to remove without a search.
 template_cleanup = true
 # Compare paths faster.

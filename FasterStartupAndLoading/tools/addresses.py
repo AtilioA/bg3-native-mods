@@ -64,6 +64,8 @@ ADDRESSES = {
     "script_step": 0x4D7A950,
     # Up to where it uses what was found.
     "template_search": covering(0x3F17EFE, 0x3F17EFA, 0x3F17F27),
+    # From the size of the table to its number of lists.
+    "passives": covering(0x7A24C9, 0x7A24C9, 0x7A2567),
     "honour.load": 0x5E7E3B,
     # Up to the last call in the loop.
     "honour.rules": covering(0x2F9DAE0, 0x2F9DAE0, 0x2F9DC22),
