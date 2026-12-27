@@ -222,6 +222,20 @@ pub(crate) const PATTERNS: &[(&str, Pattern)] = &[
         },
     ),
     (
+        "tree_hash",
+        Pattern {
+            address: Address::At(0),
+            code: "e8 ?? ?? ?? ?? 48 89 84 24 c0 00 00 00 4c 8b c0 48 8d 05 ?? ?? ?? ?? 48 89 84 24 b8 00 00 00",
+        },
+    ),
+    (
+        "tree_hash",
+        Pattern {
+            address: Address::At(21),
+            code: "0f 28 44 24 40 8b dd 41 b6 01 48 8d 4c 24 60 66 0f 7f 44 24 60 e8 ?? ?? ?? ??",
+        },
+    ),
+    (
         "module.check",
         Pattern {
             address: Address::At(0),

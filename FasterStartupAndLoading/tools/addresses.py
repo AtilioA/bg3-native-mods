@@ -34,6 +34,7 @@ ADDRESSES = {
     "folders.list 0": 0x40E5E20,
     "folders.list 1": 0x40E6050,
     "folders.in_pak": 0x417F28E,
+    "tree_hash": 0x41838DA,
     "module.check": covering(0x18B50ED, 0x18B50ED, 0x18B5101),
     "module.tags": target(0x5B2661),
     "module.slow 0": target(0x5B22F1),

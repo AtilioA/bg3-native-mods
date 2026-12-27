@@ -35,6 +35,8 @@ pub(crate) struct Folders {
     /// `(call, function)`
     pub(crate) lists: [(usize, usize); 2],
     pub(crate) in_pak: (usize, usize),
+    /// Hash of a name.
+    pub(crate) hash: usize,
 }
 
 /// Addresses used by `module`.
@@ -177,6 +179,7 @@ pub(crate) const DX11: Build = Build {
         has_folder: 0x418_1630,
         lists: [(0x40e_5e20, 0x418_1890), (0x40e_6050, 0x418_19e0)],
         in_pak: (0x417_f28e, 0x414_0f00),
+        hash: 0x419_5ee0,
     },
     module: Module {
         check: 0x18b_50ed,
@@ -277,6 +280,7 @@ pub(crate) const VULKAN: Build = Build {
         has_folder: 0x41b_7b50,
         lists: [(0x411_c3d0, 0x41b_7db0), (0x411_c600, 0x41b_7f00)],
         in_pak: (0x41b_57ae, 0x417_7490),
+        hash: 0x41c_c400,
     },
     module: Module {
         check: 0x18b_651d,
@@ -406,6 +410,7 @@ impl Build {
         let load = call("honour.load");
         let lists = ["folders.list 0", "folders.list 1"].map(&mut call);
         let in_pak = call("folders.in_pak");
+        let hash = call("tree_hash").1;
         let [textures, names] = ["tables.textures", "tables.names"].map(|name| call(name).1);
         let lock_list = lock_calls.map(|(_, function)| function)[0];
         let find_node = at("lookup.find_node");
@@ -438,6 +443,7 @@ impl Build {
             has_folder: follow("folders.folder", called(folder, 0x4c)),
             lists,
             in_pak,
+            hash,
         };
         let rules = at("honour.rules");
         let honour = Honour {

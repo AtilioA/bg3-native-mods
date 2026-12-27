@@ -88,6 +88,8 @@ struct Config {
     pak_lookup: bool,
     /// Remember which paks have the folders of each mod. Needs `pak_lookup`.
     pak_folders: bool,
+    /// Find the folders of all paks at once. Needs `pak_folders`.
+    pak_contents: bool,
     /// Let the game go through only these paks. Needs `pak_folders`.
     pak_lists: bool,
     /// Move entries of a folder at once when a pak is opened.
@@ -116,7 +118,7 @@ struct Config {
     module_overlap: bool,
     /// Let scripts of mods start while the icon atlases still load. Needs `module_overlap`.
     atlas_overlap: bool,
-    /// Load the module of Honour saves at start if the newest save, or the last loaded one, needs it.
+    /// Load the module of Honour saves at start if the newest save needs it.
     honour_module: bool,
     /// Collect script garbage at the normal rate while the tick limit is lifted.
     script_cleanup: bool,
@@ -142,6 +144,7 @@ impl Default for Config {
             story_cache: true,
             pak_lookup: true,
             pak_folders: true,
+            pak_contents: true,
             pak_lists: true,
             pak_index: true,
             dlss_settings: true,
@@ -217,6 +220,7 @@ impl Config {
                 "read_ahead" => set_bool(&mut config.read_ahead, value),
                 "pak_lookup" => set_bool(&mut config.pak_lookup, value),
                 "pak_folders" => set_bool(&mut config.pak_folders, value),
+                "pak_contents" => set_bool(&mut config.pak_contents, value),
                 "pak_lists" => set_bool(&mut config.pak_lists, value),
                 "pak_index" => set_bool(&mut config.pak_index, value),
                 "dlss_settings" => set_bool(&mut config.dlss_settings, value),
@@ -277,6 +281,7 @@ impl Config {
         drop("story_cache", &mut self.story_cache, &["story"]);
         drop("pak_lookup", &mut self.pak_lookup, &["lookup"]);
         drop("pak_folders", &mut self.pak_folders, &["lookup", "folders"]);
+        drop("pak_contents", &mut self.pak_contents, &["folders", "tree_hash"]);
         drop("pak_lists", &mut self.pak_lists, &["lookup", "folders", "pak_loops"]);
         drop("pak_index", &mut self.pak_index, &["pak_index"]);
         drop("dlss_settings", &mut self.dlss_settings, &["nvidia"]);
@@ -383,7 +388,7 @@ unsafe fn start(dll: &Path) {
             let lookup = lookup::install(base, build);
             log(format_args!("pak_lookup: {lookup:?}"));
             if config.pak_folders && lookup.is_ok() {
-                let folders = folders::install(base, build);
+                let folders = folders::install(base, build, config.pak_contents);
                 log(format_args!("pak_folders: {folders:?}"));
                 if config.pak_lists && folders.is_ok() {
                     log(format_args!("pak_lists: {:?}", folders::install_loops(base, build)));
@@ -497,6 +502,7 @@ mod tests {
             story_cache: false,
             pak_lookup: false,
             pak_folders: false,
+            pak_contents: false,
             pak_lists: false,
             pak_index: false,
             dlss_settings: false,

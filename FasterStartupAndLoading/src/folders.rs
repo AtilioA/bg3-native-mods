@@ -9,7 +9,7 @@
 //!
 //! Where the game itself goes through the list, `install_loops` gives it a list with only these paks.
 
-use core::{ffi::c_void, mem, ops, ptr, slice};
+use core::{cmp, ffi::c_void, mem, ops, ptr, slice};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -33,6 +33,7 @@ const ENTRY_START: u64 = 0xffff_ffff_ffff;
 
 /// `Node* (const Tree*, const Path*)`: a file or folder in a tree, or null.
 type FindNode = unsafe extern "system" fn(*const Tree, *const Path) -> *mut c_void;
+type Hash = unsafe extern "system" fn(*const Path) -> u64;
 /// `File* (const Index*, const Path*, bool in_root, bool)`: the entry of a file in a pak, or null.
 type FindFile = unsafe extern "system" fn(*const Index, *const Path, u8, u8) -> *const u64;
 /// `bool (const Index*, const Text*)`
@@ -71,10 +72,20 @@ struct Tree {
     root: *const Root,
 }
 
+/// A folder in a tree. The game finds it by the hash of its name.
+#[repr(C)]
+struct Folder {
+    name: u64,
+    inside: *const *const Folder,
+    capacity: u32,
+    count: u32,
+}
+
 /// The folder a tree starts with. Paths begin with its name.
 #[repr(C)]
 struct Root {
-    unused: [u8; 0x28],
+    folder: Folder,
+    unused: [u8; 0x10],
     name: Text,
 }
 
@@ -101,7 +112,7 @@ struct Owners {
     ordered: Vec<usize>,
     sorted: Vec<usize>,
     /// The paks of `ordered`.
-    #[expect(dead_code, reason = "keeps the memory of `range`")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "keeps the memory of `range`"))]
     paks: Vec<*const Pak>,
     /// Start and end of `paks`, for the game's loops.
     range: [*const *const Pak; 2],
@@ -115,9 +126,29 @@ unsafe impl Sync for Owners {}
 
 struct Known {
     changes: u64,
-    /// The names that trees start with, usually one.
+    /// The names that trees start with, the most common first. Usually one, and another for a save that is being loaded.
     roots: Vec<Box<[u8]>>,
     folders: HashMap<Box<[u8]>, Arc<Owners>>,
+    /// What all paks have, once a folder needs it.
+    contents: OnceLock<Arc<Contents>>,
+}
+
+/// The folders in all paks that can decide, by the hashes of their names.
+struct Contents {
+    root: Box<[u8]>,
+    /// All paks that have a list of files, in the game's order, as `Pak` and `Index`.
+    paks: Vec<(usize, usize)>,
+    /// Paks without a tree, or with one that starts with another name. They are always asked.
+    unclear: Vec<usize>,
+    /// Which of `paks` have a folder. The third name is 0 for folders outside of `Generated`.
+    folders: HashMap<[u64; 3], Vec<usize>>,
+}
+
+/// The game's functions for trees.
+#[derive(Clone, Copy)]
+struct Trees {
+    find: FindNode,
+    hash: Hash,
 }
 
 struct Last {
@@ -126,7 +157,11 @@ struct Last {
     owners: Arc<Owners>,
 }
 
+const GENERATED: &[u8] = b"Generated";
+
 static ON: AtomicBool = AtomicBool::new(false);
+/// Go through all paks once, instead of asking each about every folder.
+static CONTENTS: AtomicBool = AtomicBool::new(false);
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static ADDRS: OnceLock<(&'static game::Folders, &'static game::Lookup)> = OnceLock::new();
@@ -135,6 +170,7 @@ static KNOWN: LazyLock<RwLock<Known>> = LazyLock::new(|| {
         changes: u64::MAX,
         roots: Vec::new(),
         folders: HashMap::new(),
+        contents: OnceLock::new(),
     })
 });
 
@@ -226,8 +262,8 @@ fn folder<'a>(path: &'a [u8], roots: &[Box<[u8]>]) -> Option<&'a [u8]> {
 /// The paks that may have the path. `None`: ask all.
 ///
 /// # Safety
-/// The list of `manager` must be locked, and `node` must match its trees.
-unsafe fn owners(manager: *const Manager, path: &[u8], changes: u64, node: FindNode) -> Option<Arc<Owners>> {
+/// The list of `manager` must be locked, and `trees` must match its trees.
+unsafe fn owners(manager: *const Manager, path: &[u8], changes: u64, trees: Trees) -> Option<Arc<Owners>> {
     let last = LAST.with_borrow(|last| {
         let last = last.as_ref().filter(|last| last.changes == changes)?;
         (path.starts_with(&last.folder) && matches!(path.get(last.folder.len()), None | Some(b'/')))
@@ -243,6 +279,7 @@ unsafe fn owners(manager: *const Manager, path: &[u8], changes: u64, node: FindN
         if new.changes != changes {
             // SAFETY: the list is locked (caller).
             new.roots = unsafe { roots(manager) };
+            new.contents = OnceLock::new();
             new.folders.clear();
             new.changes = changes;
         }
@@ -251,13 +288,27 @@ unsafe fn owners(manager: *const Manager, path: &[u8], changes: u64, node: FindN
     }
     let folder = folder(path, &known.roots)?;
     let found = known.folders.get(folder).map(Arc::clone);
+    let contents = match known.roots.first() {
+        Some(root) if found.is_none() && CONTENTS.load(Ordering::Relaxed) => {
+            // SAFETY: the list is locked (caller).
+            let new = || Arc::new(unsafe { contents(manager, root, trees.hash) });
+            Some(Arc::clone(known.contents.get_or_init(new)))
+        }
+        _ => None,
+    };
     drop(known);
     let owners = if let Some(owners) = found {
         owners
     } else {
         // Without our lock, so other threads go on. Two of them may do the same work, with the same result.
         // SAFETY: as here.
-        let owners = Arc::new(unsafe { ask_all(manager, folder, node) }?);
+        let owners = unsafe {
+            match contents.and_then(|contents| contents.owners(folder, trees.hash)) {
+                Some(owners) => owners,
+                None => ask_all(manager, folder, trees.find)?,
+            }
+        };
+        let owners = Arc::new(owners);
         let mut known = KNOWN.write().unwrap_or_else(PoisonError::into_inner);
         // Never replaces one: another thread may be going through its `range`.
         Arc::clone(known.folders.entry(folder.into()).or_insert(owners))
@@ -273,18 +324,21 @@ unsafe fn owners(manager: *const Manager, path: &[u8], changes: u64, node: FindN
 /// # Safety
 /// The list of `manager` must be locked.
 unsafe fn roots(manager: *const Manager) -> Vec<Box<[u8]>> {
-    let mut roots: Vec<Box<[u8]>> = Vec::new();
+    let mut roots: Vec<(usize, Box<[u8]>)> = Vec::new();
     // SAFETY: locked (caller), so its paks stay.
     for index in unsafe { (*manager).indexes() } {
         // SAFETY: as above.
         if let Some(name) = unsafe { root(index) }
             && !name.is_empty()
-            && !roots.iter().any(|root| **root == *name)
         {
-            roots.push(name.into());
+            match roots.iter_mut().find(|(_, root)| **root == *name) {
+                Some((count, _)) => *count = count.saturating_add(1),
+                None => roots.push((1, name.into())),
+            }
         }
     }
-    roots
+    roots.sort_by_key(|&(count, _)| cmp::Reverse(count));
+    roots.into_iter().map(|(_, root)| root).collect()
 }
 
 /// The name a pak's tree starts with, if the pak has a tree.
@@ -303,11 +357,118 @@ unsafe fn root<'a>(index: *const Index) -> Option<&'a [u8]> {
 }
 
 /// # Safety
+/// `folder` must be one of a pak in the locked list.
+unsafe fn inside<'a>(folder: *const Folder) -> impl Iterator<Item = &'a Folder> {
+    // SAFETY: the game's own data (caller).
+    let all = unsafe {
+        let Folder { inside, count, .. } = &*folder;
+        if inside.is_null() {
+            &[]
+        } else {
+            slice::from_raw_parts(*inside, *count as usize)
+        }
+    };
+    // SAFETY: as above.
+    all.iter().filter_map(|&folder| unsafe { folder.as_ref() })
+}
+
+/// Goes through the first folders of all paks once, so that no pak must be asked for each of thousands of mods.
+///
+/// # Safety
+/// The list of `manager` must be locked.
+unsafe fn contents(manager: *const Manager, root: &[u8], hash: Hash) -> Contents {
+    let mut contents = Contents {
+        root: root.into(),
+        paks: Vec::new(),
+        unclear: Vec::new(),
+        folders: HashMap::new(),
+    };
+    // SAFETY: the list is locked (caller), so its paks stay. The game reads the same.
+    unsafe {
+        let generated = Path::new(GENERATED).map_or(0, |name| hash(&raw const name));
+        for (at, (pak, index)) in (*manager).with_files().enumerate() {
+            contents.paks.push((pak as usize, index as usize));
+            if (*index).other != 0 {
+                contents.unclear.push(at);
+                continue;
+            }
+            match self::root(index) {
+                Some(name) if *name == *root => {}
+                Some(_) => {
+                    contents.unclear.push(at);
+                    continue;
+                }
+                None => continue,
+            }
+            let mut add = |names| contents.folders.entry(names).or_default().push(at);
+            for first in inside((*(*index).tree).root.cast()) {
+                for second in inside(first) {
+                    if first.name == generated {
+                        inside(second).for_each(|third| add([first.name, second.name, third.name]));
+                    } else {
+                        add([first.name, second.name, 0]);
+                    }
+                }
+            }
+        }
+    }
+    contents
+}
+
+impl Contents {
+    /// The same as [`ask_all`] and all of `unclear`, or `None` if the folder is not in `root` or written in an unusual
+    /// way.
+    ///
+    /// # Safety
+    /// The list that this is about must still be locked.
+    unsafe fn owners(&self, folder: &[u8], hash: Hash) -> Option<Owners> {
+        let folder = folder.strip_prefix(&*self.root)?.strip_prefix(b"/")?;
+        let expected = if folder.starts_with(b"Generated/") { 3 } else { 2 };
+        let mut names = [0; 3];
+        let mut count = 0_usize;
+        for part in folder.split(|&c| c == b'/') {
+            if part.is_empty() {
+                return None;
+            }
+            let part = Path::new(part)?;
+            // SAFETY: the game's function for names.
+            *names.get_mut(count)? = unsafe { hash(&raw const part) };
+            count = count.checked_add(1)?;
+        }
+        if count != expected {
+            return None;
+        }
+        let mut found = self.folders.get(&names).cloned().unwrap_or_default();
+        found.extend(&self.unclear);
+        found.sort_unstable();
+        found.dedup();
+        let paks = found.iter().filter_map(|&at| self.paks.get(at));
+        Some(Owners::new(
+            paks.map(|&(pak, index)| (pak as *const Pak, index)).collect(),
+        ))
+    }
+}
+
+impl Owners {
+    fn new(found: Vec<(*const Pak, usize)>) -> Self {
+        let (paks, ordered): (Vec<_>, Vec<_>) = found.into_iter().unzip();
+        let mut sorted = ordered.clone();
+        sorted.sort_unstable();
+        let ops::Range { start, end } = paks.as_ptr_range();
+        Self {
+            ordered,
+            sorted,
+            range: [start, end],
+            paks,
+        }
+    }
+}
+
+/// # Safety
 /// As [`owners`].
 unsafe fn ask_all(manager: *const Manager, folder: &[u8], node: FindNode) -> Option<Owners> {
     let path = Path::new(folder)?;
-    let mut ordered = Vec::new();
-    let mut paks = Vec::new();
+    let mut found = Vec::new();
     // SAFETY: the list is locked (caller), so its paks stay.
     unsafe {
         for (pak, index) in (*manager).with_files() {
@@ -320,20 +481,11 @@ unsafe fn ask_all(manager: *const Manager, folder: &[u8], node: FindNode) -> Opt
                 false
             };
             if may_have {
-                ordered.push(index as usize);
-                paks.push(pak);
+                found.push((pak, index as usize));
             }
         }
     }
-    let mut sorted = ordered.clone();
-    sorted.sort_unstable();
-    let ops::Range { start, end } = paks.as_ptr_range();
-    Some(Owners {
-        ordered,
-        sorted,
-        range: [start, end],
-        paks,
-    })
+    Some(Owners::new(found))
 }
 
 fn address(at: usize) -> usize {
@@ -354,9 +506,15 @@ unsafe fn manager() -> *const Manager {
     unsafe { ptr::read(address(addrs().0.manager) as *const *const Manager) }
 }
 
-fn node() -> FindNode {
-    // SAFETY: a function of the supported build.
-    unsafe { mem::transmute::<usize, FindNode>(address(addrs().1.find_node)) }
+fn trees() -> Trees {
+    let (folders, lookup) = addrs();
+    // SAFETY: functions of the supported build.
+    unsafe {
+        Trees {
+            find: mem::transmute::<usize, FindNode>(address(lookup.find_node)),
+            hash: mem::transmute::<usize, Hash>(address(folders.hash)),
+        }
+    }
 }
 
 /// Whether a pak has nothing at this path for sure. `false` also means that nobody knows.
@@ -375,7 +533,7 @@ pub(crate) unsafe fn lacks(index: *const Index, path: *const Path) -> bool {
 /// As [`lacks`].
 unsafe fn lacks_text(index: *const Index, path: &[u8]) -> bool {
     // SAFETY: the list is locked (caller).
-    let Some(owners) = (unsafe { owners(manager(), path, lookup::changes(), node()) }) else {
+    let Some(owners) = (unsafe { owners(manager(), path, lookup::changes(), trees()) }) else {
         return false;
     };
     owners.sorted.binary_search(&(index as usize)).is_err()
@@ -392,7 +550,7 @@ unsafe fn first(path: &[u8], ask: impl Fn(*const Index) -> Option<bool>) -> bool
         let manager = manager();
         let lock = (&raw const (*manager).lock).cast_mut().cast::<c_void>();
         mem::transmute::<usize, Lock>(address(folders.lock))(lock);
-        let answer = match owners(manager, path, lookup::changes(), node()) {
+        let answer = match owners(manager, path, lookup::changes(), trees()) {
             Some(owners) => owners.ordered.iter().find_map(|&index| ask(index as *const Index)),
             None => (*manager).indexes().find_map(&ask),
         };
@@ -465,8 +623,8 @@ unsafe extern "system" fn pak_has_file(pak: *const Pak, path: *const Path) -> u8
 unsafe extern "system" fn paks_for(path: *const Text) -> *const [*const *const Pak; 2] {
     // SAFETY: the game's own path and list (caller).
     unsafe {
-        let (path, manager, node) = ((*path).bytes(), manager(), node());
-        let Some(owners) = owners(manager, path, lookup::changes(), node) else {
+        let (path, manager) = ((*path).bytes(), manager());
+        let Some(owners) = owners(manager, path, lookup::changes(), trees()) else {
             return ptr::null();
         };
         // `KNOWN` keeps it until the list changes, for which the game must unlock it first.
@@ -546,7 +704,8 @@ pub(crate) unsafe fn install_loops(base: usize, build: &Build) -> Result<(), pat
 ///
 /// # Safety
 /// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, build: &'static Build) -> Result<(), patch::Error> {
+pub(crate) unsafe fn install(base: usize, build: &'static Build, contents: bool) -> Result<(), patch::Error> {
+    CONTENTS.store(contents, Ordering::Relaxed);
     BASE.store(base, Ordering::Relaxed);
     let folders = &build.folders;
     let _ = ADDRS.set((folders, &build.lookup));
@@ -625,15 +784,53 @@ mod tests {
         found.map_or(ptr::null_mut(), |file| ptr::from_ref(file).cast_mut().cast())
     }
 
+    unsafe extern "system" fn hash(name: *const Path) -> u64 {
+        // SAFETY: made by the test.
+        let name = unsafe { (*name).bytes() };
+        name.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &c| {
+            (hash ^ u64::from(c)).wrapping_mul(0x100_0000_01b3)
+        })
+    }
+
+    const TREES: Trees = Trees { find, hash };
+
+    /// The folders and files at `path` as the game keeps them, for as long as the test runs.
+    fn make(name: &str, files: &[&str]) -> Folder {
+        let mut inside: Vec<*const Folder> = Vec::new();
+        let mut names: Vec<&str> = files.iter().filter_map(|file| file.split('/').next()).collect();
+        names.sort_unstable();
+        names.dedup();
+        for name in names {
+            let start = format!("{name}/");
+            let files: Vec<&str> = files.iter().filter_map(|file| file.strip_prefix(&start)).collect();
+            inside.push(Box::leak(Box::new(make(name, &files))));
+        }
+        let count = inside.len().try_into().unwrap();
+        let name = Path::new(name.as_bytes()).unwrap();
+        // SAFETY: a valid name.
+        let name = unsafe { hash(&raw const name) };
+        Folder {
+            name,
+            inside: inside.leak().as_ptr(),
+            capacity: count,
+            count,
+        }
+    }
+
     fn with_paks(contents: &[(&[&'static str], u8)], test: impl FnOnce(&Manager)) {
-        let root = Root {
-            unused: [0; 0x28],
-            name: text(ROOT),
-        };
+        let roots: Vec<Root> = contents
+            .iter()
+            .map(|(files, _)| Root {
+                folder: make("", files),
+                unused: [0; 0x10],
+                name: text(ROOT),
+            })
+            .collect();
         let trees: Vec<TestTree> = contents
             .iter()
-            .map(|(files, _)| TestTree {
-                tree: Tree { root: &raw const root },
+            .zip(&roots)
+            .map(|((files, _), root)| TestTree {
+                tree: Tree { root },
                 files: files.to_vec(),
             })
             .collect();
@@ -666,6 +863,8 @@ mod tests {
         assert_eq!(mem::offset_of!(Pak, index), 0x40);
         assert_eq!(mem::offset_of!(Index, other), 0x38);
         assert_eq!(mem::offset_of!(Root, name), 0x28);
+        assert_eq!(mem::offset_of!(Folder, inside), 8);
+        assert_eq!(mem::offset_of!(Folder, count), 0x14);
         assert_eq!(mem::offset_of!(Text, length), 0x10);
         assert_eq!(mem::offset_of!(Text, capacity), 0x14);
     }
@@ -762,7 +961,7 @@ mod tests {
                     let path = Path::new(whole.as_bytes()).unwrap();
                     // SAFETY: test data for the test's function.
                     unsafe {
-                        let owners = owners(manager, whole.as_bytes(), changes, find).unwrap();
+                        let owners = owners(manager, whole.as_bytes(), changes, TREES).unwrap();
                         let expected: Vec<usize> = (*manager)
                             .indexes()
                             .filter(|&index| (*index).other == 0 && !find((*index).tree, &raw const path).is_null())
@@ -792,7 +991,7 @@ mod tests {
                 for path in paths {
                     let whole = format!("{ROOT}/{path}");
                     // SAFETY: as above.
-                    assert!(unsafe { owners(manager, whole.as_bytes(), changes, find) }.is_some());
+                    assert!(unsafe { owners(manager, whole.as_bytes(), changes, TREES) }.is_some());
                 }
                 assert_eq!(ASKED.get(), 0);
             }
@@ -800,10 +999,87 @@ mod tests {
         // Other paks, at other or the same addresses: only the number of changes tells.
         with_paks(&[(&["Public/New/x"], 0), (&["Public/A/x"], 0)], |manager| {
             // SAFETY: as above.
-            let owners = |path: &str| unsafe { owners(manager, format!("{ROOT}/{path}").as_bytes(), 2, find) }.unwrap();
+            let owners =
+                |path: &str| unsafe { owners(manager, format!("{ROOT}/{path}").as_bytes(), 2, TREES) }.unwrap();
             assert_eq!(owners("Public/New/x").ordered.len(), 1);
             assert_eq!(owners("Public/A/x").ordered.len(), 1);
             assert_eq!(owners("Public/B/x").ordered.len(), 0);
+        });
+    }
+
+    /// As with a save, which is in the list while it is loaded.
+    #[test]
+    fn always_asks_paks_that_start_elsewhere() {
+        with_paks(&[(&["Public/A/x"], 0), (&["Public/B/x"], 1), (&[], 0)], |manager| {
+            // SAFETY: test data for the test's functions.
+            unsafe {
+                let all = super::contents(manager, b"C:/Saves", hash);
+                assert_eq!(all.owners(b"C:/Saves/Public/C", hash).unwrap().ordered.len(), 3);
+                assert!(all.owners(format!("{ROOT}/Public/A").as_bytes(), hash).is_none());
+            }
+        });
+    }
+
+    #[test]
+    fn goes_through_all_paks_once() {
+        let contents: [(&[&'static str], u8); 6] = [
+            (
+                &[
+                    "Public/A/x",
+                    "Public/A/f/y",
+                    "Generated/Public/A/t",
+                    "Generated/Public/B/t",
+                ],
+                0,
+            ),
+            (&["Mods/A/meta.lsx", "Public/B/x", "Localization/English/a.xml"], 0),
+            (&["Public/Z/x"], 1),
+            (&[], 0),
+            (&["top.txt", "Public/A/x", "Generated/Mods/A/t"], 0),
+            (&["Public/file.txt"], 0),
+        ];
+        let folders = [
+            "Public/A",
+            "Public/B",
+            "Public/Z",
+            "Mods/A",
+            "Mods/B",
+            "Generated/Public/A",
+            "Generated/Public/B",
+            "Generated/Mods/A",
+            "Generated/Mods/B",
+            "Localization/English",
+            "Public/file.txt",
+            "None/None",
+            "public/A",
+        ];
+        with_paks(&contents, |manager| {
+            // SAFETY: test data for the test's functions.
+            let all = unsafe { super::contents(manager, ROOT.as_bytes(), hash) };
+            for folder in folders {
+                let folder = format!("{ROOT}/{folder}");
+                ASKED.set(0);
+                // SAFETY: as above.
+                unsafe {
+                    let actual = all.owners(folder.as_bytes(), hash).unwrap();
+                    assert_eq!(ASKED.get(), 0);
+                    let expected = ask_all(manager, folder.as_bytes(), find).unwrap();
+                    assert_eq!(actual.ordered, expected.ordered, "{folder}");
+                    assert_eq!(actual.sorted, expected.sorted);
+                    assert_eq!(actual.paks, expected.paks);
+                }
+            }
+            for unusual in [
+                "/Public/A/",
+                "/Public//A",
+                "/Generated/Public/",
+                "2/Public/A",
+                "/Public",
+            ] {
+                let folder = format!("{ROOT}{unusual}");
+                // SAFETY: as above.
+                assert!(unsafe { all.owners(folder.as_bytes(), hash) }.is_none(), "{folder}");
+            }
         });
     }
 }
