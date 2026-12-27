@@ -89,8 +89,6 @@ struct Config {
     pak_folders: bool,
     /// Let the game go through only these paks. Needs `pak_folders`.
     pak_lists: bool,
-    /// For tests: compare every answer of `pak_folders` with the game's.
-    pak_folders_check: bool,
     /// Move entries of a folder at once when a pak is opened.
     pak_index: bool,
     /// Load the graphics driver's settings once while DLSS starts, not seven times.
@@ -142,7 +140,6 @@ impl Default for Config {
             pak_lookup: true,
             pak_folders: true,
             pak_lists: true,
-            pak_folders_check: false,
             pak_index: true,
             dlss_settings: true,
             strings: true,
@@ -216,7 +213,6 @@ impl Config {
                 "read_ahead" => set_bool(&mut config.read_ahead, value),
                 "pak_lookup" => set_bool(&mut config.pak_lookup, value),
                 "pak_folders" => set_bool(&mut config.pak_folders, value),
-                "pak_folders_check" => set_bool(&mut config.pak_folders_check, value),
                 "pak_lists" => set_bool(&mut config.pak_lists, value),
                 "pak_index" => set_bool(&mut config.pak_index, value),
                 "dlss_settings" => set_bool(&mut config.dlss_settings, value),
@@ -381,7 +377,7 @@ unsafe fn start(dll: &Path) {
             let lookup = lookup::install(base, build);
             log(format_args!("pak_lookup: {lookup:?}"));
             if config.pak_folders && lookup.is_ok() {
-                let folders = folders::install(base, build, config.pak_folders_check);
+                let folders = folders::install(base, build);
                 log(format_args!("pak_folders: {folders:?}"));
                 if config.pak_lists && folders.is_ok() {
                     log(format_args!("pak_lists: {:?}", folders::install_loops(base, build)));
@@ -492,7 +488,6 @@ mod tests {
             pak_lookup: false,
             pak_folders: false,
             pak_lists: false,
-            pak_folders_check: false,
             pak_index: false,
             dlss_settings: false,
             strings: false,

@@ -15,7 +15,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, LazyLock, OnceLock, PoisonError, RwLock,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -127,10 +127,6 @@ struct Last {
 }
 
 static ON: AtomicBool = AtomicBool::new(false);
-/// Ask the game as well and compare.
-static CHECK: AtomicBool = AtomicBool::new(false);
-static CHECKED: AtomicU64 = AtomicU64::new(0);
-static WRONG: AtomicU64 = AtomicU64::new(0);
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static ADDRS: OnceLock<(&'static game::Folders, &'static game::Lookup)> = OnceLock::new();
@@ -363,17 +359,6 @@ fn node() -> FindNode {
     unsafe { mem::transmute::<usize, FindNode>(address(addrs().1.find_node)) }
 }
 
-fn compare(same: bool, path: &[u8]) {
-    let checked = CHECKED.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-    if !same && WRONG.fetch_add(1, Ordering::Relaxed) < 50 {
-        crate::log(format_args!("pak_folders: WRONG for {}", String::from_utf8_lossy(path)));
-    }
-    if checked.is_power_of_two() && checked >= 1 << 16 {
-        let wrong = WRONG.load(Ordering::Relaxed);
-        crate::log(format_args!("pak_folders: {checked} answers checked, {wrong} wrong"));
-    }
-}
-
 /// Whether a pak has nothing at this path for sure. `false` also means that nobody knows.
 ///
 /// # Safety
@@ -393,16 +378,7 @@ unsafe fn lacks_text(index: *const Index, path: &[u8]) -> bool {
     let Some(owners) = (unsafe { owners(manager(), path, lookup::changes(), node()) }) else {
         return false;
     };
-    let lacks = owners.sorted.binary_search(&(index as usize)).is_err();
-    if lacks
-        && CHECK.load(Ordering::Relaxed)
-        && let Some(whole) = Path::new(path)
-    {
-        // SAFETY: as above; a pak without a tree has nothing.
-        let same = unsafe { (*index).tree.is_null() || node()((*index).tree, &raw const whole).is_null() };
-        compare(same, path);
-    }
-    lacks
+    owners.sorted.binary_search(&(index as usize)).is_err()
 }
 
 /// Asks the paks that may have `path`, or all, in the game's order and with the list locked. The first answer counts.
@@ -417,13 +393,7 @@ unsafe fn first(path: &[u8], ask: impl Fn(*const Index) -> Option<bool>) -> bool
         let lock = (&raw const (*manager).lock).cast_mut().cast::<c_void>();
         mem::transmute::<usize, Lock>(address(folders.lock))(lock);
         let answer = match owners(manager, path, lookup::changes(), node()) {
-            Some(owners) => {
-                let answer = owners.ordered.iter().find_map(|&index| ask(index as *const Index));
-                if CHECK.load(Ordering::Relaxed) {
-                    compare((*manager).indexes().find_map(&ask) == answer, path);
-                }
-                answer
-            }
+            Some(owners) => owners.ordered.iter().find_map(|&index| ask(index as *const Index)),
             None => (*manager).indexes().find_map(&ask),
         };
         let unlock = ptr::read(address(folders.unlock) as *const usize);
@@ -499,16 +469,6 @@ unsafe extern "system" fn paks_for(path: *const Text) -> *const [*const *const P
         let Some(owners) = owners(manager, path, lookup::changes(), node) else {
             return ptr::null();
         };
-        if CHECK.load(Ordering::Relaxed)
-            && let Some(whole) = Path::new(path)
-        {
-            for index in (*manager).indexes() {
-                if owners.sorted.binary_search(&(index as usize)).is_err() {
-                    let same = (*index).tree.is_null() || node((*index).tree, &raw const whole).is_null();
-                    compare(same, path);
-                }
-            }
-        }
         // `KNOWN` keeps it until the list changes, for which the game must unlock it first.
         &raw const owners.range
     }
@@ -586,7 +546,7 @@ pub(crate) unsafe fn install_loops(base: usize, build: &Build) -> Result<(), pat
 ///
 /// # Safety
 /// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, build: &'static Build, check: bool) -> Result<(), patch::Error> {
+pub(crate) unsafe fn install(base: usize, build: &'static Build) -> Result<(), patch::Error> {
     BASE.store(base, Ordering::Relaxed);
     let folders = &build.folders;
     let _ = ADDRS.set((folders, &build.lookup));
@@ -618,7 +578,6 @@ pub(crate) unsafe fn install(base: usize, build: &'static Build, check: bool) ->
             ],
         )?;
     }
-    CHECK.store(check, Ordering::Relaxed);
     ON.store(true, Ordering::Relaxed);
     Ok(())
 }
