@@ -21,6 +21,8 @@ keep_paks = true
 dlss_settings = true
 # Load game data in parallel. Off with fewer than 8 logical processors.
 module_overlap = true
+# Let scripts of mods start while icons still load. Needs module_overlap.
+atlas_overlap = true
 # Skip paks that do not have the folder of a file.
 pak_lookup = true
 # Remember which paks have the folders of each mod. Helps most with many mods. Needs pak_lookup.

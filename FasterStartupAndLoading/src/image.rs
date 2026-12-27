@@ -285,7 +285,7 @@ mod tests {
                 |base, build| crate::nodes::install(base, build),
                 |base, build| crate::tables::install(base, build),
                 |base, build| crate::letters::install(base, build),
-                |base, build| crate::module::install(base, build),
+                |base, build| crate::module::install(base, build, true),
             ] {
                 install(base, build).unwrap();
                 install(base, build).unwrap_err();

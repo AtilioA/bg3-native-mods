@@ -114,6 +114,8 @@ struct Config {
     letter_case: bool,
     /// Load localization, data banks, stats, templates and content at the same time.
     module_overlap: bool,
+    /// Let scripts of mods start while the icon atlases still load. Needs `module_overlap`.
+    atlas_overlap: bool,
     /// Collect script garbage at the normal rate while the tick limit is lifted.
     script_cleanup: bool,
     /// Skip the game's cleanup of ending threads until its allocator exists.
@@ -150,6 +152,7 @@ impl Default for Config {
             asset_tables: true,
             letter_case: true,
             module_overlap: true,
+            atlas_overlap: true,
             script_cleanup: true,
             early_threads: true,
         }
@@ -223,6 +226,7 @@ impl Config {
                 "asset_tables" => set_bool(&mut config.asset_tables, value),
                 "letter_case" => set_bool(&mut config.letter_case, value),
                 "module_overlap" => set_bool(&mut config.module_overlap, value),
+                "atlas_overlap" => set_bool(&mut config.atlas_overlap, value),
                 "script_cleanup" => set_bool(&mut config.script_cleanup, value),
                 "early_threads" => set_bool(&mut config.early_threads, value),
                 "story_cache" => set_bool(&mut config.story_cache, value),
@@ -412,7 +416,10 @@ unsafe fn start(dll: &Path) {
             log(format_args!("letter_case: {:?}", letters::install(base, build)));
         }
         if config.module_overlap {
-            log(format_args!("module_overlap: {:?}", module::install(base, build)));
+            log(format_args!(
+                "module_overlap: {:?}",
+                module::install(base, build, config.atlas_overlap)
+            ));
         }
         if config.script_cleanup {
             log(format_args!("script_cleanup: {:?}", scripts::install(base, build)));
@@ -487,6 +494,7 @@ mod tests {
             asset_tables: false,
             letter_case: false,
             module_overlap: false,
+            atlas_overlap: false,
             script_cleanup: false,
             early_threads: false,
         };

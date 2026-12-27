@@ -14,7 +14,8 @@
 //!
 //! One long job of step 3 only reads the descriptions of recorded voices, for which it needs the language and the list
 //! of mods. It runs right after localization. Another loads the icon atlases, for which it needs the textures in the content.
-//! It runs right after that, and scripts of mods wait for it.
+//! It runs right after that. The normal game loads them after the scripts of mods, so scripts need not wait for it
+//! (`atlas_overlap`).
 //!
 //! So the stats job waits in two places, and templates wait for the tags. Of about 130 banks, tags are loaded first, and
 //! the slowest right after. Step 2 starts before step 1: a worker that waits for smaller jobs takes
@@ -25,7 +26,7 @@
 use core::{cell::Cell, mem, ptr, slice};
 use std::sync::{
     Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
-    atomic::{AtomicU32, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
 };
 
 use crate::{
@@ -65,6 +66,7 @@ static ADDRS: OnceLock<&'static game::Module> = OnceLock::new();
 static LOADER: AtomicUsize = AtomicUsize::new(0);
 static PROGRESS: Mutex<Progress> = Mutex::new(Progress::new());
 static CHANGED: Condvar = Condvar::new();
+static ATLAS_OVERLAP: AtomicBool = AtomicBool::new(false);
 
 fn addrs() -> &'static game::Module {
     ADDRS.get().copied().unwrap_or(&game::DX11.module)
@@ -198,7 +200,7 @@ fn job(at: usize, expected: &[u8], function: Function) -> Splice<'_> {
 
 /// # Safety
 /// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, build: &'static Build) -> Result<(), patch::Error> {
+pub(crate) unsafe fn install(base: usize, build: &'static Build, atlas_overlap: bool) -> Result<(), patch::Error> {
     if std::thread::available_parallelism().map_or(1, usize::from) < CPUS {
         return Err(patch::Error::TooFewCpus);
     }
@@ -207,6 +209,7 @@ pub(crate) unsafe fn install(base: usize, build: &'static Build) -> Result<(), p
         return Err(patch::Error::TooFewCpus);
     }
     BASE.store(base, Ordering::Relaxed);
+    ATLAS_OVERLAP.store(atlas_overlap, Ordering::Relaxed);
     let _ = ADDRS.set(&build.module);
     let m = &build.module;
     let calls = [
@@ -468,13 +471,20 @@ unsafe fn step_2(counted: bool) -> usize {
             original(m.content.1, module(loader), 0, 0);
         }
         INSIDE.set(outer);
+        let done = |progress: &mut Progress| progress.other.done = progress.other.done.wrapping_add(1);
+        let overlap = ATLAS_OVERLAP.load(Ordering::Relaxed);
+        if overlap {
+            change(done);
+        }
         if part >= 2 {
             // Still in the job, so step 3 waits for this as well.
             let manager = ptr::read(BASE.load(Ordering::Relaxed).wrapping_add(m.atlases_pointer) as *const usize);
             original(m.atlases.1, manager, module(loader), 0);
             progress().atlases = true;
         }
-        change(|progress| progress.other.done = progress.other.done.wrapping_add(1));
+        if !overlap {
+            change(done);
+        }
         if part >= 2 && !counted {
             unfinished.fetch_sub(1, Ordering::SeqCst);
         }
