@@ -46,14 +46,14 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 | `missing_folders` | `true` | Remembers missing data folders and directory listings for 1 s instead of asking Windows per file. |
 | `missing_mods` | `true` | Remembers for 1 s which mods have no loose files, so their missing subfolders need no check. Needs `missing_folders`. |
 | `existing_files` | `true` | Remembers which files exist: paks that `keep_paks` holds open until exit, files in `Data` for 1 s. Needs `missing_folders`. |
-| `keep_paks` | `true` | Keeps pak files and views open until exit. Paks cannot be replaced while the game runs. |
+| `keep_paks` | `true` | Keeps pak files and views open until exit. Nothing can replace or delete them meanwhile. Turn it off if the in-game Mod Manager cannot update or remove a mod. |
 | `dlss_settings` | `true` | Loads NVIDIA driver settings once while DLSS starts instead of seven times. |
 | `module_overlap` | `true` | Loads localization, data banks, content, templates, and stats in parallel. Off below 8 logical processors or with `--cpuLimit`. |
-| `atlas_overlap` | `true` | Lets scripts of mods start while icons are still loading. The normal game loads the icons after the scripts. Needs `module_overlap`. |
+| `atlas_overlap` | `true` | Lets scripts of mods start while icons are still loading. If off, they wait for the icons. Needs `module_overlap`. |
 | `pak_lookup` | `true` | Skips paks that do not contain the folder of the requested file. |
 | `pak_folders` | `true` | Remembers which paks have each mod's folders and asks only those. Helps most with many mods. Needs `pak_lookup`. |
 | `pak_contents` | `true` | Reads the folders of all paks in one go, instead of asking every pak about each mod. Needs `pak_folders`. |
-| `pak_lists` | `true` | Lets the game go through only these paks, instead of skipping the others one by one. Needs `pak_folders`. |
+| `pak_lists` | `true` | Checks only the paks that can have the requested folder, instead of skipping the others one by one. Needs `pak_folders`, but not `pak_contents`. |
 | `pak_index` | `true` | Sorts the files of a pak into folders faster when the game opens it. |
 | `strings` | `true` | Caches entries in the game's name table to speed up lookups. |
 | `name_release` | `true` | Uses the same entries to remove names from the table that nothing uses anymore. Needs `strings`. |
@@ -67,11 +67,11 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 | `letter_case` | `true` | Fast path for ASCII lowercase conversion in file paths. |
 | `early_threads` | `true` | Prevents errors when a thread of another DLL ends before the game has created its memory allocator. |
 | `uncap` | `true` | Lifts the 30 ticks/s limit up to 500 during loading waits. Also accepts `"server"` or `"client"`. |
-| `script_cleanup` | `true` | Keeps script garbage collection at its normal rate while `uncap` is active. |
-| `late_cleanup` | `true` | Leaves unused memory of the game's own scripts, such as those of NPCs, for after loading. Uses slightly more memory while loading. |
+| `script_cleanup` | `true` | Runs routine script garbage collection at most at its normal rate while loading, even with `uncap` off. |
+| `late_cleanup` | `true` | Leaves unused memory of the game's own scripts, such as those of NPCs, for after loading. Uses more memory while loading; scripts that use over 512 MB are cleaned up as usual. |
 | `honour_module` | `true` | If the newest save has Honour rules (Honour mode, or a custom game with them), loads the two extra modules of Honour mode at the start of the game. Without that, the game loads all mods again for such a save. If you then load a normal save or start a new game, the game loads all mods again for that instead. Turn it off if you mostly do that. |
 | `story_cache` | `true` | Keeps the last 3 compiled story results (about 32 MB each) in `%LOCALAPPDATA%\FasterStartupAndLoading`. |
-| `read_ahead` | `true` | Reads pak ranges from the last load while the main menu is up. Needs `keep_paks`. |
+| `read_ahead` | `true` | In the main menu, reads the parts of paks that the last load used, if enough memory is free. Needs `keep_paks`. Turn it off if saves load slowly from a hard disk when you load right away. |
 | `skip_textures` | `true` | Does not wait for background virtual textures on loading screens. Surfaces may look blurry for a moment. |
 
 ## Verify
@@ -83,7 +83,7 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 [FasterStartupAndLoading] active for bg3_dx11.exe 4.78.54.485
 ```
 
-(or `bg3.exe 4.78.54.485` on Vulkan), followed by the active configuration and patch lines (`Ok(())` / `true`).
+(or `bg3.exe 4.78.54.485` on Vulkan), followed by the requested settings and one line for each patch (`Ok(())` or `true` if it works). An option that is on in the settings can still stay off; its line says why.
 
 ## Compatibility
 

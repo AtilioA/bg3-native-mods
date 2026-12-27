@@ -18,6 +18,9 @@ pub(crate) unsafe fn install(base: usize, build: &Build) {
     CLIENT.store(base.wrapping_add(build.client), Ordering::Relaxed);
 }
 
+/// The client's game state while playing.
+pub(crate) const RUNNING: u32 = 18;
+
 /// The client's game state, 0 if there is none yet.
 pub(crate) fn client_state() -> u32 {
     let at = CLIENT.load(Ordering::Relaxed);

@@ -33,11 +33,10 @@ use crate::{
     game::Build,
     image::{self, Import},
     paks,
-    state::{STARTED, client_state, server_works},
+    state::{RUNNING, STARTED, client_state, server_works},
 };
 
 const MENU: u32 = 7;
-const RUNNING: u32 = 18;
 /// Parts closer together than this are read as one.
 const GAP: u64 = 0x4_0000;
 const BLOCK: u64 = 0x40_0000;

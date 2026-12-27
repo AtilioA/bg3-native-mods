@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use crate::{
     game::Build,
     patch::{self, Redirect},
-    state::STARTED,
+    state::{RUNNING, STARTED, client_state},
 };
 
 /// `Result* (Wait*, Result*, float seconds, u16 what)`
@@ -76,7 +76,8 @@ unsafe extern "system" fn timer_time(object: *mut c_void, property: *const c_voi
     // SAFETY: the game's own call; the property is an `i32`, which the game reads right after this.
     unsafe {
         let value = mem::transmute::<usize, GetValue>(function)(object, property, size);
-        if value.cast::<i32>().read() == BUTTONS {
+        // Only the main menu has a timer of this length, but a mod could use one while playing.
+        if value.cast::<i32>().read() == BUTTONS && client_state() != RUNNING {
             (&raw const SHORT_BUTTONS).cast()
         } else {
             value
