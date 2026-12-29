@@ -157,7 +157,7 @@ impl Default for Config {
             pak_contents: true,
             pak_lists: true,
             pak_index: true,
-            dlss_settings: true,
+            dlss_settings: false,
             strings: true,
             name_release: true,
             skip_textures: true,

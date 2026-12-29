@@ -24,7 +24,7 @@ Honour saves need two extra modules, so the game loads all mods again when you s
 - **Parallelizes game data loading:** runs localization, data banks, content, templates, and stats together on more worker threads (up to 12, capped to CPU cores minus 3).
 - **Speeds up lookups and parsing:** faster pak lookups, name table lookups, stats parsing/tables, LSF node searches, and ASCII path case conversion.
 - **Handles large load orders:** remembers which paks and loose files each mod has, instead of asking every pak and Windows for each file.
-- **Cuts redundant I/O and driver work:** keeps paks open, caches missing data folder checks, reads save-load pak ranges ahead on the main menu, and loads NVIDIA driver settings once while DLSS starts.
+- **Cuts redundant I/O:** keeps paks open, caches missing data folder checks, and reads save-load pak ranges ahead on the main menu.
 
 The mod does not edit your save files. In tests, the loaded game data and saves made with and without the mod matched. As with any mod, keep a backup of important saves.
 
@@ -47,7 +47,7 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 | `missing_mods` | `true` | Remembers for 1 s which mods have no loose files, so their missing subfolders need no check. Needs `missing_folders`. |
 | `existing_files` | `true` | Remembers which files exist: paks that `keep_paks` holds open until exit, files in `Data` for 1 s. Needs `missing_folders`. |
 | `keep_paks` | `true` | Keeps pak files and views open until exit. Other programs cannot replace or delete them meanwhile. When the game itself does that, as in its Mod Manager, the mod closes that pak first. |
-| `dlss_settings` | `true` | Loads NVIDIA driver settings once while DLSS starts instead of seven times. |
+| `dlss_settings` | `false` | Reuses NVIDIA driver settings during DLSS startup. |
 | `module_overlap` | `true` | Loads localization, data banks, content, templates, and stats in parallel. Off below 8 logical processors or with `--cpuLimit`. |
 | `atlas_overlap` | `true` | Lets scripts of mods start while icons are still loading. If off, they wait for the icons. Needs `module_overlap`. |
 | `pak_lookup` | `true` | Skips paks that do not contain the folder of the requested file. |

@@ -18,8 +18,9 @@ missing_mods = true
 existing_files = true
 # Keep paks open until exit. Other programs cannot replace or delete them meanwhile.
 keep_paks = true
-# Load the graphics driver's settings once while DLSS starts, instead of seven times.
-dlss_settings = true
+# Reuse NVIDIA driver settings to speed up DLSS startup.
+# Off by default because this can prevent frame generation from working with some graphics mods.
+dlss_settings = false
 # Load game data in parallel. Stays off with fewer than 8 logical processors, or with --cpuLimit.
 module_overlap = true
 # Let scripts of mods start while icons still load. If off, they wait for the icons. Needs module_overlap.
