@@ -7,13 +7,45 @@ use windows_sys::Win32::System::{
     Diagnostics::Debug::{
         FlushInstructionCache, IMAGE_DIRECTORY_ENTRY_IMPORT, IMAGE_DIRECTORY_ENTRY_TLS, IMAGE_NT_HEADERS64,
     },
-    LibraryLoader::{GetModuleHandleA, GetProcAddress},
+    LibraryLoader::{FindResourceW, GetModuleHandleA, GetProcAddress, LoadResource, LockResource, SizeofResource},
     Memory::{PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualProtect},
     SystemServices::{IMAGE_DOS_HEADER, IMAGE_IMPORT_DESCRIPTOR, IMAGE_TLS_DIRECTORY64},
     Threading::GetCurrentProcess,
 };
 
 use crate::{game::Build, locate::Code};
+
+/// The oldest supported game version.
+const OLDEST: [u16; 4] = [4, 78, 54, 485];
+
+/// The file version of the executable at `base`, from its version resource.
+///
+/// # Safety
+/// `base` must be a mapped executable.
+unsafe fn version(base: usize) -> Option<[u16; 4]> {
+    const RT_VERSION: usize = 16;
+    const SIGNATURE: [u8; 4] = 0xfeef_04bd_u32.to_le_bytes();
+    // SAFETY: a mapped executable (caller); the resource stays mapped with it.
+    let data = unsafe {
+        let module = base as _;
+        let resource = FindResourceW(module, 1 as _, RT_VERSION as _);
+        if resource.is_null() {
+            return None;
+        }
+        let at = LockResource(LoadResource(module, resource)).cast::<u8>();
+        if at.is_null() {
+            return None;
+        }
+        core::slice::from_raw_parts(at, SizeofResource(module, resource) as usize)
+    };
+    // VS_FIXEDFILEINFO: signature, struct version, then the file version as two (high, low) pairs of u16.
+    let start = data.windows(4).position(|bytes| bytes == SIGNATURE)?;
+    let word = |offset: usize| {
+        let bytes = data.get(start.checked_add(offset)?..start.checked_add(offset)?.checked_add(2)?)?;
+        Some(u16::from_le_bytes(bytes.try_into().ok()?))
+    };
+    Some([word(10)?, word(8)?, word(14)?, word(12)?])
+}
 
 /// With more names missing than this, nothing is changed.
 const MOST_MISSING: usize = 25;
@@ -71,6 +103,15 @@ pub(crate) unsafe fn identify(base: usize) -> Option<&'static Build> {
     let (timestamp, image_size) = (headers.FileHeader.TimeDateStamp, headers.OptionalHeader.SizeOfImage);
     if let Some(build) = Build::find(timestamp, image_size) {
         return Some(build);
+    }
+    // SAFETY: a mapped executable (caller).
+    if let Some(found) = unsafe { version(base) }.filter(|found| *found < OLDEST) {
+        let dotted = |parts: [u16; 4]| parts.map(|part| part.to_string()).join(".");
+        crate::log(format_args!(
+            "game version {} is older than {}, the oldest supported",
+            dotted(found),
+            dotted(OLDEST)
+        ));
     }
     let started = Instant::now();
     // SAFETY: as for this function.
@@ -269,12 +310,21 @@ mod tests {
             let build: &'static Build = Box::leak(Box::new(located));
             crate::story::install(base, build).unwrap();
             crate::story::install(base, build).unwrap_err();
-            let loops = crate::ticks::Loops {
+            let server = crate::ticks::Loops {
+                server: true,
+                client: false,
+            };
+            let client = crate::ticks::Loops {
+                server: false,
+                client: true,
+            };
+            let both = crate::ticks::Loops {
                 server: true,
                 client: true,
             };
-            crate::ticks::install(base, build, loops).unwrap();
-            crate::ticks::install(base, build, loops).unwrap_err();
+            assert_eq!(crate::ticks::install(base, build, server), server);
+            assert_eq!(crate::ticks::install(base, build, both), client);
+            assert_eq!(crate::ticks::install(base, build, both), crate::ticks::Loops::default());
             for install in [
                 (|base, build| crate::lookup::install(base, build))
                     as unsafe fn(usize, &'static Build) -> Result<(), crate::patch::Error>,
@@ -284,6 +334,9 @@ mod tests {
                 |base, build| crate::strings::install(base, build),
                 |base, build| crate::strings::install_release(base, build),
                 |base, build| crate::streaming::install(base, build, true, true),
+                |base, build| crate::streaming::install_travel(base, build, true),
+                |base, build| crate::fade::install(base, build),
+                |base, build| crate::worker_spin::install(base, build),
                 |base, build| crate::nvidia::install(base, build),
                 |base, build| crate::scripts::install(base, build),
                 |base, build| crate::scripts::install_later(base, build),
@@ -296,6 +349,9 @@ mod tests {
                 |base, build| crate::tables::install_passives(base, build),
                 |base, build| crate::tiles::install(base, build),
                 |base, build| crate::removal::install(base, build),
+                |base, build| crate::granny::install(base, build, 2 << 30),
+                |base, build| crate::granny_decode::install(base, build),
+                |base, build| crate::visuals::install(base, build, 512),
                 |base, build| crate::letters::install(base, build),
                 |base, build| crate::module::install(base, build, true),
             ] {
