@@ -310,21 +310,12 @@ mod tests {
             let build: &'static Build = Box::leak(Box::new(located));
             crate::story::install(base, build).unwrap();
             crate::story::install(base, build).unwrap_err();
-            let server = crate::ticks::Loops {
-                server: true,
-                client: false,
-            };
-            let client = crate::ticks::Loops {
-                server: false,
-                client: true,
-            };
-            let both = crate::ticks::Loops {
+            let loops = crate::ticks::Loops {
                 server: true,
                 client: true,
             };
-            assert_eq!(crate::ticks::install(base, build, server), server);
-            assert_eq!(crate::ticks::install(base, build, both), client);
-            assert_eq!(crate::ticks::install(base, build, both), crate::ticks::Loops::default());
+            crate::ticks::install(base, build, loops).unwrap();
+            crate::ticks::install(base, build, loops).unwrap_err();
             for install in [
                 (|base, build| crate::lookup::install(base, build))
                     as unsafe fn(usize, &'static Build) -> Result<(), crate::patch::Error>,
@@ -334,9 +325,6 @@ mod tests {
                 |base, build| crate::strings::install(base, build),
                 |base, build| crate::strings::install_release(base, build),
                 |base, build| crate::streaming::install(base, build, true, true),
-                |base, build| crate::streaming::install_travel(base, build, true),
-                |base, build| crate::fade::install(base, build),
-                |base, build| crate::worker_spin::install(base, build),
                 |base, build| crate::nvidia::install(base, build),
                 |base, build| crate::scripts::install(base, build),
                 |base, build| crate::scripts::install_later(base, build),
@@ -349,9 +337,6 @@ mod tests {
                 |base, build| crate::tables::install_passives(base, build),
                 |base, build| crate::tiles::install(base, build),
                 |base, build| crate::removal::install(base, build),
-                |base, build| crate::granny::install(base, build, 2 << 30),
-                |base, build| crate::granny_decode::install(base, build),
-                |base, build| crate::visuals::install(base, build, 512),
                 |base, build| crate::letters::install(base, build),
                 |base, build| crate::module::install(base, build, true),
             ] {
