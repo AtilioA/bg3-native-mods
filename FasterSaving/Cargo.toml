@@ -1,0 +1,78 @@
+[workspace]
+members = ["core"]
+resolver = "3"
+
+[workspace.metadata.architecture]
+keep-in-dll = { "src/cache.rs" = "hashes with blake3, and mod_core has no dependencies" }
+
+[workspace.metadata.architecture.dependencies]
+FasterSaving = ["mod_core", "blake3", "zstd-sys", "windows-sys", "md-5"]
+
+[package]
+name = "FasterSaving"
+version = "0.1.0"
+authors = ["Volitio"]
+edition = "2024"
+rust-version = "1.94"
+description = "Faster, smaller, vanilla-readable Baldur's Gate 3 saves"
+license = "MIT"
+publish = false
+
+[lib]
+name = "FasterSaving"
+crate-type = ["cdylib"]
+
+[features]
+# Reloads in the running game, tracing and diagnostics. Never ship this feature in player releases.
+debug-tools = ["windows-sys/Win32_System_Kernel"]
+
+[dependencies]
+mod_core = { path = "core" }
+blake3 = { version = "1", default-features = false, features = ["std"] }
+zstd-sys = { version = "2", default-features = false, features = ["zstdmt"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+] }
+md-5 = { version = "0.11.0", default-features = false }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.diagnostic]
+inherits = "release"
+debug = "full"
+strip = false
+
+[lints]
+workspace = true
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "deny"
+unreachable_pub = "deny"
+unused = { level = "deny", priority = -1 }
+non_snake_case = "allow"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+disallowed_methods = "deny"
+allow_attributes_without_reason = "deny"
+multiple_unsafe_ops_per_block = "allow"
+# A panic inside a hook would take the game down.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"

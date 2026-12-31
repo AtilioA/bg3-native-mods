@@ -1,0 +1,15 @@
+# A workspace of its own, so that player builds never see Loom.
+[workspace]
+
+[package]
+name = "faster-saving-loom"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[test]]
+name = "threads"
+path = "checks.rs"
+
+[dev-dependencies]
+loom = "0.7.3"

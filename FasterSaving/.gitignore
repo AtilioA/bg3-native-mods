@@ -1,0 +1,8 @@
+/target/
+/dist/
+/.release/
+/tools/paths.json
+/__pycache__/
+*.pdb
+*.log
+*.bak
