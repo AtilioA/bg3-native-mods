@@ -36,8 +36,5 @@ if(EXISTS "${GAME_BIN}")
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "$<TARGET_FILE:${PROJECT_NAME}>"
             "${GAME_BIN}/NativeMods/${PROJECT_NAME}.dll"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "$<TARGET_FILE:${PROJECT_NAME}>"
-            "${GAME_BIN}/${PROJECT_NAME}.asi"
     )
 endif()

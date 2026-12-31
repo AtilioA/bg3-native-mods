@@ -4,10 +4,8 @@ Stops Baldur's Gate 3 from automatically downloading mods you removed but still 
 
 ## Install
 
-Requires a native plugin loader:
-
-- **Ultimate ASI Loader** — copy the DLL to the game's `bin` folder and rename it to `IGMMDisabler.asi`.
-- **Ch4nKyy native mod loader** — copy `IGMMDisabler.dll` to the game's `NativeMods` folder.
+Use a native mod loader that calls `Init()`, such as [Ch4nKyy's Mod Loader](https://github.com/Ch4nKyy/Ch4nKyys_Mod_Loader).
+Copy `IGMMDisabler.dll` to the game's `bin\NativeMods` folder. Remove any old `bin\IGMMDisabler.asi` first.
 
 ## Verify
 
@@ -21,7 +19,7 @@ The mod checks the first 16 bytes of the subscription handler at an offset from 
 
 ## Build from source
 
-Requires CMake 3.21+ and Visual Studio 2022 (x64 toolchain). If CMake finds the configured game directory, the build also copies the mod there as both a DLL and an ASI. Use only one loader.
+Requires CMake 3.21+ and Visual Studio 2022 (x64 toolchain). If CMake finds the configured game directory, the build also copies the DLL to `bin\NativeMods`.
 
 ```powershell
 .\build.ps1

@@ -2,7 +2,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 
+static HMODULE g_module = nullptr;
 static FILE* g_log = nullptr;
 
 static void Log(const char* fmt, ...) {
@@ -108,16 +110,22 @@ void InstallRuntimeLogger();
 
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(hModule);
+        g_module = hModule;
+    }
+    return TRUE;
+}
 
+extern "C" __declspec(dllexport) void __cdecl Init() {
+    static std::once_flag once;
+    std::call_once(once, [] {
         wchar_t logPath[MAX_PATH];
-        GetModuleFileNameW(hModule, logPath, MAX_PATH);
-        wchar_t* lastSlash = wcsrchr(logPath, L'\\');
+        DWORD len = GetModuleFileNameW(g_module, logPath, MAX_PATH);
+        wchar_t* lastSlash = len && len < MAX_PATH ? wcsrchr(logPath, L'\\') : nullptr;
         if (lastSlash) {
             *(lastSlash + 1) = L'\0';
             wcscat_s(logPath, L"IGMMDisabler.log");
+            g_log = _wfopen(logPath, L"w");
         }
-        g_log = _wfopen(logPath, L"w");
         if (!g_log) {
             g_log = fopen("IGMMDisabler.log", "w");
         }
@@ -126,7 +134,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
         if (!hExe) {
             Log("[IGMMDisabler] GetModuleHandleW failed\n");
             if (g_log) fclose(g_log);
-            return TRUE;
+            g_log = nullptr;
+            return;
         }
 
         Log("[IGMMDisabler] Loaded, exe base=0x%llX\n",
@@ -140,6 +149,5 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
 #ifdef IGMM_RE_LOGGER
         InstallRuntimeLogger();
 #endif
-    }
-    return TRUE;
+    });
 }
