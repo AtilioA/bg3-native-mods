@@ -508,16 +508,16 @@ fn trees() -> Trees {
 /// # Safety
 /// `index` must be of a pak in the game's list, which must be locked.
 pub(crate) unsafe fn lacks(index: *const Index, path: *const Path) -> bool {
-    if !ON.load(Ordering::Relaxed) || index.is_null() {
-        return false;
-    }
     // SAFETY: valid pointers (caller).
-    unsafe { lacks_text(index, (*path).bytes()) }
+    ON.load(Ordering::Relaxed) && unsafe { lacks_text(index, (*path).bytes()) }
 }
 
 /// # Safety
 /// As [`lacks`].
 unsafe fn lacks_text(index: *const Index, path: &[u8]) -> bool {
+    if index.is_null() {
+        return false;
+    }
     // SAFETY: the list is locked (caller).
     let Some(owners) = (unsafe { owners(manager(), path, lookup::changes(), trees()) }) else {
         return false;
@@ -547,7 +547,6 @@ unsafe fn first(path: &[u8], ask: impl Fn(*const Index) -> Option<bool>) -> bool
 }
 
 /// Whether a file is in any pak, and not deleted by the first that knows it.
-// untested: needs the game's list of paks. `owners`, which decides what to ask, has tests.
 unsafe extern "system" fn has_file(path: *const Text) -> u8 {
     // SAFETY: the game's own arguments and functions.
     unsafe {
@@ -563,7 +562,6 @@ unsafe extern "system" fn has_file(path: *const Text) -> u8 {
 }
 
 /// Whether a folder is in any pak.
-// untested: needs the game's list of paks. `owners`, which decides what to ask, has tests.
 unsafe extern "system" fn has_folder(path: *const Text) -> u8 {
     // SAFETY: as above.
     unsafe {
@@ -584,23 +582,20 @@ unsafe fn list(original: usize, index: *const Index, path: *const Text, more: [u
     }
 }
 
-// untested: needs the game's list of paks. `owners`, which decides what to ask, has tests.
 unsafe extern "system" fn list_files(index: *const Index, path: *const Text, a: usize, b: usize, c: usize) {
     // SAFETY: the game's own call.
     unsafe { list(addrs().0.lists[0].1, index, path, [a, b, c]) }
 }
 
-// untested: needs the game's list of paks. `owners`, which decides what to ask, has tests.
 unsafe extern "system" fn list_some_files(index: *const Index, path: *const Text, a: usize, b: usize, c: usize) {
     // SAFETY: the game's own call.
     unsafe { list(addrs().0.lists[1].1, index, path, [a, b, c]) }
 }
 
-// untested: needs the game's list of paks. `owners`, which decides what to ask, has tests.
 unsafe extern "system" fn pak_has_file(pak: *const Pak, path: *const Path) -> u8 {
     // SAFETY: the game's own call, with the list locked.
     unsafe {
-        if lacks((*pak).index, path) {
+        if lacks_text((*pak).index, (*path).bytes()) {
             return 0;
         }
         function!(address(addrs().0.in_pak.1) => HasFile)(pak, path)
@@ -611,7 +606,6 @@ unsafe extern "system" fn pak_has_file(pak: *const Pak, path: *const Path) -> u8
 ///
 /// # Safety
 /// The game must have locked its list, and may use the result only until it unlocks it.
-// untested: needs the game's list of paks. `owners`, which decides what to ask, has tests.
 unsafe extern "system" fn paks_for(path: *const Text) -> *const [*const *const Pak; 2] {
     // SAFETY: the game's own path and list (caller).
     unsafe {
@@ -739,7 +733,7 @@ pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
 mod tests {
     use super::*;
     use core::mem;
-    use std::cell::Cell;
+    use std::{cell::Cell, sync::Mutex};
     use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc};
 
     const ROOT: &str = "C:/Game/Data";
@@ -752,7 +746,13 @@ mod tests {
 
     thread_local! {
         static ASKED: Cell<usize> = const { Cell::new(0) };
+        /// The paks that the game's functions were called for.
+        static PAKS: RefCell<Vec<*const Index>> = const { RefCell::new(Vec::new()) };
+        static LOCKED: Cell<bool> = const { Cell::new(false) };
     }
+
+    /// For tests that use `KNOWN`: tests run at the same time.
+    static ONE_LIST: Mutex<()> = Mutex::new(());
 
     fn text(value: &str) -> Text {
         Text {
@@ -901,9 +901,135 @@ mod tests {
         }
     }
 
-    /// The only test that uses `KNOWN`: tests run at the same time.
+    unsafe extern "system" fn game_lock(_: *mut c_void) {
+        assert!(!LOCKED.replace(true));
+    }
+
+    unsafe extern "system" fn game_unlock(_: *mut c_void) {
+        assert!(LOCKED.replace(false));
+    }
+
+    unsafe extern "system" fn game_find_file(index: *const Index, path: *const Path, _: u8, _: u8) -> *const u64 {
+        static ENTRIES: [u64; 2] = [7, DELETED];
+        assert!(LOCKED.get());
+        PAKS.with_borrow_mut(|paks| paks.push(index));
+        // SAFETY: made by the test. `find` returns the name of a file.
+        unsafe {
+            if (*index).other != 0 {
+                return ptr::null();
+            }
+            let file = find((*index).tree, path).cast::<&str>();
+            file.as_ref().map_or(ptr::null(), |file| {
+                &raw const ENTRIES[usize::from(file.ends_with("deleted"))]
+            })
+        }
+    }
+
+    unsafe extern "system" fn game_has_folder(index: *const Index, path: *const Text) -> u8 {
+        // SAFETY: made by the test.
+        unsafe {
+            let path = Path::new((*path).bytes()).unwrap();
+            (!game_find_file(index, &raw const path, 0, 0).is_null()).into()
+        }
+    }
+
+    unsafe extern "system" fn game_list(index: *const Index, _: *const Text, a: usize, b: usize, c: usize) {
+        assert_eq!([a, b, c], [1, 2, 3]);
+        PAKS.with_borrow_mut(|paks| paks.push(index));
+    }
+
+    unsafe extern "system" fn game_pak_has_file(pak: *const Pak, _: *const Path) -> u8 {
+        // SAFETY: made by the test.
+        PAKS.with_borrow_mut(|paks| paks.push(unsafe { (*pak).index }));
+        1
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "calls the stand-in game")]
+    fn hooks_ask_only_the_paks_that_may_have_it() {
+        let _one = ONE_LIST.lock();
+        let (folders, lookup) = (&game::DX11.folders, &game::DX11.lookup);
+        let base = crate::fake_game::map(
+            game::DX11.image_size as usize,
+            &[
+                (lookup.find_node, find as FindNode as usize),
+                (lookup.find_file, game_find_file as FindFile as usize),
+                (folders.hash, hash as Hash as usize),
+                (folders.lock, game_lock as Lock as usize),
+                (folders.has_folder, game_has_folder as HasFolder as usize),
+                (folders.lists[0].1, game_list as List as usize),
+                (folders.lists[1].1, game_list as List as usize),
+                (folders.in_pak.1, game_pak_has_file as HasFile as usize),
+            ],
+        );
+        BASE.store(base, Ordering::Relaxed);
+        let contents: [(&[&'static str], u8); 3] = [
+            (&["Public/A/x", "Public/A/deleted"], 0),
+            (&["Public/B/x"], 0),
+            (&["Public/Z/x"], 1),
+        ];
+        with_paks(&contents, |manager| {
+            // SAFETY: free space in the stand-in image, and hooks called with the game's layouts.
+            unsafe {
+                ((base + folders.unlock) as *mut usize).write_unaligned(game_unlock as Lock as usize);
+                ((base + folders.manager) as *mut *const Manager).write_unaligned(manager);
+                let paks: Vec<_> = manager.with_files().collect();
+                let [(pak_a, a), (pak_b, b), (_, unclear)] = paks[..] else {
+                    panic!()
+                };
+                // The paks that `hook` asked, and its answer
+                let ask = |path: &str, hook: &dyn Fn(*const Text) -> u8| {
+                    let path = format!("{ROOT}/{path}");
+                    let answer = hook(ptr::from_ref(&text(&path)));
+                    assert!(!LOCKED.get());
+                    (answer, PAKS.take())
+                };
+                let file = |path: &str| ask(path, &|path| has_file(path));
+                assert_eq!(file("Public/A/x"), (1, vec![a]));
+                assert_eq!(file("Public/A/deleted"), (0, vec![a]));
+                assert_eq!(file("Public/B/x"), (1, vec![b]));
+                assert_eq!(file("Public/B/missing"), (0, vec![b, unclear]));
+                assert_eq!(file("Public/None/x"), (0, vec![unclear]));
+                assert_eq!(
+                    file("top.txt"),
+                    (0, vec![a, b, unclear]),
+                    "no folder of a mod: all, as the game does"
+                );
+                let folder = |path: &str| ask(path, &|path| has_folder(path));
+                assert_eq!(folder("Public/B"), (1, vec![b]));
+                assert_eq!(folder("Public/None"), (0, vec![unclear]));
+                for hook in [list_files as List, list_some_files] {
+                    let list = |index| {
+                        let hook = move |path| {
+                            hook(index, path, 1, 2, 3);
+                            0
+                        };
+                        ask("Public/B", &hook).1
+                    };
+                    assert_eq!([list(a), list(b), list(unclear)], [vec![], vec![b], vec![unclear]]);
+                }
+                let in_pak = |pak| {
+                    ask("Public/B/x", &|path| {
+                        let path = Path::new((*path).bytes()).unwrap();
+                        pak_has_file(pak, &raw const path)
+                    })
+                };
+                assert_eq!(in_pak(pak_a), (0, vec![]));
+                assert_eq!(in_pak(pak_b), (1, vec![b]));
+                let range = |path: &str| {
+                    let path = format!("{ROOT}/{path}");
+                    let [start, end] = *paks_for(ptr::from_ref(&text(&path))).as_ref()?;
+                    Some(slice::from_raw_parts(start, end.offset_from_unsigned(start)).to_vec())
+                };
+                assert_eq!(range("Public/B/x"), Some(vec![pak_b, paks[2].0]));
+                assert_eq!(range("top.txt"), None);
+            }
+        });
+    }
+
     #[test]
     fn answers_like_all_paks_and_asks_fewer() {
+        let _one = ONE_LIST.lock();
         let contents: [(&[&'static str], u8); 6] = [
             (&["Public/A/x", "Public/A/f/y"], 0),
             (&["Public/B/x", "Mods/B/meta.lsx"], 0),
@@ -928,7 +1054,8 @@ mod tests {
             "Public/None/x",
         ];
         with_paks(&contents, |manager| {
-            for changes in 0..2 {
+            // Not the number that `lookup` starts with, which the hooks use.
+            for changes in 1000..1002 {
                 for path in paths {
                     let whole = format!("{ROOT}/{path}");
                     let path = Path::new(whole.as_bytes()).unwrap();
@@ -973,7 +1100,7 @@ mod tests {
         with_paks(&[(&["Public/New/x"], 0), (&["Public/A/x"], 0)], |manager| {
             // SAFETY: as above.
             let owners =
-                |path: &str| unsafe { owners(manager, format!("{ROOT}/{path}").as_bytes(), 2, TREES) }.unwrap();
+                |path: &str| unsafe { owners(manager, format!("{ROOT}/{path}").as_bytes(), 1002, TREES) }.unwrap();
             assert_eq!(owners("Public/New/x").ordered.len(), 1);
             assert_eq!(owners("Public/A/x").ordered.len(), 1);
             assert_eq!(owners("Public/B/x").ordered.len(), 0);

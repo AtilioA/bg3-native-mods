@@ -1,6 +1,7 @@
 """Runs the tests with coverage. Fails if no test runs a function that the game can call, unless a comment says why.
 
-The comment goes above the function: `// untested: <reason>`. The same file in every mod.
+The comment goes above the function: `// untested: <what prevents a test>`. It is the last resort, for a function that no test can run,
+such as `DllMain`. Missing game objects are no reason: tests can make them. The same file in every mod.
 """
 
 import json
@@ -101,7 +102,7 @@ def main() -> None:
             excused += reason and not ran
             where = f"{path.relative_to(ROOT).as_posix()}:{line}: {name}"
             if not ran and not reason:
-                problems.append(f"{where} is never run. Test it with src/fake_game.rs, or add `// untested: <reason>`")
+                problems.append(f"{where} is never run. Test it with src/fake_game.rs and objects made by the test. Last resort: `// untested: <what prevents a test>`")
             if ran and reason:
                 problems.append(f"{where} is run by a test. Remove `// untested:`")
     print(*problems, sep="\n", end="\n" if problems else "")

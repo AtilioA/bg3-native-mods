@@ -31,6 +31,10 @@ SAFE = ("config.rs", "log.rs")
 GENERATED = ("patterns.rs", "signatures.rs", "addresses.rs")
 # Only these know that there is more than one build of the game.
 BUILDS = ("lib.rs", "game.rs", "image.rs", "locate.rs", "hot.rs")
+LAST_RESORT = (
+    "Last resort: if no refactoring can satisfy this rule, for example because the game owns the data, write `// {}: <what prevents it>` "
+    "directly above the statement. Effort is no reason."
+)
 FORBID = "#![forbid(unsafe_code)]"
 TEST_MODULE = r"#\[cfg\(test\)\]\s*(?:#\[[^\n]*\]\s*)*mod "
 # Steps in which threads depend on each other. A plain `fetch_add` counter or a lock around one map does not.
@@ -45,6 +49,20 @@ def code(path: Path) -> str:
     """The file without comments and unit tests."""
     text = re.sub(r"//.*", "", read(path))
     return re.split(TEST_MODULE + r"\w+\s*\{", text)[0]
+
+
+def unexplained(path: Path, pattern: str, tag: str) -> str | None:
+    """The first match without a `// <tag>: <reason>` directly above its statement. A reason never covers the rest of the file."""
+    text, lines = code(path), read(path).splitlines()
+    for match in re.finditer(pattern, text):
+        above = text.count("\n", 0, match.start()) - 1
+        while above >= 0 and not re.search(r"^\s*//|[;{}]\s*(?://.*)?$|^\s*$", lines[above]):
+            above -= 1
+        while above >= 0 and re.match(r"\s*//", lines[above]) and not re.match(rf"\s*// {tag}: \S", lines[above]):
+            above -= 1
+        if above < 0 or not re.match(rf"\s*// {tag}: \S", lines[above]):
+            return match[0]
+    return None
 
 
 def dll_errors(folder: Path, keep: dict[str, str]) -> list[str]:
@@ -63,34 +81,36 @@ def dll_errors(folder: Path, keep: dict[str, str]) -> list[str]:
                 f"{name}: uses neither the game, Windows nor other modules. Move it to core/src (`python tools/add_core.py` "
                 "creates that crate), or give a reason in `keep-in-dll`; see the top of tools/check_architecture.py."
             )
-        if path.name not in BUILDS and "// build: " not in read(path):
-            if found := re.search(r"\b(?:SUPPORTED_BUILD|BUILDS|TimeDateStamp|timestamp)\b", text):
+        if path.name not in BUILDS:
+            if found := unexplained(path, r"\b(?:SUPPORTED_BUILD|BUILDS|TimeDateStamp|timestamp)\b", "build"):
                 errors.append(
-                    f"{name}: `{found[0]}` asks which game build runs. Hooks must work the same in all of them: put what differs "
+                    f"{name}: `{found}` asks which game build runs. Hooks must work the same in all of them: put what differs "
                     "in tools/addresses.py under one name, or read it from the game's code. See \"Support more game builds\" in the "
-                    "template's README. If it is no such question, say so in a comment that starts with `// build: `."
+                    f"template's README. {LAST_RESORT.format('build')}"
                 )
             if found := re.search(r"\b(?:patterns|signatures|addresses)::", text):
                 errors.append(f"{name}: reads the generated `{found[0][:-2]}`. Ask for an address by its name instead.")
-            if (folder / "src/patterns.rs").exists() and (found := re.search(r"\b0x(?:00)?[0-9a-f]{2,3}_[0-9a-f]{4}\b", text)):
+            if (folder / "src/patterns.rs").exists() and (
+                found := unexplained(path, r"\b0x(?:00)?[0-9a-f]{2,3}_[0-9a-f]{4}\b", "build")
+            ):
                 errors.append(
-                    f"{name}: `{found[0]}` looks like an address of one build. Add it to tools/addresses.py and use its name. If it "
-                    "is another number, say so in a comment that starts with `// build: `."
+                    f"{name}: `{found}` looks like an address of one build. Add it to tools/addresses.py and use its name. "
+                    f"Write another number in another form, such as `4 * 1024 * 1024`. {LAST_RESORT.format('build')}"
                 )
-        if "VirtualProtect(" in text and "hot::edit" not in text and "// hot: " not in read(path):
+        if "hot::edit" not in text and unexplained(path, r"VirtualProtect\(", "hot"):
             errors.append(
-                f"{name}: changes page protection without `hot::edit`, so a reload cannot undo a write to the game. If the "
-                "page belongs to the mod, say so in a comment that starts with `// hot: `."
+                f"{name}: changes page protection without `hot::edit`, so a reload cannot undo a write to the game. "
+                f"Only a page that belongs to the mod may skip it. {LAST_RESORT.format('hot')}"
             )
-        if re.search(r"thread::(spawn|Builder)|CreateThread\(", text) and not re.search(r"hot::retired|// hot: ", read(path)):
+        if "hot::retired" not in text and unexplained(path, r"thread::(?:spawn|Builder)|CreateThread\(", "hot"):
             errors.append(
-                f"{name}: starts a thread. Return from its loop when `hot::retired()` is true. If it ends by itself "
-                "or belongs to a `restart_only` group, say so in a comment that starts with `// hot: `."
+                f"{name}: starts a thread. Return from its loop when `hot::retired()` is true. Only a "
+                f"thread that ends by itself or belongs to a `restart_only` group may skip that. {LAST_RESORT.format('hot')}"
             )
-        if (found := re.search(SHARED, text)) and "// loom: " not in read(path):
+        if found := unexplained(path, SHARED, "loom"):
             errors.append(
-                f"{name}: `{found[0][1:-1]}` coordinates threads where Loom cannot test it. Move the state and its operations "
-                "to core/src and test them in verification/loom, or say why not in a comment that starts with `// loom: `."
+                f"{name}: `{found[1:-1]}` coordinates threads where Loom cannot test it. Move the state and its operations "
+                f"to core/src and test them in verification/loom. {LAST_RESORT.format('loom')}"
             )
     if not (folder / "src/hot.rs").exists():
         errors.append("src/hot.rs: missing. Copy it from the template, and start the mod with `hot::start`.")

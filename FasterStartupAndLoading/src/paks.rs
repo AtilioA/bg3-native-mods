@@ -459,12 +459,12 @@ unsafe extern "system" fn close(handle: HANDLE) -> BOOL {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{env, fs, os::windows::ffi::OsStrExt, path::Path, process, thread};
     use windows_sys::Win32::Storage::FileSystem::ReadFile;
 
-    fn open(path: &Path) -> HANDLE {
+    pub(crate) fn open(path: &Path) -> HANDLE {
         let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         let share = FILE_SHARE_READ;
         // SAFETY: a null-terminated path.

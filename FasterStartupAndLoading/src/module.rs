@@ -29,12 +29,13 @@
 
 use core::{cell::Cell, mem, ptr, slice};
 use std::sync::{
-    Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
+    Condvar, Mutex, MutexGuard, OnceLock,
     atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
 };
 
 use mod_core::{
     rel32::with_target,
+    shared,
     steps::{Progress, STEP_BANKS},
 };
 
@@ -93,18 +94,15 @@ struct Inside {
 }
 
 fn progress() -> MutexGuard<'static, Progress> {
-    PROGRESS.lock().unwrap_or_else(PoisonError::into_inner)
+    shared::lock(&PROGRESS)
 }
 
 fn wait(ready: impl Fn(&Progress) -> bool) {
-    let waited = CHANGED.wait_while(progress(), |progress| !ready(progress));
-    drop(waited.unwrap_or_else(PoisonError::into_inner));
+    shared::wait(&PROGRESS, &CHANGED, ready);
 }
 
-// loom: one mutex guards all of `Progress`. What matters is which job waits for which, in verification/Overlap.tla.
 fn change(edit: impl FnOnce(&mut Progress)) {
-    edit(&mut progress());
-    CHANGED.notify_all();
+    shared::change(&PROGRESS, &CHANGED, edit);
 }
 
 /// Replaces a whole job, so nothing after the replaced instructions runs. A jump leaves no frame without unwind data.
@@ -288,8 +286,19 @@ unsafe fn load_bank(bank: usize) {
             }
             progress.banks.done = progress.banks.done.wrapping_add(1);
         });
-        AtomicU32::from_ptr(loader.wrapping_add(UNFINISHED) as *mut u32).fetch_sub(1, Ordering::SeqCst);
+        end_job(loader);
     }
+}
+
+/// Lets the game go on to the next step after the last job.
+///
+/// # Safety
+/// `loader` must be the game's loader, with a job that has not ended.
+unsafe fn end_job(loader: usize) {
+    // SAFETY: the game's own counter.
+    let unfinished = unsafe { AtomicU32::from_ptr(loader.wrapping_add(UNFINISHED) as *mut u32) };
+    // loom: the counter is a field of the game's loader, and the game's jobs change it too.
+    unfinished.fetch_sub(1, Ordering::SeqCst);
 }
 
 /// # Safety
@@ -445,7 +454,7 @@ unsafe fn step_2(counted: bool) -> usize {
             change(done);
         }
         if part >= 2 && !counted {
-            unfinished.fetch_sub(1, Ordering::SeqCst);
+            end_job(loader);
         }
     }
     0

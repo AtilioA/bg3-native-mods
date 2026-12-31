@@ -31,7 +31,19 @@ pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
 }
 
 /// Instead of `Sleep`, which gets the milliseconds.
-// untested: only sleeps.
 unsafe extern "system" fn sleep(_: u32) {
     thread::sleep(SLEEP);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sleeps_shorter_than_the_game_asks() {
+        let start = std::time::Instant::now();
+        // SAFETY: only sleeps.
+        unsafe { sleep(60_000) };
+        assert!((SLEEP..Duration::from_secs(30)).contains(&start.elapsed()));
+    }
 }

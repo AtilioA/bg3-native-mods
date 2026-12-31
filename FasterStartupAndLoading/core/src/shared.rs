@@ -1,6 +1,30 @@
 //! State that several threads change without a lock. Loom runs this same file, see `verification/loom`.
 
-use super::sync::atomic::{AtomicI32, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::PoisonError;
+
+use super::sync::{
+    Condvar, Mutex, MutexGuard,
+    atomic::{AtomicI32, AtomicI64, AtomicU64, AtomicUsize, Ordering},
+};
+
+/// Locks the state, also after a panic of another thread.
+pub fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Changes the state and wakes all threads in [`wait`], because each may wait for something else.
+pub fn change<T>(state: &Mutex<T>, changed: &Condvar, edit: impl FnOnce(&mut T)) {
+    edit(&mut lock(state));
+    changed.notify_all();
+}
+
+/// Waits until the state is `ready`. Every edit that can make it so must go through [`change`].
+pub fn wait<T>(state: &Mutex<T>, changed: &Condvar, ready: impl Fn(&T) -> bool) {
+    let mut now = lock(state);
+    while !ready(&now) {
+        now = changed.wait(now).unwrap_or_else(PoisonError::into_inner);
+    }
+}
 
 /// Microseconds per tick while the limit is lifted. Not 0: the limiter then skips measuring time as well, so fades
 /// never end and the load hangs.

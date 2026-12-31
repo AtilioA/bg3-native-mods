@@ -92,6 +92,7 @@ fn osiris_build() -> Option<[u32; 2]> {
         let dos = ptr::read(base.cast::<IMAGE_DOS_HEADER>());
         let headers = base.byte_add(usize::try_from(dos.e_lfanew).ok()?);
         let headers = ptr::read_unaligned(headers.cast::<IMAGE_NT_HEADERS64>());
+        // build: of the compiler, not of the game. What another compiler made is not reused.
         Some([headers.FileHeader.TimeDateStamp, headers.OptionalHeader.SizeOfImage])
     }
 }
@@ -235,7 +236,6 @@ fn in_game_temp(path: &Path) -> bool {
     parts.windows(2).any(|pair| *pair == ["Baldur's Gate 3", "Temp"])
 }
 
-// untested: only gets two paths from game objects for `cached`, which has tests.
 unsafe extern "system" fn compile(story: *const c_void, source: *const c_void, log: *const c_void) -> u8 {
     let function = COMPILE_AT.load(Ordering::Relaxed);
     // SAFETY: the unmodified function of the supported build, with the game's arguments.
@@ -323,6 +323,29 @@ mod tests {
         assert!(load("e", 1, true, false), "a damaged file is not used");
         assert!(!load("e", 1, true, false));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// No `Osiris.dll` is loaded here, so nothing could tell which compiler made a kept story.
+    #[test]
+    fn an_unknown_compiler_always_compiles() {
+        unsafe extern "system" fn game(story: *const c_void, source: *const c_void, log: *const c_void) -> u8 {
+            // SAFETY: the test's own string.
+            assert!(in_game_temp(&unsafe { read_path(source) }));
+            u8::from(!story.is_null() && log == ptr::without_provenance(9))
+        }
+        COMPILE_AT.store(game as *const () as usize, Ordering::Relaxed);
+        let path: Vec<u16> = r"C:\Baldur's Gate 3\Temp\story.div".encode_utf16().collect();
+        let source = (path.as_ptr(), 0_usize, [u32::try_from(path.len()).unwrap(), 63]);
+        let story = [0_usize, 0, 1];
+        // SAFETY: laid out like the game's objects.
+        let result = unsafe {
+            compile(
+                (&raw const story).cast(),
+                (&raw const source).cast(),
+                ptr::without_provenance(9),
+            )
+        };
+        assert_eq!(result, 1);
     }
 
     #[test]

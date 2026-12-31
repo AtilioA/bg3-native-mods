@@ -65,7 +65,6 @@ pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
     Ok(())
 }
 
-// untested: needs the paks that the running game has open. What is done with the noted reads has tests.
 unsafe extern "system" fn read(
     file: HANDLE,
     buffer: *mut u8,
@@ -241,6 +240,33 @@ fn fetch(parts: &Parts) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::in_state;
+
+    #[test]
+    fn notes_reads_of_paks_while_the_game_loads() {
+        let root = env::temp_dir().join(format!("load-speedup-noted-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let (pak, other) = (root.join("x.pak"), root.join("x.txt"));
+        fs::write(&pak, "abcdefgh").unwrap();
+        fs::write(&other, "12345678").unwrap();
+        let (pak, other) = (paks::tests::open(&pak), paks::tests::open(&other));
+        let ask = |file: HANDLE, expected: &[u8]| {
+            let (mut bytes, mut done) = ([0; 3], 0);
+            // SAFETY: an open file and a buffer of that size.
+            let result = unsafe { read(file, bytes.as_mut_ptr(), 3, &raw mut done, core::ptr::null_mut()) };
+            assert_ne!(result, 0);
+            assert_eq!(bytes, expected, "the game gets what it asked for");
+        };
+        let loading = 24;
+        assert!(server_works(loading) && !server_works(RUNNING));
+        STARTED.store(true, Ordering::Relaxed);
+        in_state(RUNNING, || ask(pak, b"abc"));
+        in_state(loading, || {
+            ask(pak, b"def");
+            ask(other, b"123");
+        });
+        assert_eq!(*READS.lock().unwrap(), [(pak as usize, 3, 3)]);
+    }
 
     #[test]
     fn reads_the_same_parts_again() {

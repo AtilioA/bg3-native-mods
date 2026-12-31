@@ -68,3 +68,24 @@ fn closing_twice_leaves_no_user() {
         assert!(users.any());
     });
 }
+
+/// Two threads wait for different things. A wake-up that is lost or goes to the wrong one shows as a deadlock.
+#[test]
+fn every_waiting_thread_sees_its_change() {
+    loom::model(|| {
+        let shared = Arc::new((sync::Mutex::new([false; 2]), sync::Condvar::new()));
+        let waiting = [0, 1].map(|n| {
+            let shared = shared.clone();
+            thread::spawn(move || {
+                wait(&shared.0, &shared.1, |done| done[n]);
+                assert!(lock(&shared.0)[n]);
+            })
+        });
+        for n in [0, 1] {
+            change(&shared.0, &shared.1, |done| done[n] = true);
+        }
+        for thread in waiting {
+            thread.join().unwrap();
+        }
+    });
+}

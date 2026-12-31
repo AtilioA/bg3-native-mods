@@ -67,13 +67,14 @@ type Find = unsafe extern "system" fn(usize, *const View) -> *const Found;
 type Describe = unsafe extern "system" fn(*const Found, *mut Entry) -> *mut Entry;
 type Append = unsafe extern "system" fn(*mut c_void, *const Entry) -> u32;
 
-/// The game's functions, and the pointer to the client, which has a list of installed mods.
+/// The game's functions, the pointer to the client, which has a list of installed mods, and the folder with all saves.
 struct Functions {
     load: Load,
     find: Find,
     describe: Describe,
     append: Append,
     client: usize,
+    profiles: Option<PathBuf>,
 }
 
 static FUNCTIONS: OnceLock<Functions> = OnceLock::new();
@@ -94,6 +95,8 @@ pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
             describe: function!(at(honour.describe) => Describe),
             append: function!(at(honour.append) => Append),
             client: at(build.client),
+            profiles: env::var_os("LOCALAPPDATA")
+                .map(|local| PathBuf::from(local).join("Larian Studios/Baldur's Gate 3/PlayerProfiles")),
         }
     };
     let _ = FUNCTIONS.set(functions);
@@ -152,7 +155,6 @@ unsafe fn has(list: *const List, id: u32) -> bool {
 }
 
 /// Asks the game to load the modules at its start.
-// untested: needs the game's list of modules. Finding the newest save has tests.
 unsafe extern "system" fn load(request: *mut c_void, list: *mut List, reload: u8) -> *mut c_void {
     let Some(game) = FUNCTIONS.get() else {
         // Set before this was installed.
@@ -160,7 +162,7 @@ unsafe extern "system" fn load(request: *mut c_void, list: *mut List, reload: u8
     };
     // SAFETY: the game's arguments, and its functions as it calls them.
     unsafe {
-        if expected()
+        if game.profiles.as_deref().is_some_and(expected)
             && let Some(mods) = follow(game.client).and_then(|client| follow(client.wrapping_add(CLIENT_MODS)))
             && let Some(found) = module(game, mods)
             && !list.is_null()
@@ -177,12 +179,8 @@ unsafe extern "system" fn load(request: *mut c_void, list: *mut List, reload: u8
 }
 
 /// Whether the newest save, and so probably the next one to load, needs the module.
-fn expected() -> bool {
-    let Some(local) = env::var_os("LOCALAPPDATA") else {
-        return false;
-    };
-    let profiles = PathBuf::from(local).join("Larian Studios/Baldur's Gate 3/PlayerProfiles");
-    newest(&profiles).is_some_and(|save| {
+fn expected(profiles: &Path) -> bool {
+    newest(profiles).is_some_and(|save| {
         save::has_honour_rules(&save).unwrap_or_else(|error| {
             crate::log::line(format_args!("honour_module: cannot read the newest save: {error}"));
             save.parent()
@@ -218,6 +216,7 @@ fn entries(folder: &Path) -> impl Iterator<Item = fs::DirEntry> + use<> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::ptr;
     use std::time::{Duration, SystemTime};
 
     #[test]
@@ -247,6 +246,87 @@ mod tests {
             assert!(!has(&raw const one, 7));
             assert!(!has(&raw const none, 7));
         }
+    }
+
+    #[test]
+    fn adds_the_module_once_and_only_for_an_honour_save() {
+        /// Entries that were added, and lists that were loaded.
+        static DONE: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
+        static CLIENT: OnceLock<usize> = OnceLock::new();
+        const ID: u32 = 7;
+        unsafe extern "system" fn find(_: usize, name: *const View) -> *const Found {
+            // SAFETY: the name that the hook asks for.
+            let name = unsafe { slice::from_raw_parts((*name).start, (*name).length as usize) };
+            assert_eq!(name, NAME.as_bytes());
+            let mut place = [0; 16];
+            place[..NAME.len()].copy_from_slice(NAME.as_bytes());
+            let (length, capacity) = (NAME.len().try_into().unwrap(), 15);
+            Box::leak(Box::new(Found {
+                functions: 0,
+                id: ID,
+                guid: [0; 2],
+                name: Text {
+                    place,
+                    length,
+                    capacity,
+                },
+            }))
+        }
+        unsafe extern "system" fn describe(found: *const Found, entry: *mut Entry) -> *mut Entry {
+            // SAFETY: a module, and room for an entry.
+            unsafe {
+                entry.write(Entry {
+                    id: (*found).id,
+                    rest: [0; 0x70],
+                });
+            }
+            entry
+        }
+        unsafe extern "system" fn append(_: *mut c_void, entry: *const Entry) -> u32 {
+            // SAFETY: an entry of `describe`.
+            assert_eq!(unsafe { (*entry).id }, ID);
+            DONE.lock().unwrap().push("added");
+            0
+        }
+        unsafe extern "system" fn load_all(request: *mut c_void, _: *mut List, reload: u8) -> *mut c_void {
+            assert_eq!(reload, 1);
+            DONE.lock().unwrap().push("loaded");
+            request
+        }
+        let profiles = env::temp_dir().join(format!("fsl-honour-load-{}", std::process::id()));
+        let saves = profiles.join("Public/Savegames/Story/save");
+        fs::create_dir_all(&saves).unwrap();
+        let client = Box::leak(Box::new([0_usize; CLIENT_MODS / 8 + 1]));
+        client[CLIENT_MODS / 8] = 1;
+        let _ = FUNCTIONS.set(Functions {
+            load: load_all,
+            find,
+            describe,
+            append,
+            client: ptr::from_ref(CLIENT.get_or_init(|| client.as_ptr() as usize)) as usize,
+            profiles: Some(profiles.clone()),
+        });
+        let ask = |save: &[u8], entries: &[Entry]| {
+            fs::write(saves.join("save.lsv"), save).unwrap();
+            let length = entries.len().try_into().unwrap();
+            let mut list = List {
+                functions: 0,
+                first: entries.as_ptr(),
+                capacity: length,
+                length,
+            };
+            let request = ptr::without_provenance_mut(5);
+            // SAFETY: a valid list, and the test's own functions.
+            assert_eq!(unsafe { load(request, &raw mut list, 1) }, request);
+            mem::take(&mut *DONE.lock().unwrap())
+        };
+        let entry = |id| Entry { id, rest: [0; 0x70] };
+        let honour = save::tests::honour_mode();
+        assert_eq!(ask(&save::tests::custom(false), &[entry(1)]), ["loaded"]);
+        assert_eq!(ask(&honour, &[entry(1)]), ["added", "loaded"]);
+        assert_eq!(ask(&honour, &[entry(1), entry(ID)]), ["loaded"], "already in the list");
+        assert_eq!(ask(b"not a save", &[]), ["loaded"]);
+        fs::remove_dir_all(&profiles).unwrap();
     }
 
     #[test]
