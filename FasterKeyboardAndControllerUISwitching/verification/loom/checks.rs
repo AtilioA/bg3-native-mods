@@ -36,6 +36,7 @@ fn run_batch(cancel_after: usize) -> usize {
     while !batch.is_done() {
         if step == cancel_after {
             batch.cancel();
+            assert!(batch.is_cancelled());
         }
         step += 1;
         while let Some(finished) = batch.receive() {

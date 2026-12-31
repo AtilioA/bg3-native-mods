@@ -180,6 +180,20 @@ pub(crate) const PATTERNS: &[(&str, Pattern)] = &[
         },
     ),
     (
+        "dependency_scan",
+        Pattern {
+            address: Address::At(0),
+            code: "e8 ?? ?? ?? ?? 48 8d 54 24 50 48 8b cf e8 ?? ?? ?? ?? 48 8b 08 48 8b 5c 24 38 48 89 0b",
+        },
+    ),
+    (
+        "dependency_scan",
+        Pattern {
+            address: Address::At(20),
+            code: "4d 8b 4d 38 eb 04 4d 8b 4d 40 4d 8b c5 48 8d 55 00 48 8b cf e8 ?? ?? ?? ??",
+        },
+    ),
+    (
         "restyle_view",
         Pattern {
             address: Address::At(9),

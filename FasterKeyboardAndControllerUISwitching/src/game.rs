@@ -327,7 +327,7 @@ impl Build {
             })
         };
         let build = Self {
-            name: "an unlisted build of the game, found by its code",
+            name: "an unlisted build of the game, found by its code (experimental)",
             timestamp,
             image_size,
             rebuild: ["rebuild 0", "rebuild 1"].map(&mut site),

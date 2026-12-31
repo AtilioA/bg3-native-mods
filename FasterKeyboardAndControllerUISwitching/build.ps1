@@ -23,7 +23,7 @@ function Assert-Markers([string]$Dll, [bool]$Expected) {
     }
 }
 
-$previousBin, $previousExe = $env:BG3_BIN, $env:BG3_EXE
+$previousBin, $previousExe = $env:BG3_BIN, $env:GAME_EXE
 Push-Location $PSScriptRoot
 try {
     python -B tools\check_architecture.py
@@ -34,11 +34,13 @@ try {
         Invoke-Cargo clippy --workspace --all-targets --locked @feature
         Invoke-Cargo test --workspace --locked @feature
     }
+    python -B tools\check_coverage.py
+    if ($LASTEXITCODE -ne 0) { throw 'A hook has neither a test nor a reason' }
     if ((Test-Path "$GameBin\bg3_dx11.exe") -and (Test-Path "$GameBin\bg3.exe")) {
         $env:BG3_BIN = $GameBin
         # One process for each executable, because both map to the same kind of private image.
         foreach ($exe in 'bg3_dx11.exe', 'bg3.exe') {
-            $env:BG3_EXE = $exe
+            $env:GAME_EXE = "$GameBin\$exe"
             foreach ($feature in $features) {
                 Invoke-Cargo test --locked @feature '--' --ignored | Tee-Object -Variable report
                 if (-not ($report -match 'installs_into_the_real_executable \.\.\. ok')) { throw "$exe was not tested" }
@@ -81,6 +83,6 @@ try {
     }
 }
 finally {
-    $env:BG3_BIN, $env:BG3_EXE = $previousBin, $previousExe
+    $env:BG3_BIN, $env:GAME_EXE = $previousBin, $previousExe
     Pop-Location
 }

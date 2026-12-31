@@ -99,14 +99,14 @@ if (Test-Path "$PSScriptRoot\.cargo\config.toml") {
     Copy-Item "$PSScriptRoot\.cargo\config.toml" "$srcStage\.cargo\"
 }
 Write-CleanReadme "$PSScriptRoot\README.md" "$srcStage\README.md"
-Copy-Item "$PSScriptRoot\src\*.rs" "$srcStage\src\"
+Copy-Item "$PSScriptRoot\src\*" "$srcStage\src\" -Recurse
 Copy-Item "$PSScriptRoot\tests\*.rs" "$srcStage\tests\"
 if (Test-Path "$PSScriptRoot\examples\*.rs") {
     Copy-Item "$PSScriptRoot\examples\*.rs" "$srcStage\examples\"
 }
 Copy-Item "$PSScriptRoot\core\Cargo.toml" "$srcStage\core\"
 Copy-Item "$PSScriptRoot\core\src\*.rs" "$srcStage\core\src\"
-Copy-Item "$PSScriptRoot\tools\check_architecture.py", "$PSScriptRoot\tools\add_core.py" "$srcStage\tools\"
+Copy-Item "$PSScriptRoot\tools\check_architecture.py", "$PSScriptRoot\tools\check_coverage.py", "$PSScriptRoot\tools\add_core.py" "$srcStage\tools\"
 foreach ($f in 'Cargo.toml', 'Cargo.lock', 'checks.rs') {
     Copy-Item "$PSScriptRoot\verification\loom\$f" "$srcStage\verification\loom\"
 }

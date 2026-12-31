@@ -1,6 +1,6 @@
 [package]
 name = "mod_core"
-version = "0.0.0"
+version = "0.0.0-faster-keyboard-and-controller-ui-switching"
 edition = "2024"
 publish = false
 

@@ -66,6 +66,7 @@ struct MemStream {
     pos: usize,
 }
 
+// untested: does nothing, for functions that the parser does not call.
 unsafe extern "system" fn stream_noop(_: *mut c_void) {}
 
 unsafe extern "system" fn stream_get_pos(stream: *const MemStream) -> u32 {

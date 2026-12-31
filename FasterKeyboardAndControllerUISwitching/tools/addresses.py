@@ -1,7 +1,7 @@
 """Where bg3_dx11.exe 4.78.54.485 has the code to find, for patterns.py.
 
 Name: the instruction to find, or `target`: what its operand points at. `cover`: the pattern must span these instructions,
-which use offsets the mod relies on. Calls in src/game.rs need no target: it is read from the call.
+which use offsets the mod relies on. `older`: where older builds have other code for it. Calls in src/game.rs need no target: it is read from the call.
 """
 
 
@@ -28,7 +28,8 @@ ADDRESSES = {
     "styles_ready": covering(0x121308E, 0x121308E, 0x1213100),  # GameUI reload flags
     # Also how the caller releases the page.
     "page_check": covering(0x20CD256, 0x20CD256, 0x20CD26C),
-    "dependency_scan": 0x2133520,
+    # Rewritten in 4.73. Both pass one of the two callbacks at +0x38 and +0x40.
+    "dependency_scan": {"at": 0x2133520, "older": {"5407910000729874218": 0x212BE49}},
     "restyle_view": 0x4706101,
     "unsubscribe_styles": 0x47060C9,
     "restore_state": 0x1211BE4,

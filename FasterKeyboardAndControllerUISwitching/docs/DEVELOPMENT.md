@@ -62,7 +62,9 @@ If a switch starts while the first frame of the previous one is still being laid
 
 The GOG executables of the same game version have another link time and size, and everything is at other addresses. `core/src/locate.rs` finds the addresses by the patterns in `src/patterns.rs`. Each pattern must match exactly once, and the UI mod needs all of them. The patterns include the code that uses the offsets in `src/game.rs`, so code with other offsets does not match.
 
-`python tools/patterns.py` writes the patterns from `tools/addresses.py` and both Steam executables. `cargo test -- --ignored` checks that they give the listed addresses.
+The same patterns find the code in 4.71.51.330 and later. Where an older version has different code around a target, `tools/addresses.py` gives its address there under `older`. In 4.69.95.620 and older, `GameUI` fields have other offsets and styles load in another order, so the mod does nothing.
+
+`python tools/patterns.py` writes the patterns from `tools/addresses.py` and both Steam executables. `.\build.ps1 -RequireExe` checks that they give the listed addresses.
 
 ## Supporting a new game version
 
@@ -70,7 +72,7 @@ The GOG executables of the same game version have another link time and size, an
 2. Compare the instructions of the rebuild and update functions with the old version to confirm the `GameUI` offsets.
 3. Add a `Build` to `BUILDS` in `src/game.rs`.
 4. Update `tools/addresses.py` and run `python tools/patterns.py`.
-5. `cargo test -- --ignored` checks the tables against the installed game and installs the mod into a mapped, not running, copy.
+5. `.\build.ps1 -RequireExe` checks the tables against the installed game and installs the mod into a mapped, not running, copy.
 6. To run the optional in-game tests, add the directory containing the `bg3-agent-play` helper `game.py` to `PYTHONPATH`. This helper is not bundled. Run `python tools/session.py SAVE_FOLDER 24 out/shot`, then `python tools/stress.py PID SAVE_FOLDER out/stress` with a few seeds.
 
 ## Where the first switch spends its time

@@ -922,6 +922,7 @@ unsafe fn read_file(provider: *mut c_void, uri: *const c_void) -> Option<Vec<u8>
         }
         virtual_function::<Close>(stream, 0x48)(stream);
         // Streams are counted at +8; the last reference destroys them through +0x20.
+        // loom: the game's own count, released in one step as the game does it.
         let references = AtomicU32::from_ptr(stream.byte_add(8).cast());
         if references.fetch_sub(1, Ordering::AcqRel) == 1 {
             virtual_function::<Close>(stream, 0x20)(stream);
@@ -932,27 +933,31 @@ unsafe fn read_file(provider: *mut c_void, uri: *const c_void) -> Option<Vec<u8>
 
 #[cfg(test)]
 #[allow(clippy::arithmetic_side_effects, reason = "an overflow should fail the test")]
+mod stand_in;
+
+#[cfg(test)]
+#[allow(clippy::arithmetic_side_effects, reason = "an overflow should fail the test")]
 mod tests {
     use super::*;
-    use std::path::Path;
     use windows_sys::Win32::System::LibraryLoader::{DONT_RESOLVE_DLL_REFERENCES, LoadLibraryExW};
 
     /// Maps the real executable without running it and installs the mod into that copy.
     #[test]
-    #[ignore = "needs the game"]
+    #[ignore = "needs GAME_EXE, the path to bg3_dx11.exe or bg3.exe"]
     fn installs_into_the_real_executable() {
-        let bin = std::env::var("BG3_BIN")
-            .unwrap_or_else(|_| r"C:\Program Files (x86)\Steam\steamapps\common\Baldurs Gate 3\bin".into());
-        let path = Path::new(&bin).join(std::env::var("BG3_EXE").unwrap_or_else(|_| "bg3_dx11.exe".into()));
-        let name: Vec<u16> = path.to_str().unwrap().encode_utf16().chain([0]).collect();
+        let path = std::env::var("GAME_EXE").expect("set GAME_EXE");
+        let name: Vec<u16> = path.encode_utf16().chain([0]).collect();
         // SAFETY: maps the image only; its code never runs.
         let base = unsafe { LoadLibraryExW(name.as_ptr(), ptr::null_mut(), DONT_RESOLVE_DLL_REFERENCES) } as usize;
         assert_ne!(base, 0);
         // SAFETY: a mapped image starts with its headers.
-        let build = unsafe { crate::identify(base) }.expect("unknown game version");
+        let build = unsafe { crate::identify(base) }.unwrap_or_else(|error| panic!("{error}"));
         // The patterns must find the same addresses that are listed.
         // SAFETY: a mapped image that stays loaded and does not run.
         let code = unsafe { crate::locate::code_of(base) }.unwrap();
+        for (name, rva) in crate::locate::find(&code, crate::patterns::PATTERNS) {
+            println!("target {name}: {rva:#x}");
+        }
         let located = game::Build::locate(&code, build.timestamp, build.image_size);
         assert_eq!(
             located

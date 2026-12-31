@@ -64,7 +64,7 @@ fn first_install(folder: &std::path::Path) {
 
 #[cfg(feature = "debug-tools")]
 mod live {
-    use core::{ffi::c_void, mem, ptr, slice};
+    use core::{ffi::c_void, mem, ops::Range, ptr, slice};
     use std::{
         ffi::OsString,
         fs,
@@ -83,8 +83,14 @@ mod live {
         System::{
             Diagnostics::Debug::{CONTEXT, CONTEXT_CONTROL_AMD64, FlushInstructionCache, GetThreadContext},
             LibraryLoader::{GetProcAddress, LoadLibraryW},
-            Memory::{MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, VirtualProtect, VirtualQuery},
-            Threading::{GetCurrentProcess, GetCurrentThreadId, GetThreadId, ResumeThread, SuspendThread},
+            Memory::{
+                MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualProtect,
+                VirtualQuery,
+            },
+            Threading::{
+                CreateMutexW, GetCurrentProcess, GetCurrentThreadId, GetThreadId, INFINITE, ReleaseMutex, ResumeThread,
+                SuspendThread, WaitForSingleObject,
+            },
         },
     };
 
@@ -465,7 +471,7 @@ mod live {
         match paused(&ranges, write) {
             Some(true) => Ok(()),
             Some(false) => Err("Windows refused to make the code writable".into()),
-            None => Err("a thread stayed inside the code to change".into()),
+            None => Err("a thread stayed inside the code to change or a hooked call".into()),
         }
     }
 
@@ -484,13 +490,43 @@ mod live {
 
     const MAX_THREADS: usize = 4096;
 
+    /// The right to pause threads. Two mods of one game that paused each other would freeze it for good.
+    struct Turn(HANDLE);
+
+    impl Turn {
+        fn wait() -> Self {
+            let name = format!("Local\\rust-native-mod-reload-{}\0", std::process::id());
+            let name: Vec<u16> = name.encode_utf16().collect();
+            // SAFETY: a null-terminated name, and the mutex that it names.
+            unsafe {
+                let turn = CreateMutexW(ptr::null(), 0, name.as_ptr());
+                assert!(!turn.is_null(), "no mutex for reloads");
+                WaitForSingleObject(turn, INFINITE);
+                Self(turn)
+            }
+        }
+    }
+
+    impl Drop for Turn {
+        fn drop(&mut self) {
+            // SAFETY: `wait` got the mutex on this thread.
+            unsafe {
+                ReleaseMutex(self.0);
+                CloseHandle(self.0);
+            }
+        }
+    }
+
     /// All other threads of the process, suspended until this is dropped.
-    struct Paused(Vec<(u32, HANDLE)>);
+    struct Paused(
+        Vec<(u32, HANDLE)>,
+        #[expect(dead_code, reason = "held until the threads run again")] Turn,
+    );
 
     impl Paused {
         fn all() -> Self {
             const SUSPEND_CONTEXT_QUERY: u32 = 0x0002 | 0x0008 | 0x0040;
-            let mut threads = Self(Vec::with_capacity(MAX_THREADS));
+            let mut threads = Self(Vec::with_capacity(MAX_THREADS), Turn::wait());
             // SAFETY: no arguments.
             let own = unsafe { GetCurrentThreadId() };
             // A running thread can start another one, so repeat until a pass finds nothing new.
@@ -529,15 +565,17 @@ mod live {
             }
         }
 
-        /// No thread executes inside a range or returns into one. A thread at the start of a range is fine.
+        /// No thread executes inside a range or returns into one, or is in a function called at the end of one.
+        /// A thread at the start of a range is fine. The ranges must stay readable.
         fn outside(&self, ranges: &[(usize, usize)]) -> bool {
             #[repr(C, align(16))]
             struct Aligned(CONTEXT);
 
             let inside = |address: usize| {
-                ranges
-                    .iter()
-                    .any(|&(at, len)| address > at && address < at.saturating_add(len))
+                ranges.iter().any(|&(at, len)| {
+                    let end = at.saturating_add(len);
+                    address > at && (address < end || address == end && ends_in_call(at, len))
+                })
             };
             self.0.len() < MAX_THREADS
                 && self.0.iter().all(|&(_, thread)| {
@@ -552,14 +590,9 @@ mod live {
                     if inside(next) {
                         return false;
                     }
-                    let mut region = MEMORY_BASIC_INFORMATION::default();
-                    // SAFETY: a query into a local structure.
-                    if unsafe { VirtualQuery(top as *const c_void, &raw mut region, mem::size_of_val(&region)) } == 0 {
-                        return false;
-                    }
-                    let end = (region.BaseAddress as usize).saturating_add(region.RegionSize);
-                    // SAFETY: committed stack of a suspended thread, from its top to the end of the region.
-                    !(top..end.saturating_sub(7))
+                    let Some(used) = used_stack(top) else { return false };
+                    // SAFETY: readable stack of a suspended thread.
+                    !(used.start..used.end.saturating_sub(7))
                         .step_by(8)
                         .any(|at| inside(unsafe { (at as *const usize).read_volatile() }))
                 })
@@ -576,6 +609,32 @@ mod live {
                 }
             }
         }
+    }
+
+    /// The readable part of a paused thread's stack. The top can be in the guard page below it, or in reserved memory
+    /// under that, if the thread made room and did not use it yet. Reading there would fault and break the stack.
+    fn used_stack(top: usize) -> Option<Range<usize>> {
+        let mut start = top;
+        for _ in 0..3 {
+            let mut region = MEMORY_BASIC_INFORMATION::default();
+            // SAFETY: a query into a local structure.
+            if unsafe { VirtualQuery(start as *const c_void, &raw mut region, mem::size_of_val(&region)) } == 0 {
+                return None;
+            }
+            let end = (region.BaseAddress as usize).saturating_add(region.RegionSize);
+            if region.State == MEM_COMMIT && region.Protect == PAGE_READWRITE {
+                return Some(start..end);
+            }
+            start = end;
+        }
+        None
+    }
+
+    /// Whether a readable range ends in a direct call or a call through a pointer.
+    fn ends_in_call(at: usize, len: usize) -> bool {
+        // SAFETY: the range is readable (caller).
+        let code = unsafe { slice::from_raw_parts(at as *const u8, len) };
+        matches!(code, [.., 0xE8, _, _, _, _] | [.., 0xFF, 0x15, _, _, _, _])
     }
 
     /// Runs `write` while every other thread is paused outside the ranges. `None` if a thread does not leave them.
@@ -648,6 +707,24 @@ mod live {
         }
 
         #[test]
+        fn a_stack_starts_above_its_guard_page() {
+            use windows_sys::Win32::System::Memory::{MEM_RESERVE, PAGE_GUARD, VirtualAlloc};
+
+            const PAGE: usize = 0x1000;
+            // SAFETY: new private memory, laid out like a stack: reserved, guard, used.
+            let base = unsafe {
+                let base = VirtualAlloc(ptr::null(), 3 * PAGE, MEM_RESERVE, PAGE_READWRITE);
+                VirtualAlloc(base.byte_add(PAGE), PAGE, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD);
+                VirtualAlloc(base.byte_add(2 * PAGE), PAGE, MEM_COMMIT, PAGE_READWRITE);
+                base as usize
+            };
+            let end = base + 3 * PAGE;
+            for (top, start) in [(8, 2 * PAGE), (PAGE + 8, 2 * PAGE), (2 * PAGE + 8, 2 * PAGE + 8)] {
+                assert_eq!(used_stack(base + top), Some(base + start..end));
+            }
+        }
+
+        #[test]
         fn swap_changes_all_edits_or_none() {
             let bytes = Box::leak(Box::new([1_u8, 2, 3, 4]));
             let at = bytes.as_ptr() as usize;
@@ -671,7 +748,7 @@ mod live {
         #[test]
         fn waits_for_a_thread_that_returns_into_the_range() {
             // The word stands for a return address on the stack of a thread that is deep in a call.
-            let marked = |address: usize| {
+            let marked = |address: usize, range: &[u8]| {
                 let (ready, wait) = (std::sync::Barrier::new(2), std::sync::Barrier::new(2));
                 thread::scope(|scope| {
                     scope.spawn(|| {
@@ -681,13 +758,28 @@ mod live {
                         std::hint::black_box(&word);
                     });
                     ready.wait();
-                    let free = Paused::all().outside(&[(0x7000_1000, 16)]);
+                    // A stack of another test can hold an old address in the range for a moment.
+                    let free = (0..20).any(|_| {
+                        thread::sleep(Duration::from_millis(1));
+                        Paused::all().outside(&[(range.as_ptr() as usize, range.len())])
+                    });
                     wait.wait();
                     free
                 })
             };
-            assert!(!marked(0x7000_1008));
-            assert!(marked(0x7000_1000));
+            // Leaked, because the test's own stack may hold the address of the range, but not one inside it.
+            let range = |code: &[u8]| -> &'static [u8] { Box::leak(code.into()) };
+            let (jump, call, pointer) = (
+                range(&[0xE9, 0, 0, 0, 0]),
+                range(&[0xE8, 0, 0, 0, 0]),
+                range(&[0xFF, 0x15, 0, 0, 0, 0]),
+            );
+            for code in [jump, call, pointer] {
+                let at = code.as_ptr() as usize;
+                assert!(!marked(at + 2, code));
+                assert!(marked(at, code));
+                assert_eq!(marked(at + code.len(), code), code == jump);
+            }
         }
     }
 }

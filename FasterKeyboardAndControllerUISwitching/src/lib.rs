@@ -14,6 +14,8 @@ macro_rules! function {
 
 pub mod config;
 pub mod doc;
+#[cfg(test)]
+mod fake_game;
 pub mod game;
 mod hooks;
 mod hot;
@@ -56,6 +58,7 @@ static MODULE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 /// # Safety
 /// Only for the Windows loader.
 #[unsafe(no_mangle)]
+// untested: Windows calls it, and it only keeps the module's address.
 pub unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_void) -> BOOL {
     if reason == DLL_PROCESS_ATTACH {
         MODULE.store(module, Ordering::Release);
@@ -68,6 +71,7 @@ pub unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_vo
 /// # Safety
 /// Must run before the game's UI starts.
 #[unsafe(no_mangle)]
+// untested: starts the mod in the game. The executable test runs the installation.
 pub unsafe extern "C" fn Init() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
