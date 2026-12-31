@@ -48,7 +48,7 @@ pub(crate) unsafe fn install(plan: &mut Plan, base: usize) -> Result<(), patch::
 }
 
 #[unsafe(naked)]
-// untested: three instructions that only pass two registers of the game's function on to `grid`.
+// untested: coverage cannot see a naked function. The test of `grid` calls it.
 unsafe extern "system" fn grid_args() {
     core::arch::naked_asm!("mov rcx,rsi","mov rdx,[rbp+0x10]","jmp {}",sym grid);
 }
@@ -113,6 +113,25 @@ unsafe fn extract(mut input: *const u8, mut out: *mut u8, mut count: usize) {
 mod tests {
     use super::*;
 
+    /// Calls the hook as the game's function does: the source is in `rsi`, the target at `[rbp+10h]`.
+    #[unsafe(naked)]
+    unsafe extern "system" fn as_the_game(_: *const u8, _: *const u8) -> u8 {
+        core::arch::naked_asm!(
+            "push rsi",
+            "push rbp",
+            "sub rsp,0x28",
+            "mov rsi,rcx",
+            "mov [rsp+0x20],rdx",
+            "lea rbp,[rsp+0x10]",
+            "call {}",
+            "add rsp,0x28",
+            "pop rbp",
+            "pop rsi",
+            "ret",
+            sym grid_args,
+        );
+    }
+
     #[test]
     fn unaligned_grid_matches_scalar() {
         for n in 0_usize..=100 {
@@ -154,7 +173,7 @@ mod tests {
             from[3] = usize::try_from(size).unwrap();
             let target = [0, 0, to, to.wrapping_add(room.wrapping_mul(2))];
             // SAFETY: laid out like the game's grids.
-            let done = unsafe { grid(from.as_ptr().cast(), target.as_ptr().cast()) };
+            let done = unsafe { as_the_game(from.as_ptr().cast(), target.as_ptr().cast()) };
             let copied = out.iter().take_while(|&&value| value != 7).count();
             assert!(
                 out.iter()
