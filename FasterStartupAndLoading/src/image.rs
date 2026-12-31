@@ -11,8 +11,8 @@ use windows_sys::Win32::System::{
 
 use crate::{Game, game::Build, hot, locate, patch};
 
-/// The oldest supported game version.
-const OLDEST: [u16; 4] = [4, 78, 54, 485];
+/// The oldest game version that this mod was tested on, offline.
+const OLDEST: [u16; 4] = [4, 68, 97, 358];
 
 /// The file version of the executable at `base`, from its version resource.
 ///
@@ -104,7 +104,7 @@ pub(crate) unsafe fn identify(base: usize) -> Option<&'static Build> {
     if let Some(found) = unsafe { version(base) }.filter(|found| *found < OLDEST) {
         let dotted = |parts: [u16; 4]| parts.map(|part| part.to_string()).join(".");
         crate::log::line(format_args!(
-            "game version {} is older than {}, the oldest supported",
+            "game version {} is older than {}, the oldest that this mod was tested on",
             dotted(found),
             dotted(OLDEST)
         ));
