@@ -20,51 +20,48 @@ use std::{
 
 use crate::cache::{self, CacheKey};
 use crate::config::Config;
-use crate::game::{Each, call};
+use crate::game::{Call, Each, at, call};
 use crate::patch::{BytePatch, Plan};
 use crate::zstd::Context;
 use crate::{IDLE, function, hot, log, repack};
 use md5::{Digest as _, Md5};
 
 // Addresses in comments are those of `bg3_dx11.exe`.
-pub(crate) const INNER_LZ4_SITES: Each<[usize; 3]> = Each(
-    [0x2a3_c454, 0x2a3_c4e9, 0x2a3_c5bc],
-    [0x2a3_c367, 0x2a3_c3fc, 0x2a3_c4cc],
-);
+pub(crate) const INNER_LZ4_SITES: [Each; 3] = [at(0x2a3_c454), at(0x2a3_c4e9), at(0x2a3_c5bc)];
 pub(crate) const INNER_LZ4_STOCK: [u8; 4] = [0x45, 0x8d, 0x41, 0x22]; // lea r8d, [r9 + 0x22]
 const INNER_LZ4_FAST: [u8; 4] = [0x45, 0x8d, 0x41, 0x12]; // lea r8d, [r9 + 0x12]
 
-pub(crate) const LSPK_COMPRESS_CALL: Each<usize> = Each(0x413_f71f, 0x417_5caf);
-pub(crate) const COMPRESS_BUFFER_FN: Each<usize> = Each(0x412_c920, 0x416_2eb0);
+pub(crate) const LSPK_COMPRESS_CALL: Each = at(0x413_f71f);
+pub(crate) const COMPRESS_BUFFER_FN: Each = at(0x412_c920);
 
-pub(crate) const PACKAGE_MD5_CALL: Each<usize> = Each(0x0ff_dab0, 0xff_eb20);
-pub(crate) const PACKAGE_MD5_FN: Each<usize> = Each(0x3c9_8020, 0x3c9_8870);
+pub(crate) const PACKAGE_MD5_CALL: Each = at(0x0ff_dab0);
+pub(crate) const PACKAGE_MD5_FN: Each = at(0x3c9_8020);
 
-pub(crate) const VALUES_LZ4F_CALL: Each<usize> = Each(0x40f_dca1, 0x413_40e1);
-pub(crate) const LZ4F_UPDATE_FN: Each<usize> = Each(0x412_c450, 0x416_29e0);
-const GET_TLS_BUF_FN: Each<usize> = Each(0x412_d140, 0x416_36d0);
-const ENSURE_BUF_CAP_FN: Each<usize> = Each(0x412_ce80, 0x416_3410);
+pub(crate) const VALUES_LZ4F_CALL: Each = at(0x40f_dca1);
+pub(crate) const LZ4F_UPDATE_FN: Each = at(0x412_c450);
+const GET_TLS_BUF_FN: Each = at(0x412_d140);
+const ENSURE_BUF_CAP_FN: Each = at(0x412_ce80);
 
-const ATTR_GROW_FN: Each<usize> = Each(0x410_4d90, 0x413_b1d0);
-const NODE_GROW_FN: Each<usize> = Each(0x410_4ed0, 0x413_b310);
-const KEY_GROW_FN: Each<usize> = Each(0x410_5010, 0x413_b450);
-const NAME_FN: Each<usize> = Each(0x410_4740, 0x413_ab80);
-const REQUEST_FN: Each<usize> = Each(0x2a3_93c0, 0x2a3_92d0);
-const JOB_FN: Each<usize> = Each(0x2a3_c1e0, 0x2a3_c0f0);
-const TRANSFER_FN: Each<usize> = Each(0x40e_65f0, 0x411_cba0);
-const ADD_FILE_FN: Each<usize> = Each(0x414_0000, 0x417_6590);
+const ATTR_GROW_FN: Each = at(0x410_4d90);
+const NODE_GROW_FN: Each = at(0x410_4ed0);
+const KEY_GROW_FN: Each = at(0x410_5010);
+const NAME_FN: Each = at(0x410_4740);
+const REQUEST_FN: Each = at(0x2a3_93c0);
+const JOB_FN: Each = at(0x2a3_c1e0);
+const TRANSFER_FN: Each = at(0x40e_65f0);
+const ADD_FILE_FN: Each = at(0x414_0000);
 
-pub(crate) const GROW_SITES: [Each<(usize, usize)>; 4] = [
-    call(0x40f_ba32, 0x413_1e72, ATTR_GROW_FN),
-    call(0x40f_f96b, 0x413_5dab, NODE_GROW_FN),
-    call(0x40f_fc98, 0x413_60d8, NODE_GROW_FN),
-    call(0x40f_fd0b, 0x413_614b, KEY_GROW_FN),
+pub(crate) const GROW_SITES: [Call; 4] = [
+    call(0x40f_ba32, ATTR_GROW_FN),
+    call(0x40f_f96b, NODE_GROW_FN),
+    call(0x40f_fc98, NODE_GROW_FN),
+    call(0x40f_fd0b, KEY_GROW_FN),
 ];
-pub(crate) const NAME_SITE: Each<(usize, usize)> = call(0x40f_b9d9, 0x413_1e19, NAME_FN);
-pub(crate) const REQUEST_SITE: Each<(usize, usize)> = call(0x426_692c, 0x429_d19c, REQUEST_FN);
-pub(crate) const JOB_SITE: Each<(usize, usize)> = call(0x2a3_d1c9, 0x2a3_d0d9, JOB_FN);
-pub(crate) const TRANSFER_SITE: Each<(usize, usize)> = call(0x2a3_cce6, 0x2a3_cbf6, TRANSFER_FN);
-pub(crate) const ADD_FILE_SITE: Each<(usize, usize)> = call(0x2a3_c7e3, 0x2a3_c6f3, ADD_FILE_FN);
+pub(crate) const NAME_SITE: Call = call(0x40f_b9d9, NAME_FN);
+pub(crate) const REQUEST_SITE: Call = call(0x426_692c, REQUEST_FN);
+pub(crate) const JOB_SITE: Call = call(0x2a3_d1c9, JOB_FN);
+pub(crate) const TRANSFER_SITE: Call = call(0x2a3_cce6, TRANSFER_FN);
+pub(crate) const ADD_FILE_SITE: Call = call(0x2a3_c7e3, ADD_FILE_FN);
 
 /// Skip our Zstd context for small files (`meta.lsf`, `SaveInfo.json`, etc.) where stock is already instant.
 const MIN_MT_BYTES: usize = 32 * 1024;
@@ -107,7 +104,7 @@ static MULTI: Mutex<Option<Context>> = Mutex::new(None);
 pub(crate) fn install(plan: &mut Plan, base: usize, cfg: Config) {
     GAME.store(base, Ordering::Release);
     let _ = ACTIVE_CFG.set(cfg);
-    let patches = INNER_LZ4_SITES.get().map(|site| BytePatch {
+    let patches = INNER_LZ4_SITES.map(Each::get).map(|site| BytePatch {
         at: base.wrapping_add(site),
         expected: &INNER_LZ4_STOCK,
         replacement: &INNER_LZ4_FAST,

@@ -16,15 +16,15 @@ use mod_core::address::{call_target, chunk_count};
 use mod_core::membership_table::{KIND_ORDINARY, KIND_OVERRIDE, KIND_SPARSE, SERIALIZERS, SerializerEntry};
 
 use crate::function;
-use crate::game::Each;
+use crate::game::{Each, at, component};
 use crate::patch::{self, BytePatch, Plan};
 
 /// Sole caller of `0x3f96f80` (`ecs_clone`).
-const CLONE_CALL_SITE: Each<usize> = Each(0x2a3_bb71, 0x2a3_ba81);
-const CLONE_FN: Each<usize> = Each(0x3f9_6f80, 0x3f9_a3a0);
+const CLONE_CALL_SITE: Each = at(0x2a3_bb71);
+const CLONE_FN: Each = at(0x3f9_6f80);
 
 /// Native `ls::BitSet::Resize` (`0x411a3e0`), 14-byte position-independent prologue.
-const BITSET_RESIZE_FN: Each<usize> = Each(0x411_a3e0, 0x415_0880);
+const BITSET_RESIZE_FN: Each = at(0x411_a3e0);
 const BITSET_RESIZE_PROLOGUE: [u8; 14] = [
     0x40, 0x53, // push rbx
     0x57, // push rdi
@@ -35,18 +35,24 @@ const BITSET_RESIZE_PROLOGUE: [u8; 14] = [
 ];
 
 /// Native ECS lookup helpers invoked by the transposed path.
-const ENTITY_LOOKUP_FN: Each<usize> = Each(0x400_9d30, 0x400_d150);
-const OVERRIDE_LOOKUP_FN: Each<usize> = Each(0x400_cc70, 0x401_0090);
-const SPARSE_MAP_LOOKUP_FN: Each<usize> = Each(0x05e_14f0, 0x5e_2460);
-const SPARSE_SET_CONTAINS_FN: Each<usize> = Each(0x078_3b30, 0x78_4bd0);
+const ENTITY_LOOKUP_FN: Each = at(0x400_9d30);
+const OVERRIDE_LOOKUP_FN: Each = at(0x400_cc70);
+const SPARSE_MAP_LOOKUP_FN: Each = at(0x05e_14f0);
+const SPARSE_SET_CONTAINS_FN: Each = at(0x078_3b30);
 
-/// How far the serializers and the component IDs moved from the addresses in `SERIALIZERS`, the same for all 513.
-const SERIALIZER_SHIFT: Each<isize> = Each(0, -0xf0);
-const COMPONENT_SHIFT: Each<usize> = Each(0, 0x28_97b0);
+/// The first of `SERIALIZERS`. All moved by the same distance, which `tools/find_addresses.py` checks.
+const FIRST_SERIALIZER: Each = at(0x252_c65d);
+const _: () = assert!(SERIALIZERS[0].ret_rva == 0x252_c65d);
+
+/// Add an address from `SERIALIZERS` to get the one in this process.
+fn serializer_base(base: usize) -> usize {
+    let first = const { SERIALIZERS[0].ret_rva as usize };
+    base.wrapping_add(FIRST_SERIALIZER.get()).wrapping_sub(first)
+}
 
 /// Shared vtable slots for the 513 verified component serializers.
-const SERIALIZER_DTOR_RVA: Each<usize> = Each(0x268_e020, 0x268_df30);
-const SERIALIZER_CLEANUP_RVA: Each<usize> = Each(0x252_c5c0, 0x252_c4d0);
+const SERIALIZER_DTOR_RVA: Each = at(0x268_e020);
+const SERIALIZER_CLEANUP_RVA: Each = at(0x252_c5c0);
 
 /// Override-map layout inside `override_mgr`: two layer tables of `0x880` `0x80`-byte maps.
 const OVERRIDE_LAYER1_MASK_OFF: usize = 0x120;
@@ -635,7 +641,7 @@ pub(crate) unsafe fn install(plan: &mut Plan, base: usize) -> Result<(), patch::
 
     // Verify all 513 serializer call-resize sites and `je L_popcnt` continuations.
     let mut prev_ret = 0_u32;
-    let serializers = base.wrapping_add_signed(SERIALIZER_SHIFT.get());
+    let serializers = serializer_base(base);
     let resize_addr = base.wrapping_add(BITSET_RESIZE_FN.get());
     for entry in &SERIALIZERS {
         if entry.ret_rva <= prev_ret {
@@ -831,10 +837,10 @@ unsafe fn bitset_words_mut(bs: &mut NativeBitSet, expected_bits: usize) -> Optio
 }
 
 #[inline]
-fn lookup_serializer(serializers: usize, ret_addr: usize) -> Option<SerializerEntry> {
+fn lookup_serializer(serializers: usize, ret_addr: usize) -> Option<(SerializerEntry, Each)> {
     let ret_rva = u32::try_from(ret_addr.checked_sub(serializers)?).ok()?;
     let idx = SERIALIZERS.binary_search_by_key(&ret_rva, |e| e.ret_rva).ok()?;
-    SERIALIZERS.get(idx).copied()
+    Some((*SERIALIZERS.get(idx)?, component(idx)?))
 }
 
 #[expect(
@@ -842,17 +848,14 @@ fn lookup_serializer(serializers: usize, ret_addr: usize) -> Option<SerializerEn
     reason = "one arm per serializer family, with the layout each relies on"
 )]
 unsafe fn try_fill_transposed(base: usize, bitset: *mut NativeBitSet, count: i32, ret_addr: usize) -> Option<usize> {
-    let serializers = base.wrapping_add_signed(SERIALIZER_SHIFT.get());
-    let entry = lookup_serializer(serializers, ret_addr)?;
+    let serializers = serializer_base(base);
+    let (entry, component) = lookup_serializer(serializers, ret_addr)?;
     let expected = usize::try_from(count).ok()?;
     if expected == 0 || bitset.is_null() {
         return None;
     }
-    // SAFETY: `entry.comp_rva` is the pinned `u16` component-ID global inside the game image.
-    let raw_comp_id = unsafe {
-        let components = base.wrapping_add(COMPONENT_SHIFT.get());
-        (components.wrapping_add(entry.comp_rva as usize) as *const u16).read_unaligned()
-    };
+    // SAFETY: the `u16` component ID that this serializer uses, in the game's image.
+    let raw_comp_id = unsafe { (base.wrapping_add(component.get()) as *const u16).read_unaligned() };
     let comp_bit = usize::from(raw_comp_id & 0x7fff);
     if comp_bit >= MAX_COMPONENT_BIT {
         return None;

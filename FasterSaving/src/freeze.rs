@@ -18,84 +18,78 @@ use mod_core::{
 
 use crate::{
     IDLE, function,
-    game::Each,
+    game::{Call, Code, Each, at, call},
     hot, log,
     patch::{self, BytePatch, JUMP, Plan},
 };
 
 /// Client `ecl::GameStateSave` fade-in `0.4f` (`mov qword ptr [rbp-0x34], 0x3ecccccd`).
-pub(crate) const FADE_IN_SITE: Each<usize> = Each(0x425_34f5, 0x428_9d65);
+pub(crate) const FADE_IN_SITE: Each = at(0x425_34f5);
 pub(crate) const FADE_IN_STOCK: [u8; 8] = [0x48, 0xc7, 0x45, 0xcc, 0xcd, 0xcc, 0xcc, 0x3e];
 const FADE_IN_FAST: [u8; 8] = [0x48, 0xc7, 0x45, 0xcc, 0x6f, 0x12, 0x83, 0x3a]; // 0.001f
 
 /// Client `ecl::GameStateSave` fade-out `0.4f` (`mov qword ptr [rsp+0x30], 0x3ecccccd`).
-pub(crate) const FADE_OUT_SITE: Each<usize> = Each(0x425_300f, 0x428_987f);
+pub(crate) const FADE_OUT_SITE: Each = at(0x425_300f);
 pub(crate) const FADE_OUT_STOCK: [u8; 9] = [0x48, 0xc7, 0x44, 0x24, 0x30, 0xcd, 0xcc, 0xcc, 0x3e];
 const FADE_OUT_FAST: [u8; 9] = [0x48, 0xc7, 0x44, 0x24, 0x30, 0x6f, 0x12, 0x83, 0x3a]; // 0.001f
 
 /// `call 0x2b27cc0` (`snapshot_2B27CC0`) inside `esv::SaveSystem::Update` (`0x2b26630`).
-pub(crate) const SNAPSHOT_SITE: Each<(usize, usize)> = Each((0x2b2_6b6a, 0x2b2_7cc0), (0x2b2_6a7a, 0x2b2_7bd0));
+pub(crate) const SNAPSHOT_SITE: Call = call(0x2b2_6b6a, at(0x2b2_7cc0));
 /// `call qword ptr [rip + 0x279fcdf]` (`COsiris::Save`) inside `StorySave_2AABA50` (inline branch).
-pub(crate) const OSIRIS_SAVE_IAT_SITE: Each<usize> = Each(0x2aa_bcf3, 0x2aa_bc03);
-pub(crate) const OSIRIS_SAVE_IAT_STOCK: Each<[u8; 6]> = Each(
-    [0xff, 0x15, 0xdf, 0xfc, 0x79, 0x02],
-    [0xff, 0x15, 0xc7, 0x6d, 0x7b, 0x02],
-);
+pub(crate) const OSIRIS_SAVE_IAT_SITE: Each = at(0x2aa_bcf3);
+pub(crate) const OSIRIS_SAVE_IAT_STOCK: Code<6> = Code {
+    at: OSIRIS_SAVE_IAT_SITE,
+    bytes: [0xff, 0x15, 0, 0, 0, 0],
+    operands: &[(2, OSIRIS_SAVE_IAT)],
+};
 /// `call qword ptr [rip + 0x1a2a84d]` (`COsiris::Save`) inside `StorySave` helper (hot file branch).
-pub(crate) const OSIRIS_SAVE_IAT_SITE2: Each<usize> = Each(0x382_1185, 0x382_10b5);
-pub(crate) const OSIRIS_SAVE_IAT_STOCK2: Each<[u8; 6]> = Each(
-    [0xff, 0x15, 0x4d, 0xa8, 0xa2, 0x01],
-    [0xff, 0x15, 0x15, 0x19, 0xa4, 0x01],
-);
+pub(crate) const OSIRIS_SAVE_IAT_SITE2: Each = at(0x382_1185);
+pub(crate) const OSIRIS_SAVE_IAT_STOCK2: Code<6> = Code {
+    at: OSIRIS_SAVE_IAT_SITE2,
+    bytes: [0xff, 0x15, 0, 0, 0, 0],
+    operands: &[(2, OSIRIS_SAVE_IAT)],
+};
 /// `call 0x2b26630` inside `esv::SaveSystem` tick handler (`0x238bc40`).
-pub(crate) const SAVE_UPDATE_SITE: Each<(usize, usize)> = Each((0x238_bcae, 0x2b2_6630), (0x238_bbbe, 0x2b2_6540));
+pub(crate) const SAVE_UPDATE_SITE: Call = call(0x238_bcae, at(0x2b2_6630));
 /// `call 0x2b2c510` at the end of State 1 (immediately before setting `[r14+0xe4] = 2`).
-pub(crate) const STATE1_EMIT_SITE: Each<(usize, usize)> = Each((0x2b2_7077, 0x2b2_c510), (0x2b2_6f87, 0x2b2_c420));
-pub(crate) const STORY_SITE: Each<(usize, usize)> = Each((0x2b2_8af2, 0x2aa_ba50), (0x2b2_8a02, 0x2aa_b960));
-pub(crate) const OSIRIS_SAVE_IAT: Each<usize> = Each(0x524_b9d8, 0x526_29d0);
-const FILE_VTABLE: Each<usize> = Each(0x587_6dc8, 0x588_b958);
+pub(crate) const STATE1_EMIT_SITE: Call = call(0x2b2_7077, at(0x2b2_c510));
+pub(crate) const STORY_SITE: Call = call(0x2b2_8af2, at(0x2aa_ba50));
+pub(crate) const OSIRIS_SAVE_IAT: Each = at(0x524_b9d8);
+const FILE_VTABLE: Each = at(0x587_6dc8);
 /// Its `Write`.
-const FILE_WRITE_FN: Each<usize> = Each(0x381_e1c0, 0x381_e0f0);
-const INLINE_VTABLE: Each<usize> = Each(0x587_6de8, 0x588_b978);
-pub(crate) const STORY_VIEW_SITE: Each<usize> = Each(0x382_11a8, 0x382_10d8);
+const FILE_WRITE_FN: Each = at(0x381_e1c0);
+const INLINE_VTABLE: Each = at(0x587_6de8);
+pub(crate) const STORY_VIEW_SITE: Each = at(0x382_11a8);
 pub(crate) const STORY_VIEW_STOCK: [u8; 12] = [0x48, 0x8b, 0x75, 0x20, 0x48, 0x8b, 0x55, 8, 0x48, 3, 0x55, 0x18];
-pub(crate) const STORY_WRITE_SITE: Each<usize> = Each(0x382_11e3, 0x382_1113);
-pub(crate) const STORY_WRITE_STOCK: Each<[u8; 25]> = Each(
-    [
-        0x4c, 0x8b, 0xc6, 0x48, 0x8b, 0xcf, 0xe8, 0x42, 0x54, 0x96, 0x00, 0x48, 0x8b, 0xf0, 0x4c, 0x89, 0x27, 0x48,
-        0x3b, 0x75, 0x20, 0x40, 0x0f, 0x94, 0xc6,
+pub(crate) const STORY_WRITE_SITE: Each = at(0x382_11e3);
+pub(crate) const STORY_WRITE_STOCK: Code<25> = Code {
+    at: STORY_WRITE_SITE,
+    bytes: [
+        0x4c, 0x8b, 0xc6, 0x48, 0x8b, 0xcf, 0xe8, 0, 0, 0, 0, 0x48, 0x8b, 0xf0, 0x4c, 0x89, 0x27, 0x48, 0x3b, 0x75,
+        0x20, 0x40, 0x0f, 0x94, 0xc6,
     ],
-    [
-        0x4c, 0x8b, 0xc6, 0x48, 0x8b, 0xcf, 0xe8, 0x32, 0xba, 0x99, 0x00, 0x48, 0x8b, 0xf0, 0x4c, 0x89, 0x27, 0x48,
-        0x3b, 0x75, 0x20, 0x40, 0x0f, 0x94, 0xc6,
-    ],
-);
+    operands: &[(7, at(0x418_6630))],
+};
 
 /// Character prepass `mov rdx,[rcx+0x20]; mov rcx,[rcx+0x28]; call 0x107d740` (13 bytes).
-pub(crate) const CHAR_PREPASS_SKIP_SITE: Each<usize> = Each(0x35e_7950, 0x35e_7880);
-pub(crate) const CHAR_PREPASS_STOCK: Each<[u8; 13]> = Each(
-    [
-        0x48, 0x8b, 0x51, 0x20, 0x48, 0x8b, 0x49, 0x28, 0xe8, 0xe3, 0x5d, 0xa9, 0xfd,
-    ],
-    [
-        0x48, 0x8b, 0x51, 0x20, 0x48, 0x8b, 0x49, 0x28, 0xe8, 0x23, 0x6f, 0xa9, 0xfd,
-    ],
-);
-const CHAR_PREPASS_NULL_FS: Each<usize> = Each(0x35e_7a0f, 0x35e_793f);
+pub(crate) const CHAR_PREPASS_SKIP_SITE: Each = at(0x35e_7950);
+pub(crate) const CHAR_PREPASS_STOCK: Code<13> = Code {
+    at: CHAR_PREPASS_SKIP_SITE,
+    bytes: [0x48, 0x8b, 0x51, 0x20, 0x48, 0x8b, 0x49, 0x28, 0xe8, 0, 0, 0, 0],
+    operands: &[(9, at(0x107_d740))],
+};
+const CHAR_PREPASS_NULL_FS: Each = at(0x35e_7a0f);
 
 /// Item prepass `mov rdx,[rcx+0x20]; mov rcx,[rcx+0x28]; call 0x107d740` (13 bytes).
-pub(crate) const ITEM_PREPASS_SKIP_SITE: Each<usize> = Each(0x30b_fb2a, 0x30b_fa9a);
-pub(crate) const ITEM_PREPASS_STOCK: Each<[u8; 13]> = Each(
-    [
-        0x48, 0x8b, 0x51, 0x20, 0x48, 0x8b, 0x49, 0x28, 0xe8, 0x09, 0xdc, 0xfb, 0xfd,
-    ],
-    [
-        0x48, 0x8b, 0x51, 0x20, 0x48, 0x8b, 0x49, 0x28, 0xe8, 0x09, 0xed, 0xfb, 0xfd,
-    ],
-);
-const ITEM_PREPASS_NULL_FS: Each<usize> = Each(0x30b_fbe9, 0x30b_fb59);
+pub(crate) const ITEM_PREPASS_SKIP_SITE: Each = at(0x30b_fb2a);
+pub(crate) const ITEM_PREPASS_STOCK: Code<13> = Code {
+    at: ITEM_PREPASS_SKIP_SITE,
+    bytes: [0x48, 0x8b, 0x51, 0x20, 0x48, 0x8b, 0x49, 0x28, 0xe8, 0, 0, 0, 0],
+    operands: &[(9, at(0x107_d740))],
+};
+const ITEM_PREPASS_NULL_FS: Each = at(0x30b_fbe9);
 
-const G_STORY_MGR_RVA: Each<usize> = Each(0x603_d2d8, 0x62c_6a00);
+const G_STORY_MGR_RVA: Each = at(0x603_d2d8);
 const OSI_SMARTBUF_CTOR: usize = 0x33c90;
 const OSI_SMARTBUF_DTOR: usize = 0x33c30;
 pub(crate) const OSI_SAVE_FN: usize = 0x447c0;

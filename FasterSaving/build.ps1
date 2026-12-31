@@ -41,9 +41,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'A hook has neither a test nor a reason' }
 
     if ($GameExe) {
-        if (Test-Path tools\compare_executables.py) {
-            python -B tools\compare_executables.py (Split-Path $GameExe)
-            if ($LASTEXITCODE -ne 0) { throw 'The two executables do not match the addresses in src' }
+        if (Test-Path tools\find_addresses.py) {
+            python -B tools\find_addresses.py (Split-Path $GameExe)
+            if ($LASTEXITCODE -ne 0) { throw 'The executables do not match src\addresses.rs' }
         }
         foreach ($exe in 'bg3_dx11.exe', 'bg3.exe') {
             $env:GAME_EXE = (Resolve-Path -LiteralPath (Join-Path (Split-Path $GameExe) $exe)).Path

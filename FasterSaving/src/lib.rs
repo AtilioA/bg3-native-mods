@@ -1,5 +1,6 @@
 //! Faster, smaller, vanilla-readable Baldur's Gate 3 save game DLL mod.
 
+mod addresses;
 mod cache;
 mod config;
 #[cfg(test)]
@@ -129,7 +130,7 @@ pub extern "C" fn Init() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::Each;
+    use crate::game::{Code, Each, at, call};
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::LibraryLoader::{DONT_RESOLVE_DLL_REFERENCES, LoadLibraryExW};
 
@@ -155,13 +156,13 @@ mod tests {
         // SAFETY: `base` is a mapped 64-bit PE image.
         unsafe { game::select(base) }.unwrap();
 
-        for rva in save::INNER_LZ4_SITES.get() {
+        for rva in save::INNER_LZ4_SITES.map(Each::get) {
             // SAFETY: `base + rva` is inside the mapped `.text` section of `bg3_dx11.exe`.
             let actual = unsafe { core::slice::from_raw_parts((base + rva) as *const u8, save::INNER_LZ4_STOCK.len()) };
             assert_eq!(actual, save::INNER_LZ4_STOCK, "mismatch at {rva:#x}");
         }
 
-        for (site, target) in save::GROW_SITES.map(Each::get).into_iter().chain([
+        for (site, target) in save::GROW_SITES.map(game::Call::get).into_iter().chain([
             (save::LSPK_COMPRESS_CALL.get(), save::COMPRESS_BUFFER_FN.get()),
             (save::PACKAGE_MD5_CALL.get(), save::PACKAGE_MD5_FN.get()),
             (save::VALUES_LZ4F_CALL.get(), save::LZ4F_UPDATE_FN.get()),
@@ -175,10 +176,10 @@ mod tests {
             freeze::STATE1_EMIT_SITE.get(),
             snapshot::LSMF_PACK_SITE.get(),
             freeze::STORY_SITE.get(),
-            Each((0x382_1152, 0x412_51a0), (0x382_1082, 0x415_b7b0)).get(), // construct the empty binary view
-            Each((0x382_11a2, 0x411_c870), (0x382_10d2, 0x415_2d10)).get(), // open the original path
-            Each((0x382_1261, 0x05f_0650), (0x382_1191, 0x05f_1670)).get(), // destroy only owning descriptors
-            Each((0x2b2_858d, 0x308_0d80), (0x2b2_849d, 0x308_0be0)).get(),
+            call(0x382_1152, at(0x412_51a0)).get(), // construct the empty binary view
+            call(0x382_11a2, at(0x411_c870)).get(), // open the original path
+            call(0x382_1261, at(0x05f_0650)).get(), // destroy only owning descriptors
+            call(0x2b2_858d, at(0x308_0d80)).get(),
             snapshot::STEP2_SITE.get(),
             snapshot::PREPASS_SITE.get(),
         ]) {
@@ -260,6 +261,12 @@ mod tests {
     }
 
     fn verify_snapshot_sites(base: usize) {
+        const FILE_VTABLE: Code<11> = Code {
+            at: at(0x382_1114),
+            bytes: [0x48, 0x8d, 5, 0, 0, 0, 0, 0x48, 0x89, 0x45, 0xb0],
+            operands: &[(3, at(0x587_6dc8))],
+        };
+        let file_vtable = FILE_VTABLE.get();
         for (rva, expected) in [
             (snapshot::ECS_SLAB_SITE.get(), snapshot::ECS_SLAB_STOCK.as_slice()),
             (
@@ -274,23 +281,16 @@ mod tests {
                 snapshot::LEVEL_PAIR_SITE.get(),
                 snapshot::LEVEL_PAIR_STOCK.get().as_slice(),
             ),
+            (at(0x382_1114).get(), file_vtable.as_slice()),
             (
-                Each(0x382_1114, 0x382_1044).get(),
-                Each(
-                    &[0x48, 0x8d, 5, 0xad, 0x5c, 5, 2, 0x48, 0x89, 0x45, 0xb0][..],
-                    &[0x48, 0x8d, 5, 0x0d, 0xa9, 6, 2, 0x48, 0x89, 0x45, 0xb0],
-                )
-                .get(),
-            ),
-            (
-                Each(0x412_51fc, 0x415_b80c).get(),
+                at(0x412_51fc).get(),
                 &[
                     0x48, 0x8b, 0x41, 8, 0x48, 0x89, 0x41, 0x38, 0x48, 0x89, 0x69, 0x40, 0x48, 0x89, 0x69, 0x48, 0x48,
                     0x89, 0x69, 0x50,
                 ][..],
             ),
             (
-                Each(0x05f_065a, 0x05f_167a).get(),
+                at(0x05f_065a).get(),
                 &[
                     0x80, 0x79, 0x18, 1, 0x48, 0x8b, 0xf9, 0x75, 0x14, 0x48, 0x8b, 0x59, 0x20,
                 ][..],

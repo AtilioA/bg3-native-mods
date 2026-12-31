@@ -28,7 +28,9 @@ LINTS = {
 }
 BANNED = {"windows_sys::Win32::System::Memory::VirtualProtect", "std::mem::transmute"}
 SAFE = ("config.rs", "log.rs")
-GENERATED = ("patterns.rs", "signatures.rs")
+GENERATED = ("patterns.rs", "signatures.rs", "addresses.rs")
+# Only these know that there is more than one build of the game.
+BUILDS = ("lib.rs", "game.rs", "image.rs", "locate.rs", "hot.rs")
 FORBID = "#![forbid(unsafe_code)]"
 TEST_MODULE = r"#\[cfg\(test\)\]\s*(?:#\[[^\n]*\]\s*)*mod "
 # Steps in which threads depend on each other. A plain `fetch_add` counter or a lock around one map does not.
@@ -61,6 +63,20 @@ def dll_errors(folder: Path, keep: dict[str, str]) -> list[str]:
                 f"{name}: uses neither the game, Windows nor other modules. Move it to core/src (`python tools/add_core.py` "
                 "creates that crate), or give a reason in `keep-in-dll`; see the top of tools/check_architecture.py."
             )
+        if path.name not in BUILDS and "// build: " not in read(path):
+            if found := re.search(r"\b(?:SUPPORTED_BUILD|BUILDS|TimeDateStamp|timestamp)\b", text):
+                errors.append(
+                    f"{name}: `{found[0]}` asks which game build runs. Hooks must work the same in all of them: put what differs "
+                    "in tools/addresses.py under one name, or read it from the game's code. See \"Support more game builds\" in the "
+                    "template's README. If it is no such question, say so in a comment that starts with `// build: `."
+                )
+            if found := re.search(r"\b(?:patterns|signatures|addresses)::", text):
+                errors.append(f"{name}: reads the generated `{found[0][:-2]}`. Ask for an address by its name instead.")
+            if (folder / "src/patterns.rs").exists() and (found := re.search(r"\b0x(?:00)?[0-9a-f]{2,3}_[0-9a-f]{4}\b", text)):
+                errors.append(
+                    f"{name}: `{found[0]}` looks like an address of one build. Add it to tools/addresses.py and use its name. If it "
+                    "is another number, say so in a comment that starts with `// build: `."
+                )
         if "VirtualProtect(" in text and "hot::edit" not in text and "// hot: " not in read(path):
             errors.append(
                 f"{name}: changes page protection without `hot::edit`, so a reload cannot undo a write to the game. If the "

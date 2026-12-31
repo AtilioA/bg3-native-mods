@@ -7,13 +7,13 @@ use core::arch::x86_64::{
 use mod_core::address::{CALL, call_target};
 
 use crate::{
-    game::{Each, call},
+    game::{Call, Each, at, call},
     patch::{self, BytePatch, Plan},
 };
 
-const GRID: Each<usize> = Each(0xe4_bcd1, 0xe4_cd71);
+const GRID: Each = at(0xe4_bcd1);
 /// The only call of the function around it.
-const GRID_CALL: Each<(usize, usize)> = call(0x2b2_8563, 0x2b2_8473, Each(0xe4_bad0, 0xe4_cb70));
+const GRID_CALL: Call = call(0x2b2_8563, at(0xe4_bad0));
 const GRID_TEST: [u8; 15] = [
     0x8b, 0x46, 0x18, 0x0f, 0xaf, 0x46, 0x1c, 0x85, 0xc0, 0x7e, 0x33, 0x0f, 0x1f, 0x40, 0,
 ];

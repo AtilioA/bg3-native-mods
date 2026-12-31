@@ -2,7 +2,7 @@
 
 use crate::{
     function,
-    game::{self, Each},
+    game::{self, Each, at},
     log,
     patch::{self, ABS_JUMP, BytePatch, Plan},
 };
@@ -17,7 +17,7 @@ pub(crate) const BUILD: (u32, u32) = (0x683d_959f, 0x9e000);
 const FLUSH: usize = 0x32e80;
 const STRING: usize = 0x34230;
 const UINT: usize = 0x34350;
-const THRESHOLD: Each<usize> = Each(0x2aa_bccc, 0x2aa_bbdc);
+const THRESHOLD: Each = at(0x2aa_bccc);
 const STRING_CODE: &[u8] = &[
     0x48, 0x89, 0x5c, 0x24, 8, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xec, 0x20,
 ];

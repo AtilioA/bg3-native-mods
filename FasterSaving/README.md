@@ -1,7 +1,10 @@
 # FasterSaving
 
 Shortens the freeze and the wait when you save in Baldur's Gate 3 for Windows x64
-(Steam, 4.78.54.485, DX11 and Vulkan). It stays inactive in other builds. Saves stay readable without the mod.
+(Steam, 4.78.54.485, DX11 and Vulkan). Saves stay readable without the mod.
+
+**Experimental:** 4.76.31.656, 4.73.98.727, 4.72.9.685 and 4.71.51.330 from Steam. All code that the mod uses is the same there,
+but nobody has saved a game with it. The mod stays inactive in all other builds.
 
 Use a native mod loader that calls `Init()`. Copy `FasterSaving.dll` and `FasterSaving.ini`
 to `Baldurs Gate 3/bin/NativeMods`. Restart the game after you change a setting. Remove both

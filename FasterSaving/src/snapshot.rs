@@ -1,7 +1,7 @@
 //! Snapshot speedups: larger save arenas, level packing on a second thread and a cache of parent checks.
 use crate::{
     function,
-    game::{Each, call},
+    game::{Call, Code, Each, at, call},
     membership,
     patch::{self, BytePatch, JUMP, Plan},
     repack, strided,
@@ -13,31 +13,30 @@ use core::{
 use mod_core::address::CALL;
 
 static GAME: AtomicUsize = AtomicUsize::new(0);
-const COLLECT_ENTITIES_FN: Each<usize> = Each(0x2b2_b580, 0x2b2_b490);
-const COLLECT_STEP2_FN: Each<usize> = Each(0x2b2_d0e0, 0x2b2_cff0);
+const COLLECT_ENTITIES_FN: Each = at(0x2b2_b580);
+const COLLECT_STEP2_FN: Each = at(0x2b2_d0e0);
 type Collect3Fn = unsafe extern "system" fn(*mut u8, *mut u8, *mut u8);
 
 /// `mov r8d, 0x4000` (16 KiB initial slab for the ECS snapshot `LinearAllocator`).
-pub(crate) const ECS_SLAB_SITE: Each<usize> = Each(0x3f9_68f0, 0x3f9_9d10);
+pub(crate) const ECS_SLAB_SITE: Each = at(0x3f9_68f0);
 pub(crate) const ECS_SLAB_STOCK: [u8; 6] = [0x41, 0xb8, 0x00, 0x40, 0x00, 0x00];
 const ECS_SLAB_32MIB: [u8; 6] = [0x41, 0xb8, 0x00, 0x00, 0x00, 0x02];
 
 /// `mov edx, 0x8000` (32 KiB value-pool chunk unit in `SavegameVisitor` ctor `0x2a3d670`).
-pub(crate) const VISITOR_VAL_CHUNK_SITE: Each<usize> = Each(0x2a3_d6fe, 0x2a3_d60e);
+pub(crate) const VISITOR_VAL_CHUNK_SITE: Each = at(0x2a3_d6fe);
 pub(crate) const VISITOR_VAL_CHUNK_STOCK: [u8; 5] = [0xba, 0x00, 0x80, 0x00, 0x00];
 const VISITOR_VAL_CHUNK_256KIB: [u8; 5] = [0xba, 0x00, 0x00, 0x04, 0x00];
 
-pub(crate) const LEVEL_PAIR_SITE: Each<usize> = Each(0x2b2_8581, 0x2b2_8491);
-pub(crate) const LEVEL_PAIR_STOCK: Each<[u8; 17]> = Each(
-    [
-        0xe8, 0xfa, 0x2f, 0x00, 0x00, 0x48, 0x8b, 0xd7, 0x48, 0x8b, 0x4e, 0x20, 0xe8, 0xee, 0x87, 0x55, 0x00,
+pub(crate) const LEVEL_PAIR_SITE: Each = at(0x2b2_8581);
+pub(crate) const LEVEL_PAIR_STOCK: Code<17> = Code {
+    at: LEVEL_PAIR_SITE,
+    bytes: [
+        0xe8, 0, 0, 0, 0, 0x48, 0x8b, 0xd7, 0x48, 0x8b, 0x4e, 0x20, 0xe8, 0, 0, 0, 0,
     ],
-    [
-        0xe8, 0xfa, 0x2f, 0x00, 0x00, 0x48, 0x8b, 0xd7, 0x48, 0x8b, 0x4e, 0x20, 0xe8, 0x3e, 0x87, 0x55, 0x00,
-    ],
-);
-pub(crate) const LSMF_PACK_SITE: Each<(usize, usize)> = Each((0x3f9_728f, 0x40e_1d70), (0x3f9_a6af, 0x411_8270));
-const CHARS_ITEMS_FN: Each<usize> = Each(0x308_0d80, 0x308_0be0);
+    operands: &[(1, COLLECT_ENTITIES_FN), (13, CHARS_ITEMS_FN)],
+};
+pub(crate) const LSMF_PACK_SITE: Call = call(0x3f9_728f, at(0x40e_1d70));
+const CHARS_ITEMS_FN: Each = at(0x308_0d80);
 
 type CollectFn = unsafe extern "system" fn(*mut u8, *mut u8, *mut u8, *mut u8, *mut u8);
 type PackFn = unsafe extern "system" fn(*mut u8, *mut u8, *const u8);
@@ -193,12 +192,15 @@ unsafe extern "system" fn pack_hook(arena: *mut u8, out: *mut u8, root: *const u
     unsafe { pack(arena, out, root) };
 }
 
-pub(crate) const STEP2_SITE: Each<(usize, usize)> = call(0x2b2_b61b, 0x2b2_b52b, COLLECT_STEP2_FN);
-pub(crate) const ITEM_PARENT_SITE: Each<usize> = Each(0x30b_c6dd, 0x30b_c64d);
-pub(crate) const ITEM_PARENT_STOCK: Each<[u8; 5]> =
-    Each([0xe9, 0x4e, 0x80, 0x54, 0x00], [0xe9, 0x0e, 0x80, 0x54, 0x00]);
-pub(crate) const PREPASS_SITE: Each<(usize, usize)> = Each((0x2b2_6b54, 0x2b2_7680), (0x2b2_6a64, 0x2b2_7590));
-const PARENT_FILTER_FN: Each<usize> = Each(0x360_4730, 0x360_4660);
+pub(crate) const STEP2_SITE: Call = call(0x2b2_b61b, COLLECT_STEP2_FN);
+pub(crate) const ITEM_PARENT_SITE: Each = at(0x30b_c6dd);
+pub(crate) const ITEM_PARENT_STOCK: Code<5> = Code {
+    at: ITEM_PARENT_SITE,
+    bytes: [0xe9, 0, 0, 0, 0],
+    operands: &[(1, PARENT_FILTER_FN)],
+};
+pub(crate) const PREPASS_SITE: Call = call(0x2b2_6b54, at(0x2b2_7680));
+const PARENT_FILTER_FN: Each = at(0x360_4730);
 
 // The pass owns the world and filter. Handle collisions simply replace one cached answer.
 #[derive(Clone, Copy)]
