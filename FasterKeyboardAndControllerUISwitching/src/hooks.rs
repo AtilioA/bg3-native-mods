@@ -922,8 +922,8 @@ unsafe fn read_file(provider: *mut c_void, uri: *const c_void) -> Option<Vec<u8>
         }
         virtual_function::<Close>(stream, 0x48)(stream);
         // Streams are counted at +8; the last reference destroys them through +0x20.
-        // loom: the game's own count, released in one step as the game does it.
         let references = AtomicU32::from_ptr(stream.byte_add(8).cast());
+        // loom: the count is a field of the game's object, and other game code changes it too.
         if references.fetch_sub(1, Ordering::AcqRel) == 1 {
             virtual_function::<Close>(stream, 0x20)(stream);
         }

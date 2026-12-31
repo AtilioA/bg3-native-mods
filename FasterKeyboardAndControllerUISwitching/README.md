@@ -39,7 +39,7 @@ To uninstall, delete that file.
 `FasterKeyboardAndControllerUISwitching.log` next to the DLL shows this after starting the game:
 
 ```
-[FasterKeyboardAndControllerUISwitching] 1.2.1 active: bg3_dx11.exe 4.78.54.485
+[FasterKeyboardAndControllerUISwitching] 1.3.0 active: bg3_dx11.exe 4.78.54.485
 ```
 
 and one line per switch, with `reused` once both interfaces have been used. `dropped a tooltip subscription to a UI that is gone` means the crash fix was needed.
