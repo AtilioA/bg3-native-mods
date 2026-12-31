@@ -39,7 +39,7 @@ To uninstall, delete that file.
 `FasterKeyboardAndControllerUISwitching.log` next to the DLL shows this after starting the game:
 
 ```
-[FasterKeyboardAndControllerUISwitching] active for bg3_dx11.exe 4.78.54.485
+[FasterKeyboardAndControllerUISwitching] 1.2.0 active: bg3_dx11.exe 4.78.54.485
 ```
 
 and one line per switch, with `reused` once both interfaces have been used. `dropped a tooltip subscription to a UI that is gone` means the crash fix was needed.
@@ -52,12 +52,12 @@ and one line per switch, with `reused` once both interfaces have been used. `dro
 
 ## Build from source
 
-Requires Rust 1.94+ with the MSVC toolchain.
+Requires Rust with the MSVC toolchain and Python 3.11+. `rustup` installs the version in `rust-toolchain.toml`.
 
 ```powershell
-.\build.ps1            # checks and builds
+.\build.ps1            # checks and builds the player DLL and a debug DLL
 .\build.ps1 -Install   # also copies the DLL to the game (close it first)
-.\release.ps1          # packages user release and clean core source zips in dist\
+.\release.ps1          # packages user release and source zips in dist\; needs the game
 ```
 
 ## License

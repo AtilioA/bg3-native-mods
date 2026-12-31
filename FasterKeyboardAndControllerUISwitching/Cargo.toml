@@ -1,3 +1,13 @@
+[workspace]
+members = ["core"]
+resolver = "3"
+
+[workspace.metadata.architecture]
+keep-in-dll = { "src/xaml.rs" = "needs quick-xml, and mod_core has no dependencies" }
+
+[workspace.metadata.architecture.dependencies]
+faster-keyboard-and-controller-ui-switching = ["mod_core", "quick-xml", "windows-sys"]
+
 [package]
 name = "faster-keyboard-and-controller-ui-switching"
 version = "1.2.0"
@@ -12,7 +22,12 @@ publish = false
 name = "FasterKeyboardAndControllerUISwitching"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Reloads in the running game, tracing and diagnostics. Never ship this feature in player releases.
+debug-tools = ["windows-sys/Win32_System_Kernel"]
+
 [dependencies]
+mod_core = { path = "core" }
 quick-xml = { version = "0.38", default-features = false }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
@@ -30,7 +45,16 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-[lints.rust]
+[profile.diagnostic]
+inherits = "release"
+debug = "full"
+strip = false
+
+[lints]
+workspace = true
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 unsafe_op_in_unsafe_fn = "deny"
 missing_docs = "deny"
 unreachable_pub = "deny"
@@ -38,10 +62,12 @@ unused = { level = "deny", priority = -1 }
 # The DLL is named after the mod, like the others in this repository.
 non_snake_case = "allow"
 
-[lints.clippy]
+[workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
 undocumented_unsafe_blocks = "deny"
+disallowed_methods = "deny"
+allow_attributes_without_reason = "deny"
 multiple_unsafe_ops_per_block = "allow"
 # A panic inside a hook would take the game down.
 unwrap_used = "deny"

@@ -1,6 +1,8 @@
 //! Redirects `call rel32` instructions. The called functions stay untouched, so other mods can still hook them.
 
-use core::{ffi::c_void, mem, ptr};
+#![expect(clippy::disallowed_methods, reason = "the only module that changes page protection")]
+
+use core::{ffi::c_void, mem, ops::Range, ptr};
 use std::fmt;
 
 use windows_sys::Win32::System::{
@@ -12,10 +14,10 @@ use windows_sys::Win32::System::{
     Threading::GetCurrentProcess,
 };
 
-/// Opcode of `call rel32`.
-const CALL: u8 = 0xe8;
-/// Length of `call rel32`.
-const CALL_LEN: usize = 5;
+use crate::{game::CallSite, hot};
+use mod_core::calls::CALL_LEN;
+pub use mod_core::calls::{call_offset, call_target};
+
 /// `jmp [rip+0]`, followed by the 8-byte target.
 const JUMP: [u8; 6] = [0xff, 0x25, 0, 0, 0, 0];
 /// `JUMP`, its target, and padding.
@@ -44,6 +46,8 @@ pub enum Error {
     NoMemoryNearby,
     /// Windows refused to make code writable.
     Protected(usize),
+    /// Only in a reload: a thread did not leave the code.
+    Busy,
 }
 
 impl fmt::Display for Error {
@@ -52,36 +56,32 @@ impl fmt::Display for Error {
             Self::UnexpectedCode(at) => write!(f, "unexpected code at {at:#x}"),
             Self::NoMemoryNearby => f.write_str("no free memory near the game code"),
             Self::Protected(at) => write!(f, "could not write at {at:#x}"),
+            Self::Busy => f.write_str("a thread stayed inside the code to change"),
         }
     }
 }
 
-/// The function a `call rel32` at `at` points at, if it is one.
-#[must_use]
-pub fn call_target(at: usize, code: [u8; CALL_LEN]) -> Option<usize> {
-    let [CALL, offset @ ..] = code else {
-        return None;
-    };
-    let next = at.checked_add(CALL_LEN)?;
-    next.checked_add_signed(i32::from_le_bytes(offset).try_into().ok()?)
+/// The code from the first to the last of these calls in the executable at `base`.
+pub(crate) fn span(base: usize, sites: &[CallSite]) -> Range<usize> {
+    let at = |site: &CallSite| base.saturating_add(site.at as usize);
+    let start = sites.iter().map(at).min().unwrap_or(base);
+    start
+        ..sites
+            .iter()
+            .map(at)
+            .max()
+            .map_or(start, |last| last.saturating_add(CALL_LEN))
 }
 
-/// The operand that makes a `call rel32` at `at` reach `target`.
-#[must_use]
-pub fn call_offset(at: usize, target: usize) -> Option<i32> {
-    let next = at.checked_add(CALL_LEN)?;
-    target.checked_signed_diff(next)?.try_into().ok()
-}
-
-/// Redirects all calls, or none.
+/// Redirects all calls, or none. A reload waits until no thread is inside a call or a span of `together`.
 ///
 /// # Errors
 /// If any call is not what it should be, or memory cannot be set up. Nothing stays patched then.
 ///
 /// # Safety
 /// Every `at` must lie in mapped code of this process that no thread is running, and every `replacement` must have
-/// the signature of its `expected` function.
-pub unsafe fn redirect(calls: &[Redirect]) -> Result<(), Error> {
+/// the signature of its `expected` function. The spans must lie in mapped code too.
+pub(crate) unsafe fn redirect(calls: &[Redirect], together: &[Range<usize>]) -> Result<(), Error> {
     for call in calls {
         // SAFETY: `at` is mapped code (caller).
         let code = unsafe { ptr::read_unaligned(call.at as *const [u8; CALL_LEN]) };
@@ -112,10 +112,28 @@ pub unsafe fn redirect(calls: &[Redirect]) -> Result<(), Error> {
         edits.push((operand, old, new));
     }
     let mut previous = 0;
+    // hot: a page of the mod, not of the game.
     // SAFETY: our own allocation.
     if unsafe { VirtualProtect(stubs as *const c_void, size, PAGE_EXECUTE_READ, &raw mut previous) } == 0 {
         return Err(Error::Protected(stubs));
     }
+    let alone = calls
+        .iter()
+        .filter(|call| !together.iter().any(|span| span.contains(&call.at)));
+    let ranges: Vec<_> = together
+        .iter()
+        .map(|span| (span.start, span.len()))
+        .chain(alone.map(|call| (call.at, CALL_LEN)))
+        .collect();
+    // SAFETY: mapped code (caller). `write_all` neither allocates nor locks.
+    unsafe { hot::edit(&ranges, || write_all(&edits)) }.unwrap_or(Err(Error::Busy))
+}
+
+/// Writes the new operand of every `(address, old, new)`, or puts back the old ones.
+///
+/// # Safety
+/// The addresses must be operands of verified call instructions.
+unsafe fn write_all(edits: &[(usize, i32, i32)]) -> Result<(), Error> {
     for (index, &(operand, _, new)) in edits.iter().enumerate() {
         // SAFETY: the operand of a verified call instruction.
         if !unsafe { write_code(operand, new) } {
@@ -180,17 +198,7 @@ fn allocate_near(origin: usize, size: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn call_encoding_round_trips() {
-        for (at, target) in [(0x1000, 0x9000), (0x9000, 0x1000), (0x1000, 0x1005)] {
-            let offset = call_offset(at, target).unwrap().to_le_bytes();
-            let code = [CALL, offset[0], offset[1], offset[2], offset[3]];
-            assert_eq!(call_target(at, code), Some(target));
-        }
-        assert_eq!(call_target(0x1000, [0xe9, 0, 0, 0, 0]), None);
-        assert_eq!(call_offset(0x1000, 0x1_0000_0000), None);
-    }
+    use core::slice;
 
     #[test]
     fn finds_near_memory_quickly() {
@@ -215,7 +223,7 @@ mod tests {
             let memory = VirtualAlloc(ptr::null(), PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
             assert!(!memory.is_null());
             ptr::copy_nonoverlapping(code.as_ptr(), memory.cast(), code.len());
-            let run: extern "system" fn() -> usize = mem::transmute(memory);
+            let run = function!(memory as usize => extern "system" fn() -> usize);
             assert_eq!(run(), 7);
             let at = memory as usize + 4;
             let good = Redirect {
@@ -224,10 +232,18 @@ mod tests {
                 replacement: replacement as *const () as usize,
             };
             let bad = Redirect { expected: at, ..good };
-            assert_eq!(redirect(&[good, bad]), Err(Error::UnexpectedCode(at)));
+            assert_eq!(redirect(&[good, bad], &[]), Err(Error::UnexpectedCode(at)));
             assert_eq!(run(), 7, "nothing may change when one call is wrong");
-            assert_eq!(redirect(&[good]), Ok(()));
+            let start = memory as usize;
+            let span = start..start + 14;
+            assert_eq!(redirect(&[good], slice::from_ref(&span)), Ok(()));
             assert_eq!(run(), 42);
+            let mut now = ptr::read(memory.cast::<[u8; 20]>());
+            assert_ne!(now, code);
+            if cfg!(feature = "debug-tools") {
+                hot::overlay(start, &mut now);
+                assert_eq!(now, code, "a reload must know the old code");
+            }
         }
     }
 }

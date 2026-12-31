@@ -5,24 +5,22 @@
 
 use core::{ffi::c_void, ptr};
 use std::{
-    collections::{BTreeSet, VecDeque},
     ffi::CString,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::mpsc::{Receiver, RecvTimeoutError},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
+use mod_core::{
+    batch::{Batch, Job, Worker},
+    cache::{GAMEPAD, Key},
+};
 use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
 
 use crate::{
-    cache::{GAMEPAD, Key},
     doc::{CachedDoc, DocStorage},
     game::{self, uri, xaml_doc},
-    xaml,
+    hot, xaml,
 };
 
 /// The files that a rebuild for `key` always opens.
@@ -55,24 +53,6 @@ pub(crate) struct WorkerFns {
     pub(crate) parser_ctor: game::ParserCtor,
     /// `XamlParser::Parse(Stream*)`
     pub(crate) parse_text: game::ParseXamlText,
-}
-
-/// One file read on the UI thread, sent to the worker.
-struct Job {
-    uri: String,
-    bytes: Vec<u8>,
-    /// Whether to parse it, or only look for the files it includes.
-    parse: bool,
-}
-
-/// What the worker made of one file. It answers every job, so that no document gets lost.
-pub(crate) struct Finished {
-    /// URI of the file.
-    pub(crate) uri: String,
-    /// Parsed document. Its root is null if the game's parser rejected the file.
-    pub(crate) doc: Option<CachedDoc>,
-    /// Files it includes.
-    discovered: Vec<String>,
 }
 
 /// In-memory Noesis `Stream` matching the vtable slots called by `0x476bd80` (`+0x30`, `+0x38`, `+0x40`, `+0x48`).
@@ -136,93 +116,43 @@ static STREAM_VTABLE: StreamVtable = StreamVtable {
 
 /// UI-thread side of one background batch.
 pub(crate) struct Coordinator {
+    /// The files. A document has a null root if the game's parser rejected the file.
+    pub(crate) files: Batch<CachedDoc>,
     mode: i32,
     started_at: Instant,
-    queue: VecDeque<String>,
-    visited: BTreeSet<String>,
-    in_flight: usize,
     cached: u32,
     read_us: u128,
     max_read_us: u128,
-    cancelled: Arc<AtomicBool>,
-    tx: mpsc::Sender<Job>,
-    rx: mpsc::Receiver<Finished>,
 }
 
 impl Coordinator {
     /// Starts a batch for `key` with its own worker thread.
     pub(crate) fn start(key: Key, fns: WorkerFns) -> Self {
-        let (tx, jobs) = mpsc::channel::<Job>();
-        let (results, rx) = mpsc::channel::<Finished>();
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let stop = Arc::clone(&cancelled);
+        let (files, worker) = Batch::new(roots(key));
         // Without a thread the first `submit` fails and the batch ends empty.
         let _ = thread::Builder::new()
             .name("bg3-ui-preparse".into())
-            .spawn(move || work(&jobs, &results, &stop, fns));
-        let roots = roots(key);
+            .spawn(move || work(worker, fns));
         Self {
+            files,
             mode: key.mode,
             started_at: Instant::now(),
-            queue: roots.iter().cloned().collect(),
-            visited: roots.into_iter().collect(),
-            in_flight: 0,
             cached: 0,
             read_us: 0,
             max_read_us: 0,
-            cancelled,
-            tx,
-            rx,
         }
-    }
-
-    /// The next file to read, if any.
-    pub(crate) fn next_uri(&mut self) -> Option<String> {
-        self.queue.pop_front()
     }
 
     /// Hands a file to the worker. `read_us` is how long the UI thread took to read it.
-    pub(crate) fn submit(&mut self, uri: String, bytes: Vec<u8>, parse: bool, read_us: u128) {
+    pub(crate) fn submit(&mut self, job: Job, read_us: u128) {
         self.read_us = self.read_us.saturating_add(read_us);
         self.max_read_us = self.max_read_us.max(read_us);
-        if self.tx.send(Job { uri, bytes, parse }).is_ok() {
-            self.in_flight = self.in_flight.saturating_add(1);
-        }
-    }
-
-    /// Takes one result, if there is one, and queues the files it includes.
-    pub(crate) fn receive(&mut self) -> Option<Finished> {
-        let finished = self.rx.try_recv().ok()?;
-        self.in_flight = self.in_flight.saturating_sub(1);
-        if !self.is_cancelled() {
-            for uri in &finished.discovered {
-                if self.visited.insert(uri.clone()) {
-                    self.queue.push_back(uri.clone());
-                }
-            }
-        }
-        Some(finished)
+        self.files.submit(job);
     }
 
     /// Counts a document that was kept.
     pub(crate) fn note_cached(&mut self) {
         self.cached = self.cached.saturating_add(1);
-    }
-
-    /// Asks the worker to stop. Results still come in and must be received until [`Self::is_done`].
-    pub(crate) fn cancel(&mut self) {
-        self.cancelled.store(true, Ordering::Relaxed);
-        self.queue.clear();
-    }
-
-    /// Whether [`Self::cancel`] was called.
-    pub(crate) fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Relaxed)
-    }
-
-    /// Whether nothing is left to read or receive. Dropping the batch then ends its thread.
-    pub(crate) fn is_done(&self) -> bool {
-        self.queue.is_empty() && self.in_flight == 0
     }
 
     /// For the log.
@@ -238,33 +168,38 @@ impl Coordinator {
     }
 }
 
-fn work(jobs: &mpsc::Receiver<Job>, results: &mpsc::Sender<Finished>, cancelled: &AtomicBool, fns: WorkerFns) {
+/// Waits for a job. `None` ends the worker: the batch is over, or a reload left it without a UI thread.
+fn next_job(jobs: &Receiver<Job>) -> Option<Job> {
+    loop {
+        match jobs.recv_timeout(Duration::from_secs(1)) {
+            Ok(job) => return Some(job),
+            Err(RecvTimeoutError::Timeout) if !hot::retired() => {}
+            Err(_) => return None,
+        }
+    }
+}
+
+fn work(worker: Worker<CachedDoc>, fns: WorkerFns) {
     // SAFETY: lowers the priority of our own thread.
     unsafe {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
-    while let Ok(Job { uri, bytes, parse }) = jobs.recv() {
-        let mut finished = Finished {
-            uri,
-            doc: None,
-            discovered: Vec::new(),
-        };
+    worker.run(next_job, |job| {
         // Anything unusual is left for the game to parse and report.
-        if !cancelled.load(Ordering::Relaxed)
-            && let Some(sources) = xaml::extract_dictionary_sources(&bytes)
-        {
-            finished.discovered = sources
-                .iter()
-                .filter_map(|source| xaml::resolve_uri(&finished.uri, source))
-                .collect();
-            if parse {
-                finished.doc = parse_in_memory(&finished.uri, &bytes, fns);
-            }
-        }
-        if results.send(finished).is_err() {
-            return;
-        }
-    }
+        let Some(sources) = xaml::extract_dictionary_sources(&job.bytes) else {
+            return (None, Vec::new());
+        };
+        let discovered = sources
+            .iter()
+            .filter_map(|source| xaml::resolve_uri(&job.uri, source))
+            .collect();
+        let doc = if job.parse {
+            parse_in_memory(&job.uri, &job.bytes, fns)
+        } else {
+            None
+        };
+        (doc, discovered)
+    });
 }
 
 /// Storage for a Noesis `Uri`.
@@ -348,5 +283,62 @@ mod tests {
                 "StateMachine.xaml"
             ]
         );
+    }
+
+    /// Reads the stream through its function table, as the game's parser does, in pieces that do not fit evenly.
+    #[test]
+    fn parser_reads_the_whole_file_and_nothing_after_it() {
+        const FILE: &[u8] = b"<Page Title=\"seventeen\"/>";
+        const PIECE: usize = 7;
+
+        unsafe extern "system" fn uri_ctor(raw: *mut c_void, text: *const core::ffi::c_char) -> *mut c_void {
+            // SAFETY: `RawUri::new` passes a buffer for a whole `Uri` and a text that fits.
+            unsafe {
+                let length = core::ffi::CStr::from_ptr(text).to_bytes_with_nul().len();
+                raw.byte_add(uri::INLINE_FLAG).cast::<u8>().write(1);
+                ptr::copy_nonoverlapping(text.cast::<u8>(), raw.byte_add(uri::TEXT).cast(), length);
+            }
+            raw
+        }
+        unsafe extern "system" fn parser_ctor(parser: *mut c_void, uri: *const c_void, _: u8) -> *mut c_void {
+            // SAFETY: storage for a parser, as in the game.
+            unsafe { parser.byte_add(xaml_doc::URI_PTR).cast::<*const c_void>().write(uri) };
+            parser
+        }
+        unsafe extern "system" fn parse_text(parser: *mut c_void, stream: *mut c_void) {
+            // SAFETY: a constructed parser and a live `MemStream`.
+            unsafe {
+                let uri = parser.byte_add(xaml_doc::URI_PTR).cast::<*const c_void>().read();
+                assert_eq!(crate::scan::uri_key(uri).as_deref(), Some(&b"Theme/a.xaml"[..]));
+                let table = &**stream.cast::<*const StreamVtable>();
+                assert_eq!((table.length)(stream.cast()) as usize, FILE.len());
+                let mut read = Vec::new();
+                loop {
+                    let mut piece = [0_u8; PIECE];
+                    let count = (table.read)(stream.cast(), piece.as_mut_ptr(), 7) as usize;
+                    read.extend_from_slice(&piece[..count]);
+                    assert_eq!((table.position)(stream.cast()) as usize, read.len());
+                    if count == 0 {
+                        break;
+                    }
+                }
+                assert_eq!(read, FILE);
+            }
+        }
+        let fns = WorkerFns {
+            uri_ctor,
+            parser_ctor,
+            parse_text,
+        };
+        let doc = parse_in_memory("Theme/a.xaml", FILE, fns).unwrap();
+        // SAFETY: the storage came from `parse_in_memory` and has no other owner.
+        unsafe {
+            let uri = doc.as_ptr().byte_add(xaml_doc::URI_PTR).cast::<*const c_void>();
+            assert!(
+                uri.read().is_null(),
+                "the document must not keep the address of a local"
+            );
+            DocStorage::deallocate(doc.storage());
+        }
     }
 }

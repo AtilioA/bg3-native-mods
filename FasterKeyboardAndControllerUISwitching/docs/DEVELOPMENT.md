@@ -24,6 +24,32 @@ RVAs for `bg3_dx11.exe` 4.78.54.485. `src/game.rs` has both executables.
 
 Call sites are patched, not function entries (`src/patch.rs`). Before writing anything, every site must be a `call` to the expected function, otherwise nothing is changed.
 
+## Change hooks while the game runs
+
+1. Close the game and copy `dist\FasterKeyboardAndControllerUISwitching_debug.dll` over the DLL in `bin\NativeMods`, with the name of the player DLL. Do not use it for normal play.
+2. Start the game, change the code, and run `.\reload.ps1 -ModFolder <game>\bin\NativeMods`. It prints `ok`, or why the old hooks stay. Saving the `.toml` file also reloads.
+
+All hooks form one group, because they share state. A reload replaces them all:
+
+- The game keeps nothing of the mod after a hook returns. `LoadXaml` creates, reads and destroys its parser in one call, so built objects do not point into a document. The caller of the page check releases the stand-in page at once, and no copy of the DLL is ever unloaded.
+- Two sets of hooks pass state on to the next call: the style hooks in the rebuild, and parse and build in `LoadXaml`. `Build::sequences` lists them. A reload waits until no thread is between the first and the last call of a set.
+- The old copy keeps its styles and documents until the game closes, about 30 MB per reload. The new copy starts empty, so the next two switches load the styles again.
+- The parser thread of the old copy ends within a second.
+
+## Checks
+
+`.\build.ps1` runs the structure check, Clippy and the tests, with and without `debug-tools`, and installs the mod into mapped copies of both executables. With `debug-tools`, that test also undoes all patches and compares every byte.
+
+`.\verify.ps1` runs the optional tools. `-Tool` selects one:
+
+| Tool | What it covers |
+|---|---|
+| Miri | Memory access: `Uri` copies, the in-memory stream, the document storage, the tooltip list and the stand-in page, on synthetic objects. Also the parsers and all of `core`. |
+| Kani | Address arithmetic, for all inputs: call operands, relative operands, and data pointers inside the image. |
+| Loom | `core/src/batch.rs`, the same file as in the DLL: every document that the worker parses comes back, also when the batch is cancelled at any moment. |
+
+`docs::tests` tries every sequence of six cache steps on two files: each document is destroyed once, and never while in use. There is no TLA+ model, because Loom already runs the only protocol between threads.
+
 ## The game's crash with overlapping switches
 
 The tooltip manager (`GameUI+0x2180`) subscribes to a list in the current canvas. A switch asks for a "reset" (unsubscribe) before the canvas goes away and an "init" (subscribe) after the next one is built. Its tick `0x1395E80` runs whatever was asked for at the end of a frame, reset first.
@@ -34,7 +60,7 @@ If a switch starts while the first frame of the previous one is still being laid
 
 ## Executables that are not listed
 
-The GOG executables of the same game version have another link time and size, and everything is at other addresses. `src/locate.rs` finds the addresses by the patterns in `src/patterns.rs`. Each pattern must match exactly once, and the UI mod needs all of them. The patterns include the code that uses the offsets in `src/game.rs`, so code with other offsets does not match.
+The GOG executables of the same game version have another link time and size, and everything is at other addresses. `core/src/locate.rs` finds the addresses by the patterns in `src/patterns.rs`. Each pattern must match exactly once, and the UI mod needs all of them. The patterns include the code that uses the offsets in `src/game.rs`, so code with other offsets does not match.
 
 `python tools/patterns.py` writes the patterns from `tools/addresses.py` and both Steam executables. `cargo test -- --ignored` checks that they give the listed addresses.
 

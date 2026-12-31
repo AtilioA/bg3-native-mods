@@ -20,10 +20,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{
+use mod_core::{
+    batch::Job,
     cache::{GAMEPAD, Key, StyleCache},
+    docs::{Checkout, DocCache, DocKind},
+};
+
+use crate::{
     config::Config,
-    doc::{CachedDoc, Checkout, DocCache, DocKind, DocStorage},
+    doc::{CachedDoc, DocStorage},
     game::{self, Build, game_ui, settings, tooltips, xaml_doc},
     log,
     patch::{self, Redirect},
@@ -162,7 +167,8 @@ pub(crate) unsafe fn install(build: &'static Build, base: usize) -> Result<(), S
         return Err("installed twice".into());
     }
     // SAFETY: addresses belong to this build (caller) and each replacement matches the type listed for its call sites.
-    unsafe { patch::redirect(&calls) }.map_err(|error| error.to_string())
+    unsafe { patch::redirect(&calls, &build.sequences().map(|sites| patch::span(base, &sites))) }
+        .map_err(|error| error.to_string())
 }
 
 impl Game {
@@ -174,17 +180,6 @@ impl Game {
     fn global(&self, rva: game::Rva) -> *mut c_void {
         // SAFETY: a pointer-sized global of this build.
         unsafe { ptr::read(self.address(rva) as *const *mut c_void) }
-    }
-
-    /// The function at `rva`.
-    ///
-    /// # Safety
-    /// `F` must be a function pointer type that matches the function.
-    unsafe fn function<F: Copy>(&self, rva: game::Rva) -> F {
-        const { assert!(size_of::<F>() == size_of::<usize>()) };
-        let address = self.address(rva);
-        // SAFETY: `F` is a function pointer (caller) of pointer size.
-        unsafe { core::mem::transmute_copy(&address) }
     }
 
     fn live_styles(&self) -> Option<Styles> {
@@ -266,7 +261,7 @@ fn update_cache(change: impl FnOnce(&mut StyleCache<Styles>) -> Vec<Styles>) {
 fn destroy_doc(game: Game, doc: CachedDoc) {
     // SAFETY: `doc` was constructed by `parser_ctor`, is no longer referenced, and runs on the UI thread.
     unsafe {
-        let dtor: game::ParserDtor = game.function(game.build.parser_dtor.target);
+        let dtor = function!(game.address(game.build.parser_dtor.target) => game::ParserDtor);
         dtor(doc.as_ptr());
         DocStorage::deallocate(doc.storage());
     }
@@ -297,7 +292,7 @@ unsafe extern "system" fn rebuild(ui: *mut c_void) {
         return;
     };
     // SAFETY: the function this call site was verified to call.
-    let original: game::Rebuild = unsafe { game.function(game.build.rebuild[0].target) };
+    let original = unsafe { function!(game.address(game.build.rebuild[0].target) => game::Rebuild) };
     let start = Instant::now();
     // SAFETY: the game passes its live GameUI.
     let (key, flags) = unsafe { (game.key(ui), read::<u8>(ui, game_ui::RELOAD_FLAGS)) };
@@ -342,7 +337,7 @@ unsafe extern "system" fn load_styles(uri: *const c_char) {
         return;
     };
     // SAFETY: the function this call site was verified to call.
-    let original: game::LoadStyles = unsafe { game.function(game.build.load_styles.target) };
+    let original = unsafe { function!(game.address(game.build.load_styles.target) => game::LoadStyles) };
     let kept = REBUILD
         .get()
         .and_then(|key| CACHE.lock().unwrap_or_else(PoisonError::into_inner).get(key));
@@ -353,7 +348,7 @@ unsafe extern "system" fn load_styles(uri: *const c_char) {
     REUSING.set(true);
     // SAFETY: verified function of this build; the dictionary is alive because we hold a reference.
     unsafe {
-        let set_styles: game::SetStyles = game.function(game.build.set_styles);
+        let set_styles = function!(game.address(game.build.set_styles) => game::SetStyles);
         set_styles(styles.0.as_ptr());
     }
 }
@@ -364,7 +359,7 @@ unsafe extern "system" fn load_sub_styles(dictionary: *mut c_void, uri: *const c
     }
     if let Some(game) = GAME.get() {
         // SAFETY: the function this call site was verified to call.
-        let original: game::LoadSubStyles = unsafe { game.function(game.build.load_sub_styles[0].target) };
+        let original = unsafe { function!(game.address(game.build.load_sub_styles[0].target) => game::LoadSubStyles) };
         // SAFETY: same call the game made.
         unsafe { original(dictionary, uri) };
     }
@@ -377,7 +372,7 @@ unsafe extern "system" fn add_sub_styles(collection: *mut c_void, dictionary: *m
     }
     GAME.get().map_or(0, |game| {
         // SAFETY: the function this call site was verified to call.
-        let original: game::AddSubStyles = unsafe { game.function(game.build.add_sub_styles[0].target) };
+        let original = unsafe { function!(game.address(game.build.add_sub_styles[0].target) => game::AddSubStyles) };
         // SAFETY: same call the game made.
         unsafe { original(collection, dictionary) }
     })
@@ -389,7 +384,7 @@ unsafe extern "system" fn mod_styles(ui: *mut c_void, collection: *mut c_void) {
     }
     if let Some(game) = GAME.get() {
         // SAFETY: the function this call site was verified to call.
-        let original: game::ModStyles = unsafe { game.function(game.build.mod_styles.target) };
+        let original = unsafe { function!(game.address(game.build.mod_styles.target) => game::ModStyles) };
         // SAFETY: same call the game made.
         unsafe { original(ui, collection) };
     }
@@ -401,7 +396,7 @@ unsafe extern "system" fn mod_styles_live(ui: *mut c_void, collection: *mut c_vo
         return;
     };
     // SAFETY: the function this call site was verified to call.
-    let original: game::ModStyles = unsafe { game.function(game.build.mod_styles_live.target) };
+    let original = unsafe { function!(game.address(game.build.mod_styles_live.target) => game::ModStyles) };
     stop_preparing(*game, false);
     SCANS.lock().unwrap_or_else(PoisonError::into_inner).clear();
     INTACT_PAGES.lock().unwrap_or_else(PoisonError::into_inner).clear();
@@ -419,7 +414,7 @@ unsafe extern "system" fn styles_ready(canvas: *mut c_void) -> u8 {
         return 0;
     };
     // SAFETY: the function this call site was verified to call.
-    let original: game::StylesReady = unsafe { game.function(game.build.styles_ready.target) };
+    let original = unsafe { function!(game.address(game.build.styles_ready.target) => game::StylesReady) };
     if let (false, Some(key), Some(styles)) = (REUSING.get(), REBUILD.get(), game.live_styles()) {
         styles.add_reference();
         update_cache(|cache| cache.insert(key, styles));
@@ -464,7 +459,7 @@ unsafe extern "system" fn dependency_scan(
         return;
     };
     // SAFETY: the function this call site was verified to call.
-    let original: game::DependencyScan = unsafe { game.function(game.build.dependency_scan.target) };
+    let original = unsafe { function!(game.address(game.build.dependency_scan.target) => game::DependencyScan) };
     // SAFETY: the game passes a valid `Uri` to `GetXamlDependencies`.
     let (Some(callback), Some(key)) = (callback, unsafe { uri_key(uri) }) else {
         // SAFETY: same call the game made.
@@ -503,13 +498,14 @@ unsafe extern "system" fn restyle_view(host: *mut c_void, styles: *mut c_void, a
     if SKIP_RESTYLE.get() {
         RESTYLES_SKIPPED.fetch_add(1, Ordering::Relaxed);
         // SAFETY: `host` is the live old view and `styles` is the new dictionary it just subscribed to.
-        let unsubscribe: game::UnsubscribeStyles = unsafe { game.function(game.build.unsubscribe_styles.target) };
+        let unsubscribe =
+            unsafe { function!(game.address(game.build.unsubscribe_styles.target) => game::UnsubscribeStyles) };
         // SAFETY: removes the old view from `styles`'s change delegate; later duplicate removal in `~View` is a no-op.
         unsafe { unsubscribe(host, styles) };
         return;
     }
     // SAFETY: the function this call site was verified to call.
-    let original: game::RestyleView = unsafe { game.function(game.build.restyle_view.target) };
+    let original = unsafe { function!(game.address(game.build.restyle_view.target) => game::RestyleView) };
     // SAFETY: same call the game made.
     unsafe { original(host, styles, args) };
 }
@@ -520,7 +516,7 @@ unsafe extern "system" fn restore_state(machine: *mut c_void, snapshot: *mut c_v
         return;
     };
     // SAFETY: the function this call site was verified to call.
-    let original: game::RestoreState = unsafe { game.function(game.build.restore_state.target) };
+    let original = unsafe { function!(game.address(game.build.restore_state.target) => game::RestoreState) };
     let start = Instant::now();
     let previous = RESTORING.replace(true);
     // SAFETY: same call the game made.
@@ -547,7 +543,7 @@ unsafe extern "system" fn parse_xaml_text(stack_parser: *mut c_void, stream: *mu
         return;
     };
     // SAFETY: the function this call site was verified to call.
-    let original: game::ParseXamlText = unsafe { game.function(game.build.parse_xaml_text.target) };
+    let original = unsafe { function!(game.address(game.build.parse_xaml_text.target) => game::ParseXamlText) };
     let doc_kind = if RESTORING.get() || (REBUILD.get().is_some() && !SKIP_RESTYLE.get()) {
         DocKind::Page
     } else if REBUILD.get().is_some() {
@@ -588,7 +584,7 @@ unsafe extern "system" fn parse_xaml_text(stack_parser: *mut c_void, stream: *mu
     let doc = CachedDoc::new(storage);
     // SAFETY: `storage` is 16-byte aligned and sized for `XamlParser`; `uri` and `stream` are live.
     let root = unsafe {
-        let ctor: game::ParserCtor = game.function(game.build.parser_ctor.target);
+        let ctor = function!(game.address(game.build.parser_ctor.target) => game::ParserCtor);
         ctor(doc.as_ptr(), uri, 1);
         original(doc.as_ptr(), stream);
         let root = read::<*const c_void>(doc.as_ptr(), xaml_doc::ROOT);
@@ -657,7 +653,7 @@ unsafe extern "system" fn build_xaml_objects(
         return out;
     };
     // SAFETY: the function this call site was verified to call.
-    let original: game::BuildXamlObjects = unsafe { game.function(game.build.build_xaml_objects.target) };
+    let original = unsafe { function!(game.address(game.build.build_xaml_objects.target) => game::BuildXamlObjects) };
     let active = ACTIVE_DOCS.with_borrow_mut(|stack| {
         if stack.last().is_some_and(|top| top.stack_parser == stack_parser) {
             stack.pop()
@@ -684,7 +680,7 @@ unsafe extern "system" fn canvas_update(canvas: *mut c_void, time: *const c_void
         return;
     };
     // SAFETY: the function this call site was verified to call.
-    let original: game::CanvasUpdate = unsafe { game.function(game.build.canvas_update.target) };
+    let original = unsafe { function!(game.address(game.build.canvas_update.target) => game::CanvasUpdate) };
     // SAFETY: same call the game made.
     unsafe { original(canvas, time) };
     if CONFIG.get().is_none_or(|config| config.preparse_other_mode) {
@@ -709,23 +705,26 @@ fn prepare(game: Game, slot: &mut Option<Coordinator>) {
                         ..key
                     },
                     WorkerFns {
-                        uri_ctor: game.function(game.build.uri_ctor.target),
-                        parser_ctor: game.function(game.build.parser_ctor.target),
-                        parse_text: game.function(game.build.parse_xaml_text.target),
+                        uri_ctor: function!(game.address(game.build.uri_ctor.target) => game::UriCtor),
+                        parser_ctor: function!(game.address(game.build.parser_ctor.target) => game::ParserCtor),
+                        parse_text: function!(game.address(game.build.parse_xaml_text.target) => game::ParseXamlText),
                     },
                 )
             });
         }
         return;
     };
-    receive_docs(game, batch, !batch.is_cancelled());
-    if let Some(uri) = batch.next_uri() {
+    receive_docs(game, batch, !batch.files.is_cancelled());
+    if let Some(uri) = batch.files.next_uri() {
         let start = Instant::now();
         let scan = SKIP_SCAN.replace(true);
         // SAFETY: the constructor of this build, and the game's own provider on its UI thread.
         let bytes = unsafe {
-            RawUri::new(game.function(game.build.uri_ctor.target), &uri)
-                .and_then(|raw| read_file(game.global(game.build.xaml_provider), raw.as_ptr()))
+            RawUri::new(
+                function!(game.address(game.build.uri_ctor.target) => game::UriCtor),
+                &uri,
+            )
+            .and_then(|raw| read_file(game.global(game.build.xaml_provider), raw.as_ptr()))
         };
         SKIP_SCAN.set(scan);
         if let Some(bytes) = bytes {
@@ -733,11 +732,11 @@ fn prepare(game: Game, slot: &mut Option<Coordinator>) {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .contains(uri.as_bytes());
-            batch.submit(uri, bytes, parse, start.elapsed().as_micros());
+            batch.submit(Job { uri, bytes, parse }, start.elapsed().as_micros());
         }
     }
-    if batch.is_done() {
-        if !batch.is_cancelled() {
+    if batch.files.is_done() {
+        if !batch.files.is_cancelled() {
             log::line(format_args!("{}", batch.summary()));
         }
         *slot = None;
@@ -746,7 +745,7 @@ fn prepare(game: Game, slot: &mut Option<Coordinator>) {
 
 /// Keeps or destroys the documents that the worker has finished.
 fn receive_docs(game: Game, batch: &mut Coordinator, keep: bool) {
-    while let Some(finished) = batch.receive() {
+    while let Some(finished) = batch.files.receive() {
         let Some(doc) = finished.doc else { continue };
         // SAFETY: a parser object that only we own.
         let rejected = unsafe { read::<*const c_void>(doc.as_ptr(), xaml_doc::ROOT) }.is_null();
@@ -772,8 +771,8 @@ fn stop_preparing(game: Game, keep: bool) {
     PREPARE_SINCE.set(None);
     PREPARING.with_borrow_mut(|slot| {
         if let Some(batch) = slot {
-            receive_docs(game, batch, keep && !batch.is_cancelled());
-            batch.cancel();
+            receive_docs(game, batch, keep && !batch.files.is_cancelled());
+            batch.files.cancel();
         }
     });
 }
@@ -794,13 +793,13 @@ unsafe extern "system" fn tooltips_init(manager: *mut c_void) {
                 manager.byte_add(tooltips::SUBSCRIPTION).cast(),
                 ptr::null_mut::<c_void>(),
             );
-            let reset: game::Tooltips = game.function(game.build.tooltips_reset.target);
+            let reset = function!(game.address(game.build.tooltips_reset.target) => game::Tooltips);
             reset(manager);
             log::line(format_args!("dropped a tooltip subscription to a UI that is gone"));
         }
     }
     // SAFETY: the function this call site was verified to call.
-    let original: game::Tooltips = unsafe { game.function(game.build.tooltips_init.target) };
+    let original = unsafe { function!(game.address(game.build.tooltips_init.target) => game::Tooltips) };
     // SAFETY: same call the game made.
     unsafe { original(manager) };
 }
@@ -858,7 +857,7 @@ unsafe extern "system" fn page_check(out: *mut *const c_void, uri: *const c_void
         return out;
     };
     // SAFETY: the function this call site was verified to call.
-    let original: game::PageCheck = unsafe { game.function(game.build.page_check.target) };
+    let original = unsafe { function!(game.address(game.build.page_check.target) => game::PageCheck) };
     let scan = SKIP_SCAN.replace(true);
     // SAFETY: the game passes a valid URI.
     let key = unsafe { uri_key(uri) };
@@ -953,7 +952,7 @@ mod tests {
         let build = unsafe { crate::identify(base) }.expect("unknown game version");
         // The patterns must find the same addresses that are listed.
         // SAFETY: a mapped image that stays loaded and does not run.
-        let code = unsafe { crate::locate::Code::of(base) }.unwrap();
+        let code = unsafe { crate::locate::code_of(base) }.unwrap();
         let located = game::Build::locate(&code, build.timestamp, build.image_size);
         assert_eq!(
             located
@@ -973,15 +972,31 @@ mod tests {
         for site in &sites {
             assert_eq!(target(site), base + site.target as usize);
         }
-        // SAFETY: the build matches and nothing runs in the image.
-        assert_eq!(unsafe { install(build, base) }, Ok(()));
-        let reached: Vec<usize> = sites
-            .iter()
-            // SAFETY: a stub holds its destination after the 6-byte jump.
-            .map(|site| unsafe { ptr::read_unaligned((target(site) + 6) as *const usize) })
-            .collect();
-        assert_eq!(reached.first(), Some(&(rebuild as game::Rebuild as usize)));
-        assert_eq!(reached.last(), Some(&(tooltips_init as game::Tooltips as usize)));
+        // A reload rewrites these spans as a whole, so they must be small and contain no other call that changes.
+        for sequence in build.sequences() {
+            let span = patch::span(0, &sequence);
+            assert!(span.len() < 0x1000, "{span:x?}");
+            let inside: Vec<_> = sites.iter().filter(|site| span.contains(&(site.at as usize))).collect();
+            assert!(inside.iter().all(|site| sequence.contains(site)) && inside.len() == sequence.len());
+        }
+        let install_once = || {
+            // SAFETY: the build matches and nothing runs in the image.
+            assert_eq!(unsafe { install(build, base) }, Ok(()));
+            let reached: Vec<usize> = sites
+                .iter()
+                // SAFETY: a stub holds its destination after the 6-byte jump.
+                .map(|site| unsafe { ptr::read_unaligned((target(site) + 6) as *const usize) })
+                .collect();
+            assert_eq!(reached.first(), Some(&(rebuild as game::Rebuild as usize)));
+            assert_eq!(reached.last(), Some(&(tooltips_init as game::Tooltips as usize)));
+        };
+        #[cfg(feature = "debug-tools")]
+        // SAFETY: a private mapping that only `install` changes.
+        unsafe {
+            crate::hot::assert_reversible(base, build.image_size as usize, install_once);
+        }
+        #[cfg(not(feature = "debug-tools"))]
+        install_once();
         // SAFETY: as above.
         assert!(unsafe { install(build, base) }.is_err());
     }
@@ -999,36 +1014,41 @@ mod tests {
         let mut entries = [0_usize; 18];
         entries[8] = 5;
         entries[17] = 7;
-        let check = |function: usize, target: usize, handle: usize, entries: usize| {
-            let length = if entries == 0 { 0 } else { 2 << 32 };
-            let canvas: [usize; 14] = core::array::from_fn(|index| match index {
+        let number = ptr::without_provenance::<c_void>;
+        let check = |function: usize, target: usize, handle: usize, entries: *const c_void| {
+            let length = if entries.is_null() { 0 } else { 2 << 32 };
+            let canvas: [*const c_void; 14] = core::array::from_fn(|index| match index {
                 12 => entries,
-                13 => length,
-                _ => 0,
+                13 => number(length),
+                _ => ptr::null(),
             });
-            let canvas = (&raw const canvas).addr();
-            let owner: [usize; 11] = core::array::from_fn(|index| if index == 10 { canvas } else { 0 });
+            let canvas = (&raw const canvas).cast::<c_void>();
+            let owner: [*const c_void; 11] =
+                core::array::from_fn(|index| if index == 10 { canvas } else { ptr::null() });
             let target = if target == HERE {
-                canvas + tooltips::CANVAS_LIST
+                canvas.wrapping_byte_add(tooltips::CANVAS_LIST)
             } else {
-                target
+                number(target)
             };
-            let subscription = [function, 0, 0, target, handle];
-            let manager: [usize; 14] = core::array::from_fn(|index| match index {
-                1 if function != 0 => (&raw const subscription).addr(),
-                13 => (&raw const owner).addr(),
-                _ => 0,
+            let subscription = [number(function), ptr::null(), ptr::null(), target, number(handle)];
+            let manager: [*const c_void; 14] = core::array::from_fn(|index| match index {
+                1 if function != 0 => (&raw const subscription).cast(),
+                13 => (&raw const owner).cast(),
+                _ => ptr::null(),
             });
             // SAFETY: laid out like the game's object.
             unsafe { has_lost_subscription((&raw const manager).cast_mut().cast(), UNSUBSCRIBE) }
         };
-        let filled = (&raw const entries).addr();
+        let filled = (&raw const entries).cast();
         assert!(!check(0, HERE, 0, filled), "not subscribed");
         assert!(!check(0x99, ELSEWHERE, 0, filled), "placeholder");
         assert!(!check(UNSUBSCRIBE, HERE, 5, filled), "first entry");
         assert!(!check(UNSUBSCRIBE, HERE, 7, filled), "last entry");
         assert!(check(UNSUBSCRIBE, HERE, 6, filled), "new canvas at the same address");
-        assert!(check(UNSUBSCRIBE, HERE, 5, 0), "the same, and nothing subscribed yet");
+        assert!(
+            check(UNSUBSCRIBE, HERE, 5, ptr::null()),
+            "the same, and nothing subscribed yet"
+        );
         assert!(
             check(UNSUBSCRIBE, ELSEWHERE, 5, filled),
             "destroyed canvas, must not be read"

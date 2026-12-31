@@ -299,14 +299,13 @@ impl Build {
     ///
     /// # Errors
     /// The names of what is missing or not as expected. All of it is needed.
-    pub(crate) fn locate(code: &Code<'_>, timestamp: u32, image_size: u32) -> Result<Self, Vec<&'static str>> {
+    pub(crate) fn locate(code: &Code, timestamp: u32, image_size: u32) -> Result<Self, Vec<&'static str>> {
         let found = locate::find(code, PATTERNS);
         let mut missing: Vec<&'static str> = PATTERNS
             .iter()
             .map(|&(name, _)| name)
             .filter(|name| !found.contains_key(name))
             .collect();
-        missing.dedup();
         let mut address = |name: &'static str| {
             let address = found.get(name).and_then(|&at| Rva::try_from(at).ok());
             address.unwrap_or_else(|| {
@@ -391,8 +390,20 @@ impl Build {
             ),
         ];
         missing.extend(checks.iter().filter(|(_, good)| !good).map(|&(name, _)| name));
+        missing.sort_unstable();
         missing.dedup();
         if missing.is_empty() { Ok(build) } else { Err(missing) }
+    }
+
+    /// Calls of one game function whose hooks pass state on to the next one. A reload may not come in between.
+    #[must_use]
+    pub fn sequences(&self) -> [Vec<CallSite>; 2] {
+        let styles = [
+            &[self.load_styles, self.mod_styles, self.styles_ready][..],
+            &self.load_sub_styles,
+            &self.add_sub_styles,
+        ];
+        [styles.concat(), vec![self.parse_xaml_text, self.build_xaml_objects]]
     }
 
     /// Every call that gets redirected.

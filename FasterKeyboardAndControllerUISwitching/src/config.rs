@@ -1,5 +1,7 @@
 //! Optional configuration file (`FasterKeyboardAndControllerUISwitching.toml`) next to the DLL.
 
+#![forbid(unsafe_code)]
+
 use std::{fs, path::Path};
 
 /// User-configurable mod options. Missing files or keys use defaults.

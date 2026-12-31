@@ -1,8 +1,8 @@
 # Builds and packages reproducible zips in dist\:
 #   1. FasterKeyboardAndControllerUISwitching-<version>.zip      (user release for Native Mod Loader, no source code)
-#   2. FasterKeyboardAndControllerUISwitching-<version>-src.zip  (clean core source only, no internal docs/research/tools)
+#   2. FasterKeyboardAndControllerUISwitching-<version>-src.zip  (source and checks, no internal docs/research/tools)
 $ErrorActionPreference = 'Stop'
-& "$PSScriptRoot\build.ps1"
+& "$PSScriptRoot\build.ps1" -RequireExe
 
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -69,20 +69,23 @@ $userZip = "$dist\FasterKeyboardAndControllerUISwitching-$version.zip"
 Write-ReproducibleZip -SourceDir $stage -DestinationZip $userZip
 Remove-Item $stage -Recurse -Force
 
-# --- 2. Clean core source archive (explicit allowlist only; excludes docs/, prototype/, research/, tools/, AI notes) ---
+# --- 2. Clean core source archive (explicit allowlist only; excludes docs/, prototype/, research/, the game tools and AI notes) ---
 $srcRootName = "FasterKeyboardAndControllerUISwitching-$version"
 $srcStage = "$dist\stage-src"
 if (Test-Path $srcStage) { Remove-Item $srcStage -Recurse -Force }
-New-Item "$srcStage\.cargo", "$srcStage\src", "$srcStage\tests", "$srcStage\examples" -ItemType Directory -Force | Out-Null
+New-Item "$srcStage\.cargo", "$srcStage\src", "$srcStage\tests", "$srcStage\examples", "$srcStage\core\src", "$srcStage\tools", "$srcStage\verification\loom" -ItemType Directory -Force | Out-Null
 
 $topFiles = @(
     'Cargo.toml',
     'Cargo.lock',
     'clippy.toml',
     'rustfmt.toml',
+    'rust-toolchain.toml',
     '.gitignore',
     'build.ps1',
     'release.ps1',
+    'reload.ps1',
+    'verify.ps1',
     'LICENSE'
 )
 foreach ($f in $topFiles) {
@@ -100,6 +103,28 @@ Copy-Item "$PSScriptRoot\src\*.rs" "$srcStage\src\"
 Copy-Item "$PSScriptRoot\tests\*.rs" "$srcStage\tests\"
 if (Test-Path "$PSScriptRoot\examples\*.rs") {
     Copy-Item "$PSScriptRoot\examples\*.rs" "$srcStage\examples\"
+}
+Copy-Item "$PSScriptRoot\core\Cargo.toml" "$srcStage\core\"
+Copy-Item "$PSScriptRoot\core\src\*.rs" "$srcStage\core\src\"
+Copy-Item "$PSScriptRoot\tools\check_architecture.py", "$PSScriptRoot\tools\add_core.py" "$srcStage\tools\"
+foreach ($f in 'Cargo.toml', 'Cargo.lock', 'checks.rs') {
+    Copy-Item "$PSScriptRoot\verification\loom\$f" "$srcStage\verification\loom\"
+}
+
+# The package must build on its own. A separate target folder keeps the DLL that was checked.
+$previousTarget = $env:CARGO_TARGET_DIR
+$env:CARGO_TARGET_DIR = "$dist\stage-target"
+Push-Location $srcStage
+try {
+    python -B tools\check_architecture.py
+    if ($LASTEXITCODE -ne 0) { throw 'The source package fails the architecture check' }
+    cargo build --release --locked --all-targets
+    if ($LASTEXITCODE -ne 0) { throw 'The source package does not build' }
+}
+finally {
+    Pop-Location
+    $env:CARGO_TARGET_DIR = $previousTarget
+    Remove-Item "$dist\stage-target" -Recurse -Force -ErrorAction Ignore
 }
 
 $srcZip = "$dist\FasterKeyboardAndControllerUISwitching-$version-src.zip"

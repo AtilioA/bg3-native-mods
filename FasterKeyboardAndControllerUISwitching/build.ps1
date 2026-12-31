@@ -1,29 +1,53 @@
-# Checks and builds the release DLL.
+# Checks the mod, then builds the player DLL and the debug DLL (<name>_debug.dll, with reloads) in dist\.
 param(
-    # Copy the DLL to the game for Native Mod Loader. Close the game first.
+    # Copy the player DLL to the game for Native Mod Loader. Close the game first.
     [switch]$Install,
-    [string]$GameBin = 'C:\Program Files (x86)\Steam\steamapps\common\Baldurs Gate 3\bin'
+    [string]$GameBin = 'C:\Program Files (x86)\Steam\steamapps\common\Baldurs Gate 3\bin',
+    # Fail instead of warn when the executables for the offline tests are missing.
+    [switch]$RequireExe
 )
 
 $ErrorActionPreference = 'Stop'
+$name = 'FasterKeyboardAndControllerUISwitching'
 
 function Invoke-Cargo {
     cargo @args
     if ($LASTEXITCODE -ne 0) { throw "cargo $args failed ($LASTEXITCODE)" }
 }
 
+# Only the debug DLL may contain the reload code of src\hot.rs.
+function Assert-Markers([string]$Dll, [bool]$Expected) {
+    $text = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($Dll))
+    foreach ($marker in 'hot_start', 'debug-tools enabled') {
+        if ($text.Contains($marker) -ne $Expected) { throw "$Dll`: '$marker' present: $(-not $Expected)" }
+    }
+}
+
+$previousBin, $previousExe = $env:BG3_BIN, $env:BG3_EXE
 Push-Location $PSScriptRoot
 try {
-    Invoke-Cargo fmt --check
-    Invoke-Cargo clippy --all-targets --locked
-    Invoke-Cargo test --locked
-    if (Test-Path "$GameBin\bg3_dx11.exe") {
+    python -B tools\check_architecture.py
+    if ($LASTEXITCODE -ne 0) { throw 'Architecture check failed' }
+    Invoke-Cargo fmt --all --check
+    $features = @(), @('--features', 'debug-tools')
+    foreach ($feature in $features) {
+        Invoke-Cargo clippy --workspace --all-targets --locked @feature
+        Invoke-Cargo test --workspace --locked @feature
+    }
+    if ((Test-Path "$GameBin\bg3_dx11.exe") -and (Test-Path "$GameBin\bg3.exe")) {
         $env:BG3_BIN = $GameBin
+        # One process for each executable, because both map to the same kind of private image.
         foreach ($exe in 'bg3_dx11.exe', 'bg3.exe') {
             $env:BG3_EXE = $exe
-            Invoke-Cargo test --locked '--' --ignored
+            foreach ($feature in $features) {
+                Invoke-Cargo test --locked @feature '--' --ignored | Tee-Object -Variable report
+                if (-not ($report -match 'installs_into_the_real_executable \.\.\. ok')) { throw "$exe was not tested" }
+            }
         }
     }
+    elseif ($RequireExe) { throw "No bg3_dx11.exe and bg3.exe in $GameBin" }
+    else { Write-Warning "Tests with the real executables skipped: none in $GameBin" }
+
     # Keep local folder names and build timestamps out of the published DLL so builds are reproducible.
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$HOME\.cargo" }
     $flags = @(
@@ -33,11 +57,17 @@ try {
         "link-arg=/Brepro"
     )
     $quotedFlags = ($flags | ForEach-Object { "'$_'" }) -join ', '
-    Invoke-Cargo build --release --locked --config "target.x86_64-pc-windows-msvc.rustflags=[$quotedFlags]"
-    $target = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).target_directory
+    $config = "target.x86_64-pc-windows-msvc.rustflags=[$quotedFlags]"
+    $metadata = Invoke-Cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
+    $output = "$($metadata.target_directory)\x86_64-pc-windows-msvc"
+    Invoke-Cargo build --locked --config $config --profile diagnostic --features debug-tools
+    Invoke-Cargo build --locked --config $config --release
+    Assert-Markers "$output\diagnostic\$name.dll" $true
+    Assert-Markers "$output\release\$name.dll" $false
     New-Item dist -ItemType Directory -Force | Out-Null
-    Copy-Item "$target\x86_64-pc-windows-msvc\release\FasterKeyboardAndControllerUISwitching.dll" dist\
-    Write-Output "Built $PSScriptRoot\dist\FasterKeyboardAndControllerUISwitching.dll"
+    Copy-Item "$output\diagnostic\$name.dll" "dist\${name}_debug.dll"
+    Copy-Item "$output\release\$name.dll" dist\
+    Write-Output "Built $PSScriptRoot\dist\$name.dll and ${name}_debug.dll"
     if ($Install) {
         if (Test-Path "$GameBin\NativeMods\UISwitchCache.dll") {
             throw "Remove $GameBin\NativeMods\UISwitchCache.dll first, or the mod can load twice"
@@ -46,11 +76,11 @@ try {
             throw "Remove $GameBin\UISwitchCache.asi first, or the mod can load twice"
         }
         New-Item "$GameBin\NativeMods" -ItemType Directory -Force | Out-Null
-        Copy-Item dist\FasterKeyboardAndControllerUISwitching.dll "$GameBin\NativeMods\"
-        Write-Output "Installed as $GameBin\NativeMods\FasterKeyboardAndControllerUISwitching.dll"
+        Copy-Item "dist\$name.dll" "$GameBin\NativeMods\"
+        Write-Output "Installed as $GameBin\NativeMods\$name.dll"
     }
 }
 finally {
-    Remove-Item Env:BG3_BIN, Env:BG3_EXE -ErrorAction SilentlyContinue
+    $env:BG3_BIN, $env:BG3_EXE = $previousBin, $previousExe
     Pop-Location
 }

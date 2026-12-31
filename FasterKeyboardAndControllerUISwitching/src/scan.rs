@@ -148,8 +148,8 @@ mod tests {
         let heap_str = b"/MainUI;component/Pages/HotBar.xaml\0";
         let mut heap_uri = [0_u8; uri::SIZE];
         heap_uri[uri::INLINE_FLAG] = 0;
-        let ptr_bytes = (heap_str.as_ptr() as usize).to_le_bytes();
-        heap_uri[uri::TEXT..uri::TEXT + ptr_bytes.len()].copy_from_slice(&ptr_bytes);
+        // SAFETY: the pointer fits in the buffer.
+        unsafe { ptr::write_unaligned(heap_uri.as_mut_ptr().add(uri::TEXT).cast(), heap_str.as_ptr()) };
         // SAFETY: valid heap-backed Uri buffer.
         assert!(unsafe { InlineUri::copy_from(heap_uri.as_ptr().cast()) }.is_none());
         // SAFETY: valid heap-backed Uri buffer pointing to NUL-terminated bytes.
