@@ -547,6 +547,7 @@ unsafe fn first(path: &[u8], ask: impl Fn(*const Index) -> Option<bool>) -> bool
 }
 
 /// Whether a file is in any pak, and not deleted by the first that knows it.
+// untested: needs the game's list of paks. `owners`, which decides what to ask, has tests.
 unsafe extern "system" fn has_file(path: *const Text) -> u8 {
     // SAFETY: the game's own arguments and functions.
     unsafe {
@@ -562,6 +563,7 @@ unsafe extern "system" fn has_file(path: *const Text) -> u8 {
 }
 
 /// Whether a folder is in any pak.
+// untested: needs the game's list of paks. `owners`, which decides what to ask, has tests.
 unsafe extern "system" fn has_folder(path: *const Text) -> u8 {
     // SAFETY: as above.
     unsafe {
@@ -582,16 +584,19 @@ unsafe fn list(original: usize, index: *const Index, path: *const Text, more: [u
     }
 }
 
+// untested: needs the game's list of paks. `owners`, which decides what to ask, has tests.
 unsafe extern "system" fn list_files(index: *const Index, path: *const Text, a: usize, b: usize, c: usize) {
     // SAFETY: the game's own call.
     unsafe { list(addrs().0.lists[0].1, index, path, [a, b, c]) }
 }
 
+// untested: needs the game's list of paks. `owners`, which decides what to ask, has tests.
 unsafe extern "system" fn list_some_files(index: *const Index, path: *const Text, a: usize, b: usize, c: usize) {
     // SAFETY: the game's own call.
     unsafe { list(addrs().0.lists[1].1, index, path, [a, b, c]) }
 }
 
+// untested: needs the game's list of paks. `owners`, which decides what to ask, has tests.
 unsafe extern "system" fn pak_has_file(pak: *const Pak, path: *const Path) -> u8 {
     // SAFETY: the game's own call, with the list locked.
     unsafe {
@@ -606,6 +611,7 @@ unsafe extern "system" fn pak_has_file(pak: *const Pak, path: *const Path) -> u8
 ///
 /// # Safety
 /// The game must have locked its list, and may use the result only until it unlocks it.
+// untested: needs the game's list of paks. `owners`, which decides what to ask, has tests.
 unsafe extern "system" fn paks_for(path: *const Text) -> *const [*const *const Pak; 2] {
     // SAFETY: the game's own path and list (caller).
     unsafe {

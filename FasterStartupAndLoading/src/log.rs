@@ -34,6 +34,8 @@ pub(crate) fn open(path: &Path, keep: bool) {
 
 /// Writes one line.
 pub(crate) fn line(text: fmt::Arguments<'_>) {
+    #[cfg(test)]
+    eprintln!("{text}");
     if let Some(file) = FILE.get() {
         let mut file = file.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = writeln!(file, "[FasterStartupAndLoading] {text}");

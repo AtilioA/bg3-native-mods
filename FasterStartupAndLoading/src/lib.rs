@@ -14,6 +14,8 @@ mod ahead;
 mod clock;
 mod config;
 mod fade;
+#[cfg(test)]
+mod fake_game;
 mod files;
 mod folders;
 mod game;
@@ -201,6 +203,7 @@ static MODULE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 /// # Safety
 /// Only for the Windows loader.
 #[unsafe(no_mangle)]
+// untested: Windows calls it, and it only keeps the module's address.
 pub unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_void) -> BOOL {
     if reason == DLL_PROCESS_ATTACH {
         MODULE.store(module, Ordering::Release);
@@ -213,6 +216,7 @@ pub unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_vo
 /// # Safety
 /// Must run before the game enters main and starts its UI.
 #[unsafe(no_mangle)]
+// untested: starts the mod in the game. The executable test installs every group.
 pub unsafe extern "C" fn Init() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
@@ -260,16 +264,19 @@ mod tests {
         }
     }
 
-    /// Needs `BG3_COPY`: a copy of `bg3_dx11.exe` or `bg3.exe`. It is mapped, never run.
+    /// Needs `GAME_EXE`: a copy of `bg3_dx11.exe` or `bg3.exe`. It is mapped, never run.
     #[test]
     #[ignore = "needs a copy of the game executable"]
     fn patches_the_real_executable() {
-        let path = env::var_os("BG3_COPY").unwrap();
+        let path = env::var_os("GAME_EXE").unwrap();
         let path: Vec<u16> = path.encode_wide().chain([0]).collect();
         // SAFETY: maps the file without running anything in it; only its own memory is changed.
         unsafe {
             let base = LoadLibraryExW(path.as_ptr(), ptr::null_mut(), DONT_RESOLVE_DLL_REFERENCES) as usize;
             let build = image::identify(base).unwrap();
+            for (name, rva) in locate::find(&locate::read(base).unwrap(), patterns::PATTERNS) {
+                println!("target {name}: {rva:#x}");
+            }
             // The patterns must find the same addresses that are listed.
             let locate = || {
                 let mut located = Build::locate(base, &locate::read(base).unwrap(), build.timestamp, build.image_size);
@@ -280,13 +287,15 @@ mod tests {
                 located
             };
             assert_eq!(locate(), *build);
+            let mut config = Config {
+                dlss_settings: true,
+                ..Config::default()
+            };
+            config.drop_missing(build);
             let game = Game {
                 base,
                 build: Box::leak(Box::new(locate())),
-                config: Config {
-                    dlss_settings: true,
-                    ..Config::default()
-                },
+                config,
             };
             let install = || {
                 // The imports are not resolved, so the entries still point at the names in the file.
@@ -299,8 +308,23 @@ mod tests {
                     let real = GetProcAddress(kernel, wanted.as_ptr().cast()).unwrap() as usize;
                     patch::replace(&[(entry as usize, &entry.read().to_le_bytes(), &real.to_le_bytes())]).unwrap();
                 }
+                // As if another mod had the loop of the server: the client still gets its own.
+                let config = Config {
+                    uncap: ticks::Loops {
+                        server: true,
+                        client: false,
+                    },
+                    ..Config::default()
+                };
+                if !build.lacks(&["ticks"]) {
+                    ticks::install(&Game { config, ..game }).unwrap();
+                }
                 for group in GROUPS {
-                    assert!((group.on)(&game.config), "{}", group.name);
+                    if !(group.on)(&game.config) {
+                        assert!(!build.missing.is_empty(), "{}", group.name);
+                        eprintln!("off: {}", group.name);
+                        continue;
+                    }
                     (group.install)(&game).unwrap_or_else(|error| panic!("{}: {error}", group.name));
                     (group.install)(&game).expect_err(group.name);
                 }

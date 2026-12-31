@@ -25,7 +25,7 @@ pub(crate) fn now() -> u64 {
 #[cfg(miri)]
 pub(crate) fn now() -> u64 {
     static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
-    START.elapsed().as_secs().wrapping_add(1000).wrapping_mul(1000)
+    u64::try_from(START.elapsed().as_millis()).unwrap_or(0).wrapping_add(1)
 }
 
 #[cfg(test)]

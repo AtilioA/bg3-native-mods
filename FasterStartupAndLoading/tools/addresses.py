@@ -68,6 +68,8 @@ ADDRESSES = {
     "tile_sleep": 0x432F9B2,
     "passives": covering(0x7A24C9, 0x7A24C9, 0x7A2567),
     "honour.load": 0x5E7E3B,
+    # Only to check an offset: where the client has its list of mods. 4.69.46 and older have it at +0x128.
+    "honour mods": covering(0x5E75B5, 0x5E75A1, 0x5E75B5),
     # Up to the last call in the loop.
     "honour.rules": covering(0x2F9DAE0, 0x2F9DAE0, 0x2F9DC22),
     "stats.call 0": 0x3C716CB,

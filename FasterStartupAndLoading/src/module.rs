@@ -101,6 +101,7 @@ fn wait(ready: impl Fn(&Progress) -> bool) {
     drop(waited.unwrap_or_else(PoisonError::into_inner));
 }
 
+// loom: one mutex guards all of `Progress`. What matters is which job waits for which, in verification/Overlap.tla.
 fn change(edit: impl FnOnce(&mut Progress)) {
     edit(&mut progress());
     CHANGED.notify_all();
@@ -504,5 +505,293 @@ mod tests {
         kinds.sort_by_key(|&kind| importance(kind, m));
         kinds.reverse();
         assert_eq!(kinds[..3], [m.tags, m.slow[0], m.slow[1]]);
+    }
+
+    /// Runs the hooks as the game does: a thread that polls the steps, and workers that take jobs in order.
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        clippy::arithmetic_side_effects,
+        reason = "the hooks only get the stand-in objects below, and an overflow should fail the test"
+    )]
+    mod load {
+        use std::{
+            collections::VecDeque,
+            thread,
+            time::{Duration, Instant},
+        };
+
+        use super::super::*;
+
+        const WORKERS: usize = 5;
+        const NAMES: [&str; 4] = ["plain", "tags", "slow 1", "slow 2"];
+
+        const PARTS: [&str; 16] = [
+            "localization",
+            "voices",
+            "sound",
+            "sound end",
+            "text",
+            "formulas",
+            "scripts",
+            "stats end",
+            "content",
+            "templates",
+            "atlases",
+            "last",
+            "plain",
+            "tags",
+            "slow 1",
+            "slow 2",
+        ];
+
+        type Job = fn(usize);
+
+        /// Which of them takes long.
+        static LATE: AtomicUsize = AtomicUsize::new(0);
+
+        static JOBS: Mutex<VecDeque<Job>> = Mutex::new(VecDeque::new());
+        /// What the game's own functions did: `true` at the start, `false` at the end.
+        static DONE: Mutex<Vec<(&str, bool)>> = Mutex::new(Vec::new());
+        /// Localization and sound run another job while they wait for something.
+        static HELP: AtomicBool = AtomicBool::new(false);
+        static BANK_OBJECTS: Mutex<Vec<(usize, &str)>> = Mutex::new(Vec::new());
+
+        fn log(name: &'static str, start: bool) {
+            DONE.lock().unwrap().push((name, start));
+        }
+
+        fn work(name: &'static str) {
+            log(name, true);
+            let slow = LATE.load(Ordering::Relaxed) == PARTS.iter().position(|&part| part == name).unwrap();
+            thread::sleep(Duration::from_millis(if slow { 8 } else { 0 }));
+            log(name, false);
+        }
+
+        fn take(loader: usize) {
+            let job = JOBS.lock().unwrap().pop_front();
+            match job {
+                Some(job) => job(loader),
+                None => thread::sleep(Duration::from_micros(50)),
+            }
+        }
+
+        fn help() {
+            if HELP.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(1));
+                take(LOADER.load(Ordering::Relaxed));
+            }
+        }
+
+        fn finish(loader: usize) {
+            // SAFETY: the counter of the stand-in loader.
+            unsafe { AtomicU32::from_ptr((loader + UNFINISHED) as *mut u32) }.fetch_sub(1, Ordering::SeqCst);
+        }
+
+        macro_rules! game {
+            ($($name:ident $text:literal $then:expr;)*) => {$(
+                unsafe extern "system" fn $name(a: usize, _: usize, _: usize) -> usize {
+                    work($text);
+                    let then: fn(usize) = $then;
+                    then(a);
+                    0
+                }
+            )*};
+        }
+        // Stats and templates get a pointer to the address of the loader, and count themselves as finished.
+        game! {
+            game_localization "localization" |_| help();
+            game_voices "voices" |_| ();
+            game_sound "sound" |_| help();
+            game_last "last" |_| ();
+            game_content "content" |_| ();
+            game_atlases "atlases" |_| ();
+            game_formulas "formulas" |_| ();
+            game_stats_end "stats end" |_| ();
+            game_templates "templates" |loader| finish(unsafe { ptr::read(loader as *const usize) });
+            game_stats "text" |loader| {
+                // SAFETY: the calls in the game's function for stats.
+                unsafe {
+                    formulas(0, 0, 0);
+                    work("scripts");
+                    stats_end(0, 0, 0);
+                    finish(ptr::read(loader as *const usize));
+                }
+            };
+        }
+
+        unsafe extern "system" fn game_sound_end(
+            _: usize,
+            _: usize,
+            _: usize,
+            _: usize,
+            _: f32,
+            _: usize,
+            _: usize,
+        ) -> usize {
+            work("sound end");
+            0
+        }
+
+        unsafe extern "system" fn game_bank(bank: usize, _: usize, _: usize) -> usize {
+            let name = BANK_OBJECTS
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|known| known.0 == bank)
+                .unwrap()
+                .1;
+            work(name);
+            0
+        }
+
+        /// The jobs that the game queues in each step. `finish` is in the job, or in the function that it calls.
+        fn jobs(step: i32) -> Vec<Job> {
+            let bank_job: Job = |_| unsafe { _ = bank(0, 0, 0) };
+            match step {
+                0 => vec![
+                    |loader| unsafe {
+                        localization(0, 0, 0);
+                        finish(loader);
+                    },
+                    |loader| unsafe {
+                        sound(0, 0, 0);
+                        sound_end(0, 0, 0, 0, 0.0, 0, 0);
+                        finish(loader);
+                    },
+                ],
+                1 => vec![bank_job, bank_job, bank_job, bank_job, |loader| unsafe {
+                    last_bank(0, 0, 0);
+                    finish(loader);
+                }],
+                2 => vec![
+                    |loader| unsafe {
+                        content(0, 0, 0);
+                        finish(loader);
+                    },
+                    |_| unsafe { _ = templates(0, 0, 0) },
+                    |_| unsafe { _ = stats(0, 0, 0) },
+                ],
+                3 => vec![|loader| unsafe {
+                    voices(0, 0, 0);
+                    atlases(0, 0, 0);
+                    finish(loader);
+                }],
+                _ => Vec::new(),
+            }
+        }
+
+        /// Loads once, and returns what the game's functions did.
+        fn load(loader: usize) -> Vec<(&'static str, bool)> {
+            DONE.lock().unwrap().clear();
+            let end = Instant::now() + Duration::from_secs(20);
+            // SAFETY: the counter of the stand-in loader.
+            let unfinished = unsafe { AtomicU32::from_ptr((loader + UNFINISHED) as *mut u32) };
+            let (mut now, mut order) = (0, Vec::new());
+            while now < 5 || unfinished.load(Ordering::SeqCst) != 0 {
+                assert!(Instant::now() < end, "stuck in step {now}: {:?}", DONE.lock().unwrap());
+                // SAFETY: the stand-in loader.
+                if now < 5 && unsafe { step(loader, &raw mut now) } == 0 {
+                    order.push(now);
+                    for job in jobs(now) {
+                        unfinished.fetch_add(1, Ordering::SeqCst);
+                        JOBS.lock().unwrap().push_back(job);
+                    }
+                    now += 1;
+                }
+                thread::sleep(Duration::from_micros(50));
+            }
+            assert_eq!(order, [0, 2, 1, 3, 4]);
+            mem::take(&mut *DONE.lock().unwrap())
+        }
+
+        #[test]
+        fn every_part_runs_once_and_after_what_it_needs() {
+            let m = &game::DX11.module;
+            let base = crate::fake_game::map(
+                0x0700_0000,
+                &[
+                    (m.localization.1, game_localization as Function as usize),
+                    (m.voices.1, game_voices as Function as usize),
+                    (m.sound.1, game_sound as Function as usize),
+                    (m.sound_end.1, game_sound_end as PlayEvent as usize),
+                    (m.last_bank.1, game_last as Function as usize),
+                    (m.content.1, game_content as Function as usize),
+                    (m.atlases.1, game_atlases as Function as usize),
+                    (m.formulas.1, game_formulas as Function as usize),
+                    (m.stats_end.1, game_stats_end as Function as usize),
+                    (m.templates, game_templates as Function as usize),
+                    (m.stats, game_stats as Function as usize),
+                ],
+            );
+            BASE.store(base, Ordering::Relaxed);
+            // The function table of a bank says of what kind it is.
+            let tables = [m.voices.1 + 0x20, m.tags, m.slow[0], m.slow[1]];
+            let banks: Vec<usize> = tables
+                .iter()
+                .zip(NAMES)
+                .map(|(table, name)| {
+                    // SAFETY: free space in the stand-in image.
+                    unsafe { ((base + table + 8) as *mut usize).write_unaligned(game_bank as Function as usize) };
+                    let bank = Box::leak(Box::new([base + table])).as_ptr() as usize;
+                    BANK_OBJECTS.lock().unwrap().push((bank, name));
+                    bank
+                })
+                .collect();
+            let mut list = [0_usize; 7];
+            list[BANK_COUNT / 8] = banks.len() << 32;
+            list[BANKS / 8] = banks.leak().as_ptr() as usize;
+            let mut client = [0_usize; 41];
+            client[MODULE[1] / 8] = Box::leak(Box::new([0_usize; 64])).as_ptr() as usize;
+            let mut loader = [0_usize; 7];
+            loader[MODULE[0] / 8] = Box::leak(Box::new(client)).as_ptr() as usize;
+            loader[BANK_LIST / 8] = Box::leak(Box::new(list)).as_ptr() as usize;
+            let loader = Box::leak(Box::new(loader)).as_mut_ptr() as usize;
+
+            for _ in 0..WORKERS {
+                thread::spawn(move || {
+                    loop {
+                        take(loader);
+                    }
+                });
+            }
+            for round in 0..PARTS.len() * 4 {
+                let (atlas_overlap, help) = (round & 1 != 0, round & 2 != 0);
+                LATE.store(round / 4, Ordering::Relaxed);
+                ATLAS_OVERLAP.store(atlas_overlap, Ordering::Relaxed);
+                HELP.store(help, Ordering::Relaxed);
+                let done = load(loader);
+                let find = |name, start| {
+                    let found: Vec<usize> = (0..done.len()).filter(|&at| done[at] == (name, start)).collect();
+                    assert_eq!(found.len(), 1, "{name}: {done:?}");
+                    found[0]
+                };
+                let mut rules = vec![
+                    ("localization", "voices"),
+                    ("text", "formulas"),
+                    ("tags", "templates"),
+                    ("tags", "formulas"),
+                    ("plain", "formulas"),
+                    ("last", "formulas"),
+                    ("slow 1", "scripts"),
+                    ("slow 2", "scripts"),
+                    ("formulas", "scripts"),
+                    ("content", "atlases"),
+                    ("content", "stats end"),
+                    ("templates", "stats end"),
+                    ("scripts", "stats end"),
+                    ("sound", "sound end"),
+                ];
+                if !help {
+                    rules.push(("localization", "formulas"));
+                    rules.extend(NAMES.map(|bank| ("sound end", bank)));
+                }
+                if !atlas_overlap {
+                    rules.push(("atlases", "stats end"));
+                }
+                for (first, then) in rules {
+                    assert!(find(first, false) < find(then, true), "{first} before {then}: {done:?}");
+                }
+            }
+        }
     }
 }

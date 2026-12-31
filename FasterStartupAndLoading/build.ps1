@@ -26,7 +26,7 @@ try {
                 Write-Warning "Not tested: $GameBin\$exe does not exist"
                 continue
             }
-            $env:BG3_COPY = "$GameBin\$exe"
+            $env:GAME_EXE = "$GameBin\$exe"
             # One process per test: installed functions keep the addresses of the executable they were installed in.
             # With debug-tools, the first one also undoes every change, as a reload does.
             foreach ($test in 'tests::patches_the_real_executable', 'stats::tests::finds_text_like_the_game') {
@@ -36,6 +36,8 @@ try {
             }
         }
     }
+    python -B tools\check_coverage.py
+    if ($LASTEXITCODE -ne 0) { throw 'A hook has neither a test nor a reason' }
     # Keep local folder names and build timestamps out of the published DLL so builds are reproducible.
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$HOME\.cargo" }
     $flags = @(
@@ -76,6 +78,6 @@ try {
     }
 }
 finally {
-    Remove-Item Env:BG3_COPY -ErrorAction SilentlyContinue
+    Remove-Item Env:GAME_EXE -ErrorAction SilentlyContinue
     Pop-Location
 }

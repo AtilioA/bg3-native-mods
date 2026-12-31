@@ -78,6 +78,23 @@ pub(crate) const fn server_works(state: u32) -> bool {
     client_waits(state) || matches!(state, 10 | 12)
 }
 
+/// Runs `test` while a stand-in client is in `state`. One at a time, because all hooks ask for the state.
+#[cfg(test)]
+pub(crate) fn in_state<T>(state: u32, test: impl FnOnce() -> T) -> T {
+    static ONE_CLIENT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE_CLIENT.lock();
+    let machine = [0, u64::from(state)];
+    let mut client = [0_usize; CLIENT_MACHINE / 8 + 1];
+    client[CLIENT_MACHINE / 8] = &raw const machine as usize;
+    let client = &raw const client as usize;
+    CLIENT.store(&raw const client as usize, Ordering::Relaxed);
+    travel_pending(false);
+    let result = test();
+    travel_pending(false);
+    CLIENT.store(0, Ordering::Relaxed);
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

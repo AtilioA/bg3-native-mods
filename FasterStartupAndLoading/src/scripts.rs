@@ -167,4 +167,35 @@ mod tests {
         assert!(at(3, 20_000));
         assert_eq!(collected.len(), 1, "old states are forgotten");
     }
+
+    #[test]
+    fn garbage_waits_only_during_a_load() {
+        use crate::state::{RUNNING, in_state, travel_pending};
+
+        let level = 12;
+        let mut shared = Shared {
+            allocate: [0; 2],
+            total: 100,
+            debt: 0,
+        };
+        let state = [0, 0, 0, &raw mut shared as usize];
+        // SAFETY: laid out like a Lua state.
+        let step = || unsafe { later(state.as_ptr() as usize) };
+        assert!(!in_state(RUNNING, step));
+        assert!(in_state(level, step));
+        assert!(in_state(RUNNING, || {
+            travel_pending(true);
+            step()
+        }));
+
+        let collect = |what| too_early(77, what);
+        assert!(!in_state(RUNNING, || collect(STEPS) || collect(STEPS)));
+        in_state(level, || {
+            assert!(!collect(STEPS) && collect(STEPS), "once per normal tick");
+            assert!(
+                !collect(0) && !collect(1),
+                "stopping and a full collection are never late"
+            );
+        });
+    }
 }

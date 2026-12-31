@@ -248,6 +248,7 @@ unsafe fn find_with(
 }
 
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects, reason = "an overflow should fail the test")]
 mod tests {
     use super::*;
     use std::{cell::Cell, collections::HashSet, ptr, thread, time::Duration};
@@ -290,7 +291,9 @@ mod tests {
     #[test]
     fn answers_like_the_game_and_walks_less() {
         let names = ["a/b/1", "a/b/2", "a/c/1", "a/b/c/1", "x", "a/2"];
+        // Answers count for a second, in which Miri gets through a few paks only. These have each name as well.
         let trees: Vec<Tree> = (0..64_usize)
+            .step_by(if cfg!(miri) { 9 } else { 1 })
             .map(|bits| {
                 (0..6)
                     .filter(|bit| bits >> bit & 1 == 1)
@@ -347,9 +350,10 @@ mod tests {
                 assert!(unsafe { find_with(pak, &raw const path, 1, 0, file, node) }.is_null());
             }
         }
-        assert_eq!(WALKS.get(), 128);
+        assert_eq!(WALKS.get(), 2 * u32::try_from(paks.len()).unwrap());
         // Not a test of its own: `CHANGES` counts for all threads.
         forgets_after_a_while_or_a_change();
+        remembers_only_while_the_list_is_locked();
     }
 
     fn forgets_after_a_while_or_a_change() {
@@ -381,5 +385,59 @@ mod tests {
         assert!(!ask(&other), "remembered");
         CHANGES.fetch_add(1, Ordering::Relaxed);
         assert!(ask(&other), "the list of paks changed");
+    }
+
+    /// Looks the same path up twice, as `path`, in the pak whose address is `pak`.
+    unsafe extern "system" fn open(pak: usize, result: usize, path: usize, _: usize, _: usize) -> usize {
+        for _ in 0..2 {
+            // SAFETY: test data for the test's functions.
+            assert!(unsafe { find(pak as *const Index, path as *const Path, 1, 0) }.is_null());
+        }
+        result
+    }
+
+    unsafe extern "system" fn lock(count: *mut c_void) {
+        // SAFETY: the counter of the test.
+        unsafe { *count.cast::<u32>() += 1 };
+    }
+
+    fn remembers_only_while_the_list_is_locked() {
+        FIND_FILE_AT.store(file as FindFile as usize, Ordering::Relaxed);
+        FIND_NODE_AT.store(node as FindNode as usize, Ordering::Relaxed);
+        OPEN_FILE_AT.store(open as OpenFile as usize, Ordering::Relaxed);
+        LOCK_LIST_AT.store(lock as LockList as usize, Ordering::Relaxed);
+        let tree = Tree::new();
+        let index = Index {
+            tree: ptr::from_ref(&tree).cast(),
+            unused: [0; 6],
+            other: 0,
+        };
+        let path = Path {
+            text: c"hook/1".as_ptr().cast(),
+            length: 6,
+        };
+        let (index, path) = (&raw const index, &raw const path);
+        let walks = |ask: &dyn Fn()| {
+            ask();
+            assert!(!WALKING.get());
+            WALKS.take()
+        };
+        WALKS.set(0);
+        // SAFETY: test data for the test's functions.
+        unsafe {
+            let alone = || assert!(find(index, path, 1, 0).is_null());
+            let walk = || assert!(find_in_walk(index, path, 1, 0).is_null());
+            assert_eq!(
+                walks(&|| assert_eq!(open_from_list(index as usize, 7, path as usize, 0, 0), 7)),
+                2
+            );
+            assert_eq!(walks(&walk), 0, "remembered");
+            assert_eq!(walks(&alone), 1, "a new pak could have the address now");
+            let mut locks = 0_u32;
+            let before = changes();
+            lock_list((&raw mut locks).cast());
+            assert_eq!((locks, changes()), (1, before + 1));
+            assert_eq!(walks(&walk), 1, "the list may have changed");
+        }
     }
 }

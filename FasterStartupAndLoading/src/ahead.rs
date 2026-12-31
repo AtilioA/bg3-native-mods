@@ -39,7 +39,7 @@ use crate::{
 const MENU: u32 = 7;
 /// Parts closer together than this are read as one.
 const GAP: u64 = 0x4_0000;
-const BLOCK: u64 = 0x40_0000;
+const BLOCK: u64 = 4 * 1024 * 1024;
 /// Memory that must stay available.
 const SPARE: u64 = 4 << 30;
 const MOST_READS: usize = 1_000_000;
@@ -65,6 +65,7 @@ pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
     Ok(())
 }
 
+// untested: needs the paks that the running game has open. What is done with the noted reads has tests.
 unsafe extern "system" fn read(
     file: HANDLE,
     buffer: *mut u8,

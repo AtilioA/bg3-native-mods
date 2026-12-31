@@ -186,6 +186,7 @@ unsafe extern "system" fn travel(wait: *mut c_void, result: *mut c_void, seconds
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::in_state;
 
     /// Like the game: 7 clear checks in a row end the wait.
     unsafe extern "system" fn check(wait: *mut c_void, result: *mut c_void, _: f32, loading: u16) -> *mut c_void {
@@ -200,6 +201,10 @@ mod tests {
 
     #[test]
     fn travel_ends_after_two_clear_checks_in_a_row() {
+        in_state(0, travel_ends);
+    }
+
+    fn travel_ends() {
         READY_AT.store(check as Ready as usize, Ordering::Relaxed);
         FAST_TRAVEL.store(true, Ordering::Relaxed);
         let mut wait = [NORMAL_MINIMUM, 10.0, 0.0, 0.0];
@@ -212,5 +217,63 @@ mod tests {
         });
         assert_eq!(ends, [0, 0, 0, 0, 0, 1]);
         assert_eq!(wait[0].to_bits(), TRAVEL_MINIMUM.to_bits());
+    }
+
+    /// Returns what it was asked as the result.
+    unsafe extern "system" fn asked(wait: *mut c_void, result: *mut c_void, seconds: f32, what: u16) -> *mut c_void {
+        // SAFETY: the buffers of the test.
+        unsafe {
+            let minimum = wait.cast::<u32>().read();
+            result
+                .cast::<[u32; 3]>()
+                .write([minimum, seconds.to_bits(), u32::from(what)]);
+        }
+        result
+    }
+
+    unsafe extern "system" fn value(object: *mut c_void, _: *const c_void, size: u32) -> *const c_void {
+        assert_eq!(size, 4);
+        object
+    }
+
+    #[test]
+    fn loading_ignores_virtual_textures_and_only_the_menu_waits_less() {
+        in_state(0, || {
+            READY_AT.store(asked as Ready as usize, Ordering::Relaxed);
+            let ask = |hook: Ready, minimum: f32| {
+                let (mut wait, mut result) = ([minimum, 10.0], [0_u32; 3]);
+                // SAFETY: both buffers have the game's layout.
+                let out = unsafe { hook(wait.as_mut_ptr().cast(), result.as_mut_ptr().cast(), 0.25, 0x107) };
+                assert_eq!(out, result.as_mut_ptr().cast());
+                assert_eq!(result[1], 0.25_f32.to_bits());
+                (f32::from_bits(result[0]).to_string(), result[2])
+            };
+            let expect = |minimum: &str, what| (minimum.to_owned(), what);
+            assert_eq!(ask(ready, 0.5), expect("0.5", 0x107));
+            assert_eq!(ask(menu_ready, 0.5), expect("0.5", 0x107));
+            assert!(STARTED.load(Ordering::Relaxed));
+            SKIP_TEXTURES.store(true, Ordering::Relaxed);
+            SHORT_MENU_WAIT.store(true, Ordering::Relaxed);
+            assert_eq!(ask(ready, 0.5), expect("0.5", 0x105));
+            assert_eq!(ask(menu_ready, 0.5), expect("0.1", 0x105));
+            assert_eq!(ask(menu_ready, 0.75), expect("0.75", 0x105), "a changed minimum stays");
+        });
+    }
+
+    #[test]
+    fn only_the_timer_of_the_menu_is_shorter() {
+        GET_VALUE_AT.store(value as GetValue as usize, Ordering::Relaxed);
+        let time = |state, mut stock: i32| {
+            // SAFETY: the stand-in returns the first argument, a valid number.
+            in_state(state, || unsafe {
+                timer_time((&raw mut stock).cast(), core::ptr::null(), 4)
+                    .cast::<i32>()
+                    .read()
+            })
+        };
+        assert_eq!(
+            [time(5, BUTTONS), time(5, 800), time(RUNNING, BUTTONS)],
+            [100, 800, BUTTONS]
+        );
     }
 }

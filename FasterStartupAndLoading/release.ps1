@@ -141,8 +141,9 @@ foreach ($folder in 'core\src', 'core\tests', 'tools', 'verification\loom') {
 Copy-Item "$PSScriptRoot\core\Cargo.toml" "$srcStage\core\"
 Copy-Item "$PSScriptRoot\core\src\*.rs" "$srcStage\core\src\"
 Copy-Item "$PSScriptRoot\core\tests\*.rs" "$srcStage\core\tests\"
-Copy-Item "$PSScriptRoot\tools\check_architecture.py", "$PSScriptRoot\tools\add_core.py" "$srcStage\tools\"
+Copy-Item "$PSScriptRoot\tools\check_architecture.py", "$PSScriptRoot\tools\check_coverage.py", "$PSScriptRoot\tools\add_core.py" "$srcStage\tools\"
 Copy-Item "$PSScriptRoot\verification\loom\*" "$srcStage\verification\loom\" -Include '*.rs', '*.toml', '*.lock'
+Copy-Item "$PSScriptRoot\verification\*" "$srcStage\verification\" -Include '*.tla', '*.cfg', '*.py', '*.md'
 
 $srcZip = "$dist\FasterStartupAndLoading-$version-src.zip"
 Write-ReproducibleZip -SourceDir $srcStage -DestinationZip $srcZip -RootPrefix $srcRootName

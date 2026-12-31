@@ -351,6 +351,7 @@ unsafe extern "system" fn destroy(session: usize) -> i32 {
 }
 
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects, reason = "an overflow should fail the test")]
 mod tests {
     use super::*;
 
@@ -384,6 +385,7 @@ mod tests {
         extern "system" fn ours(id: u32) -> usize {
             id as usize + 1
         }
+        let _one = ONE_DRIVER.lock();
         // SAFETY: the library stays loaded; the replacement has the right signature.
         unsafe {
             let module = LoadLibraryExW(w!("nvapi64.dll"), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -399,5 +401,105 @@ mod tests {
             patch::replace(&[(entry, &new, &original.to_le_bytes())]).unwrap();
             assert_eq!(find(), real);
         }
+    }
+
+    /// The tests change the same library and state.
+    static ONE_DRIVER: Mutex<()> = Mutex::new(());
+    /// What the stand-in for the driver was asked: the function, the session and the second argument.
+    static ASKED: Mutex<Vec<(&str, usize, usize)>> = Mutex::new(Vec::new());
+
+    fn asked() -> Vec<(&'static str, usize, usize)> {
+        mem::take(&mut ASKED.lock().unwrap())
+    }
+
+    /// Session 9 has no settings.
+    unsafe extern "system" fn driver_load(session: usize) -> i32 {
+        ASKED.lock().unwrap().push(("load", session, 0));
+        if session == 9 { -1 } else { 0 }
+    }
+    unsafe extern "system" fn driver_destroy(session: usize) -> i32 {
+        ASKED.lock().unwrap().push(("destroy", session, 0));
+        0
+    }
+    /// Writes the profile of a session, which is 100 more. A function that the driver asks for must be its own.
+    #[rustfmt::skip]
+    unsafe extern "system" fn driver_base(session: usize, out: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) -> i32 {
+        ASKED.lock().unwrap().push(("base", session, 0));
+        // SAFETY: as the driver would, on this thread.
+        assert_eq!(unsafe { query(LOAD) }, driver_load as *const () as usize);
+        // SAFETY: the out-pointer of the test.
+        unsafe { (out as *mut usize).write(session + 100) };
+        0
+    }
+    #[rustfmt::skip]
+    unsafe extern "system" fn driver_setting(session: usize, profile: usize, third: usize, fourth: usize, fifth: usize, sixth: usize, seventh: usize, eighth: usize) -> i32 {
+        assert_eq!([third, fourth, fifth, sixth, seventh, eighth], [3, 4, 5, 6, 7, 8]);
+        ASKED.lock().unwrap().push(("setting", session, profile));
+        0
+    }
+    unsafe extern "system" fn driver_query(id: u32) -> usize {
+        match id {
+            LOAD => driver_load as *const () as usize,
+            DESTROY => driver_destroy as *const () as usize,
+            id if id == READS[0] => driver_base as *const () as usize,
+            id if id == READS[1] => driver_setting as *const () as usize,
+            3 => 0,
+            _ => 1,
+        }
+    }
+
+    /// What the parts of DLSS do while the game starts it.
+    unsafe extern "system" fn game_start(renderer: *mut c_void) -> u8 {
+        assert_eq!(renderer, ptr::dangling_mut());
+        // SAFETY: functions of the stand-in driver or their wrappers, with the arguments of the driver.
+        unsafe {
+            let load = function!(query(LOAD) => Session);
+            let destroy = function!(query(DESTROY) => Session);
+            let base = function!(query(READS[0]) => Read);
+            let setting = function!(query(READS[1]) => Read);
+            let profile = |session| {
+                let mut out = 0;
+                assert_eq!(base(session, &raw mut out as usize, 0, 0, 0, 0, 0, 0), 0);
+                out
+            };
+            let read_setting = |session, profile| assert_eq!(setting(session, profile, 3, 4, 5, 6, 7, 8), 0);
+            assert_eq!((load(9), load(1), load(2), load(3)), (-1, 0, 0, 0));
+            assert_eq!(
+                asked(),
+                [("load", 9, 0), ("load", 1, 0)],
+                "the first that works is shared"
+            );
+            assert_eq!((profile(2), profile(4)), (101, 104));
+            read_setting(2, 101);
+            assert_eq!(asked(), [("base", 1, 0), ("base", 4, 0), ("setting", 1, 101)]);
+            assert_eq!((destroy(1), destroy(2)), (0, 0));
+            read_setting(2, 7);
+            assert_eq!(asked(), [("destroy", 2, 0), ("setting", 2, 7)], "the shared one stays");
+
+            assert_eq!((query(3), query(OTHERS[1])), (0, 1), "missing, and harmless");
+            read_setting(3, 7);
+            assert_eq!(asked(), [("setting", 1, 7)]);
+            // A function that nobody knows may need the settings of its session.
+            assert_eq!(query(0x1234), 1);
+            read_setting(3, 7);
+            read_setting(3, 101);
+            assert_eq!(asked(), [("load", 3, 0), ("setting", 3, 7), ("setting", 1, 101)]);
+            assert_eq!((query(0x1235), load(5)), (1, 0));
+            assert_eq!(asked(), [("load", 5, 0)]);
+        }
+        1
+    }
+
+    #[test]
+    fn dlss_loads_the_settings_once_until_an_unknown_function() {
+        let _one = ONE_DRIVER.lock();
+        QUERY.store(driver_query as *const () as usize, Ordering::Release);
+        GAME_START.store(game_start as *const () as usize, Ordering::Relaxed);
+        // SAFETY: always works.
+        sessions().owner = unsafe { GetCurrentThreadId() };
+        // SAFETY: the stand-in only compares the pointer.
+        assert_eq!(unsafe { start(ptr::dangling_mut()) }, 1);
+        assert_eq!(sessions().owner, 0);
+        assert_eq!(asked(), []);
     }
 }

@@ -558,6 +558,13 @@ pub(crate) const PATTERNS: &[(&str, Pattern)] = &[
         },
     ),
     (
+        "honour mods",
+        Pattern {
+            address: Address::At(20),
+            code: "8b 05 ?? ?? ?? ?? 48 69 d0 f8 00 00 00 48 03 51 30 48 8b 3a 4c 8b b6 40 01 00 00",
+        },
+    ),
+    (
         "honour.rules",
         Pattern {
             address: Address::At(0),

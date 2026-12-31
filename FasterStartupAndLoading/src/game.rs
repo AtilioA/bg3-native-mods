@@ -520,6 +520,10 @@ impl Build {
         if at("module.bank_job body") != module.bank_job {
             missing.insert("module.bank_job body");
         }
+        let mods = at("honour mods");
+        if !(mods..mods.saturating_add(0x1000)).contains(&load.0) {
+            missing.insert("honour mods");
+        }
         // These patterns only check offsets, and belong to a function that was found in another way.
         for (name, function) in [
             ("lookup index", find_file),
@@ -533,7 +537,7 @@ impl Build {
             }
         }
         Self {
-            name: "an unlisted build of the game, found by its code",
+            name: "an unlisted build of the game, found by its code (experimental)",
             timestamp,
             image_size,
             missing: missing.into_iter().collect::<Vec<_>>().leak(),

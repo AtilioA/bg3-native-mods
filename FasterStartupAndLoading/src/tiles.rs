@@ -31,6 +31,7 @@ pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
 }
 
 /// Instead of `Sleep`, which gets the milliseconds.
+// untested: only sleeps.
 unsafe extern "system" fn sleep(_: u32) {
     thread::sleep(SLEEP);
 }

@@ -77,7 +77,7 @@ struct Functions {
 }
 
 static FUNCTIONS: OnceLock<Functions> = OnceLock::new();
-/// Offset of the client's pointer to the list of installed mods.
+/// Offset of the client's pointer to the list of installed mods. The pattern `honour mods` contains it.
 const CLIENT_MODS: usize = 0x140;
 
 /// # Safety
@@ -152,6 +152,7 @@ unsafe fn has(list: *const List, id: u32) -> bool {
 }
 
 /// Asks the game to load the modules at its start.
+// untested: needs the game's list of modules. Finding the newest save has tests.
 unsafe extern "system" fn load(request: *mut c_void, list: *mut List, reload: u8) -> *mut c_void {
     let Some(game) = FUNCTIONS.get() else {
         // Set before this was installed.

@@ -1,6 +1,6 @@
 # Optional development checks. None of these tools is needed to build or load the DLL.
 param(
-    [ValidateSet('All', 'Miri', 'Kani', 'Loom')]
+    [ValidateSet('All', 'Miri', 'Kani', 'Loom', 'Tla')]
     [string]$Tool = 'All',
     # The WSL distribution with Kani
     [string]$WslDistro
@@ -22,10 +22,15 @@ try {
             Tee-Object -Variable report
         Assert-Ran 'Loom' $report $passed
     }
+    if ($Tool -in 'All', 'Tla') {
+        python -B verification\check.py
+        if ($LASTEXITCODE -ne 0) { throw "TLA+ failed ($LASTEXITCODE)" }
+    }
     if ($Tool -in 'All', 'Miri') {
         $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Force target/miri-temp).FullName
         # Addresses of functions and of game data are numbers here, so strict provenance is not possible.
-        $env:MIRIFLAGS = '-Zmiri-permissive-provenance -Zmiri-disable-isolation'
+        # Tests leak data on purpose, as the game never frees its own.
+        $env:MIRIFLAGS = '-Zmiri-permissive-provenance -Zmiri-disable-isolation -Zmiri-ignore-leaks'
         # The modules that read memory of the game. `strings` is left out: its table of a million entries takes too long.
         cargo +nightly miri test --locked --lib '--' folders:: lookup:: index:: streaming:: threads:: scripts:: `
             honour::tests::finds_ids removal::tests::finds_all removal::tests::reads_the_list `

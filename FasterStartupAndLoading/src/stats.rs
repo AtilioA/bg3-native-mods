@@ -300,7 +300,7 @@ mod tests {
         }
     }
 
-    /// Needs `BG3_COPY`, a copy of `bg3_dx11.exe`. The same results as the game's own search.
+    /// Needs `GAME_EXE`, a copy of `bg3_dx11.exe`. The same results as the game's own search.
     #[test]
     #[ignore = "needs a copy of the game executable"]
     fn finds_text_like_the_game() {
@@ -362,7 +362,7 @@ mod tests {
 
     /// Maps the copy of the game without running its start code.
     unsafe fn map() -> (usize, &'static Build) {
-        let path: Vec<u16> = env::var_os("BG3_COPY").unwrap().encode_wide().chain([0]).collect();
+        let path: Vec<u16> = env::var_os("GAME_EXE").unwrap().encode_wide().chain([0]).collect();
         // SAFETY: runs nothing; a mapped executable starts with its headers.
         unsafe {
             let base = LoadLibraryExW(path.as_ptr(), ptr::null_mut(), DONT_RESOLVE_DLL_REFERENCES) as usize;
@@ -370,7 +370,7 @@ mod tests {
         }
     }
 
-    /// Needs `BG3_COPY`, a copy of `bg3_dx11.exe` or `bg3.exe`, and `BG3_LINES`, a file with lines from the game's stats files.
+    /// Needs `GAME_EXE`, a copy of `bg3_dx11.exe` or `bg3.exe`, and `BG3_LINES`, a file with lines from the game's stats files.
     /// Runs the game's own line splitter with and without the change.
     #[test]
     #[ignore = "needs a copy of the game executable and its stats files"]
@@ -446,6 +446,60 @@ mod tests {
                 "{} lines, up to {most} parts: {old:?} before, {new:?} after",
                 lines.len()
             );
+        }
+    }
+
+    #[test]
+    fn plain_search_finds_the_first_equal_text() {
+        let long = "a text of more than fifteen bytes";
+        let text = |value: &'static str| {
+            let mut place = [value.as_ptr(), ptr::null()];
+            let capacity = if value.len() < 16 {
+                // SAFETY: 16 bytes of room for a shorter text.
+                unsafe { ptr::copy_nonoverlapping(value.as_ptr(), (&raw mut place).cast(), value.len()) };
+                15
+            } else {
+                40
+            };
+            Text {
+                place,
+                length: u32::try_from(value.len()).unwrap(),
+                capacity,
+            }
+        };
+        let texts = ["b", "ab", "", long, "ab"].map(text);
+        let search = |wanted, length: u32| {
+            let list = List {
+                first: if length == 0 { ptr::null() } else { texts.as_ptr() },
+                capacity: 5,
+                length,
+            };
+            let mut found = ptr::null();
+            // SAFETY: laid out like the game's objects.
+            unsafe {
+                find(
+                    &raw mut found,
+                    &raw const list,
+                    &raw const *hint::black_box(&text(wanted)),
+                )
+            };
+            (found as usize - list.first as usize) / size_of::<Text>()
+        };
+        for (wanted, at) in [("b", 0), ("ab", 1), ("", 2), (long, 3), ("a", 5), ("abc", 5)] {
+            assert_eq!(search(wanted, 5), at, "{wanted}");
+        }
+        assert_eq!((search(long, 3), search("b", 0)), (3, 0));
+    }
+
+    #[test]
+    fn every_slot_starts_empty_and_nothing_behind_them_changes() {
+        for size in [0, 5, SLOT, 2 * SLOT + 3, 3 * SLOT - 1] {
+            let mut slots = vec![7_u8; 3 * SLOT];
+            // SAFETY: inside the buffer.
+            unsafe { clear(slots.as_mut_ptr().cast(), 0, size) };
+            for (at, &byte) in slots.iter().enumerate() {
+                assert_eq!(byte == 0, at < size && at % SLOT < START, "{at} of {size}");
+            }
         }
     }
 }

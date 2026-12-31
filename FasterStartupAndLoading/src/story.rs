@@ -49,6 +49,7 @@ pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
     let Game { base, build, .. } = *game;
     let (call, compile_fn) = build.story;
     COMPILE_AT.store(base.wrapping_add(compile_fn), Ordering::Relaxed);
+    // build: part of the key of the cache, because each build compiles for itself.
     let _ = BUILD_ID.set([build.timestamp, build.image_size]);
     // SAFETY: same signature (caller for the rest).
     unsafe {
@@ -234,6 +235,7 @@ fn in_game_temp(path: &Path) -> bool {
     parts.windows(2).any(|pair| *pair == ["Baldur's Gate 3", "Temp"])
 }
 
+// untested: only gets two paths from game objects for `cached`, which has tests.
 unsafe extern "system" fn compile(story: *const c_void, source: *const c_void, log: *const c_void) -> u8 {
     let function = COMPILE_AT.load(Ordering::Relaxed);
     // SAFETY: the unmodified function of the supported build, with the game's arguments.

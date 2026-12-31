@@ -7,8 +7,10 @@ tools/addresses.py lists what to find. Every pattern must match exactly once in 
 give the address in src/game.rs, which `cargo test -- --ignored` checks as well. Needs pefile, capstone and numpy.
 """
 
+import os
 import re
 import sys
+from functools import cache
 from pathlib import Path
 
 import capstone
@@ -18,6 +20,7 @@ import pefile
 from addresses import ADDRESSES
 
 TEXT = 0x1000
+OLDER = Path(os.environ["LOCALAPPDATA"]) / "game-builds/bg3"  # from game_builds.py of the rust-native-modding skill
 LEAST_FIXED = 20  # bytes that are not masked, in every pattern
 
 
@@ -61,6 +64,11 @@ class Exe:
         at = start - TEXT + offset
         target = start + offset + 4 + tail + int.from_bytes(self.code[at : at + 4], "little", signed=True)
         return f"Address::{'Code' if target < TEXT + len(self.code) else 'Data'}({offset}, {tail})"
+
+
+@cache
+def older_exe(build):
+    return Exe(OLDER / build / "bin/bg3_dx11.exe")
 
 
 def instructions(exe, start, end):
@@ -109,7 +117,13 @@ def window(exes, others, listing, first, last, forward):
             return None
 
 
-def patterns(exes, name, at, target=False, cover=None, vulkan=None, others=()):
+def patterns(exes, name, at, target=False, cover=None, vulkan=None, others=(), older=None):
+    if older:
+        # Other code around the same thing in older builds: `{folder in OLDER: address there}`. It must not match the new ones.
+        rows = patterns(exes, name, at, target, cover, vulkan)
+        for build, there in older.items():
+            rows += patterns([older_exe(build)], name, there, target, others=exes)
+        return rows
     if vulkan:
         # The executables have different code there, so each has its own patterns, which must not match the other.
         dx11, other = exes
