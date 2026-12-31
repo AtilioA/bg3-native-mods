@@ -4,7 +4,9 @@
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 
+static HINSTANCE gInstance = nullptr;
 static wchar_t gLogPath[MAX_PATH];
 
 static void Log(const char* msg)
@@ -94,10 +96,18 @@ static void Patch()
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
 {
     if (reason == DLL_PROCESS_ATTACH) {
-        DisableThreadLibraryCalls(instance);
-        DWORD len = GetModuleFileNameW(instance, gLogPath, MAX_PATH);
-        wcscpy_s(gLogPath + len - 4, MAX_PATH - len + 4, L".log");
-        Patch();
+        gInstance = instance;
     }
     return TRUE;
+}
+
+extern "C" __declspec(dllexport) void __cdecl Init()
+{
+    static std::once_flag once;
+    std::call_once(once, [] {
+        DWORD len = GetModuleFileNameW(gInstance, gLogPath, MAX_PATH);
+        if (len < 4 || len >= MAX_PATH) return;
+        wcscpy_s(gLogPath + len - 4, MAX_PATH - len + 4, L".log");
+        Patch();
+    });
 }
