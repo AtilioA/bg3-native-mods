@@ -12,7 +12,7 @@ copy of the executable, undoes it and compares every byte. The game does not run
 
 ## FasterKeyboardAndControllerUISwitching
 
-Version 1.2.1, commit 12e410d with uncommitted changes, 2026-12-31
+Version 1.3.0, commit 2f32d5a, 2026-12-31
 
 | Executable | Version (link time) | Build | Result |
 |---|---|---|---|
@@ -43,7 +43,7 @@ Version 1.2.1, commit 12e410d with uncommitted changes, 2026-12-31
 
 ## FasterSaving
 
-Version 0.1.0, commit 12e410d with uncommitted changes, 2026-12-31
+Version 0.1.0, commit c0aa8ac, 2026-12-31
 
 | Executable | Version (link time) | Build | Result |
 |---|---|---|---|
@@ -74,7 +74,7 @@ Version 0.1.0, commit 12e410d with uncommitted changes, 2026-12-31
 
 ## FasterStartupAndLoading
 
-Version 0.3.0, commit 12e410d with uncommitted changes, 2026-12-31
+Version 0.3.0, commit c0aa8ac, 2026-12-31
 
 | Executable | Version (link time) | Build | Result |
 |---|---|---|---|
