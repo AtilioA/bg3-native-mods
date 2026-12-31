@@ -282,6 +282,10 @@ fn replace_atomically(
     }
 }
 
+/// Tests share the queue and the hash worker, as one save does.
+#[cfg(test)]
+pub(crate) static ONE_SAVE: Mutex<()> = Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,6 +293,7 @@ mod tests {
 
     #[test]
     fn repack_preserves_physical_digest_and_unsorted_file_list() {
+        let _one = ONE_SAVE.lock();
         let raw = vec![b'A'; 128 * 1024];
         let mut md5 = Md5::new();
         md5.update(&raw);

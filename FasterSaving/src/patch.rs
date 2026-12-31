@@ -90,25 +90,17 @@ impl Plan {
     /// Adds a group of byte patches, or nothing if one of them does not match.
     ///
     /// # Safety
-    /// Every expected range must be readable, plus one byte.
+    /// Every expected range must be readable.
     pub(crate) unsafe fn bytes(&mut self, patches: &[BytePatch<'_>]) -> Result<(), Error> {
         let mut edits = Vec::with_capacity(patches.len());
         for patch in patches {
-            let (mut old, mut new) = (patch.expected.to_vec(), patch.replacement.to_vec());
+            let (old, new) = (patch.expected.to_vec(), patch.replacement.to_vec());
             if old.len() != new.len() || old.is_empty() {
                 return Err(Error::LengthMismatch(patch.at));
             }
             // SAFETY: `at` is mapped memory (caller).
             if unsafe { slice::from_raw_parts(patch.at as *const u8, old.len()) } != old {
                 return Err(Error::UnexpectedCode(patch.at));
-            }
-            // A call returns to the byte after it. With that byte in the range, `hot` sees a thread that is still in
-            // the hook and refuses the reload.
-            if new.starts_with(&[CALL]) && new.len() == CALL_LEN {
-                // SAFETY: the caller allows one byte more.
-                let next = unsafe { (patch.at.wrapping_add(CALL_LEN) as *const u8).read() };
-                old.push(next);
-                new.push(next);
             }
             edits.push(Edit {
                 at: patch.at,
@@ -365,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn hooked_call_covers_its_return_address() {
+    fn hooked_call_keeps_the_code_after_it() {
         extern "system" fn hook() {}
         // Calls the byte after itself.
         let original = [CALL, 0, 0, 0, 0, 0x57];
@@ -375,7 +367,6 @@ mod tests {
         unsafe {
             plan.calls(0, &[(site, site + CALL_LEN, hook as *const ())], None)
                 .unwrap();
-            assert_eq!(plan.edits.first().map(|edit| edit.new.len()), Some(CALL_LEN + 1));
             plan.commit().unwrap();
             let code = (site as *const [u8; 6]).read_unaligned();
             assert!(code[..5] != original[..5] && code[5] == original[5]);

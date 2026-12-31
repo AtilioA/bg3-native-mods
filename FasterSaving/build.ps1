@@ -1,5 +1,6 @@
 # Checks the mod, then builds dist\<name>.dll for players and dist\<name>_debug.dll with debug-tools.
 param(
+    # bg3_dx11.exe or bg3.exe; both are tested
     [string]$GameExe = $env:GAME_EXE,
     [switch]$RequireExe
 )
@@ -36,18 +37,26 @@ try {
     Invoke-Cargo clippy --workspace --all-targets --locked --features debug-tools
     Invoke-Cargo test --workspace --locked
     Invoke-Cargo test --workspace --locked --features debug-tools
+    python -B tools\check_coverage.py
+    if ($LASTEXITCODE -ne 0) { throw 'A hook has neither a test nor a reason' }
 
     if ($GameExe) {
-        $env:GAME_EXE = $GameExe
-        # With debug-tools, the test also undoes every edit, as a reload does.
-        foreach ($features in @(), @('--features', 'debug-tools')) {
-            Invoke-Cargo test --package $pkg --locked --lib @features '--' --ignored --exact tests::verifies_real_executable --color never |
-                Tee-Object -Variable report
-            if (-not ($report -match '^test result: ok\. 1 passed; 0 failed;')) {
-                throw 'Offline executable check: tests::verifies_real_executable did not run'
+        if (Test-Path tools\compare_executables.py) {
+            python -B tools\compare_executables.py (Split-Path $GameExe)
+            if ($LASTEXITCODE -ne 0) { throw 'The two executables do not match the addresses in src' }
+        }
+        foreach ($exe in 'bg3_dx11.exe', 'bg3.exe') {
+            $env:GAME_EXE = (Resolve-Path -LiteralPath (Join-Path (Split-Path $GameExe) $exe)).Path
+            # With debug-tools, the test also undoes every edit, as a reload does.
+            foreach ($features in @(), @('--features', 'debug-tools')) {
+                Invoke-Cargo test --package $pkg --locked --lib @features '--' --ignored --exact tests::verifies_real_executable --color never |
+                    Tee-Object -Variable report
+                if (-not ($report -match '^test result: ok\. 1 passed; 0 failed;')) {
+                    throw "Offline executable check: tests::verifies_real_executable did not run for $exe"
+                }
             }
         }
-        Write-Output "Offline executable check: PASSED ($GameExe)"
+        Write-Output 'Offline executable check: PASSED (bg3_dx11.exe and bg3.exe)'
     }
     else {
         Write-Warning "Offline executable check: SKIPPED (set -GameExe or `$env:GAME_EXE to verify against the game binary)"

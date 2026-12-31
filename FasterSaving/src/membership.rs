@@ -16,14 +16,15 @@ use mod_core::address::{call_target, chunk_count};
 use mod_core::membership_table::{KIND_ORDINARY, KIND_OVERRIDE, KIND_SPARSE, SERIALIZERS, SerializerEntry};
 
 use crate::function;
+use crate::game::Each;
 use crate::patch::{self, BytePatch, Plan};
 
 /// Sole caller of `0x3f96f80` (`ecs_clone`).
-const CLONE_CALL_SITE: usize = 0x2a3_bb71;
-const CLONE_FN: usize = 0x3f9_6f80;
+const CLONE_CALL_SITE: Each<usize> = Each(0x2a3_bb71, 0x2a3_ba81);
+const CLONE_FN: Each<usize> = Each(0x3f9_6f80, 0x3f9_a3a0);
 
 /// Native `ls::BitSet::Resize` (`0x411a3e0`), 14-byte position-independent prologue.
-const BITSET_RESIZE_FN: usize = 0x411_a3e0;
+const BITSET_RESIZE_FN: Each<usize> = Each(0x411_a3e0, 0x415_0880);
 const BITSET_RESIZE_PROLOGUE: [u8; 14] = [
     0x40, 0x53, // push rbx
     0x57, // push rdi
@@ -34,14 +35,18 @@ const BITSET_RESIZE_PROLOGUE: [u8; 14] = [
 ];
 
 /// Native ECS lookup helpers invoked by the transposed path.
-const ENTITY_LOOKUP_FN: usize = 0x400_9d30;
-const OVERRIDE_LOOKUP_FN: usize = 0x400_cc70;
-const SPARSE_MAP_LOOKUP_FN: usize = 0x05e_14f0;
-const SPARSE_SET_CONTAINS_FN: usize = 0x078_3b30;
+const ENTITY_LOOKUP_FN: Each<usize> = Each(0x400_9d30, 0x400_d150);
+const OVERRIDE_LOOKUP_FN: Each<usize> = Each(0x400_cc70, 0x401_0090);
+const SPARSE_MAP_LOOKUP_FN: Each<usize> = Each(0x05e_14f0, 0x5e_2460);
+const SPARSE_SET_CONTAINS_FN: Each<usize> = Each(0x078_3b30, 0x78_4bd0);
+
+/// How far the serializers and the component IDs moved from the addresses in `SERIALIZERS`, the same for all 513.
+const SERIALIZER_SHIFT: Each<isize> = Each(0, -0xf0);
+const COMPONENT_SHIFT: Each<usize> = Each(0, 0x28_97b0);
 
 /// Shared vtable slots for the 513 verified component serializers.
-const SERIALIZER_DTOR_RVA: usize = 0x268_e020;
-const SERIALIZER_CLEANUP_RVA: usize = 0x252_c5c0;
+const SERIALIZER_DTOR_RVA: Each<usize> = Each(0x268_e020, 0x268_df30);
+const SERIALIZER_CLEANUP_RVA: Each<usize> = Each(0x252_c5c0, 0x252_c4d0);
 
 /// Override-map layout inside `override_mgr`: two layer tables of `0x880` `0x80`-byte maps.
 const OVERRIDE_LAYER1_MASK_OFF: usize = 0x120;
@@ -610,10 +615,16 @@ pub(crate) unsafe fn install(plan: &mut Plan, base: usize) -> Result<(), patch::
     GAME.store(base, Ordering::Release);
     // Verify the 4 native lookup helpers' entry bytes before trusting their ABIs.
     for (rva, expected) in [
-        (ENTITY_LOOKUP_FN, &[0x4c, 0x8b, 0xda, 0x49, 0xc1, 0xeb, 0x36][..]),
-        (OVERRIDE_LOOKUP_FN, &[0x48, 0x89, 0x5c, 0x24, 0x18][..]),
-        (SPARSE_MAP_LOOKUP_FN, &[0x44, 0x8b, 0x51, 0x08, 0x4c, 0x8b, 0xc1][..]),
-        (SPARSE_SET_CONTAINS_FN, &[0x48, 0x63, 0x41, 0x08, 0x4c, 0x8b, 0xc1][..]),
+        (ENTITY_LOOKUP_FN.get(), &[0x4c, 0x8b, 0xda, 0x49, 0xc1, 0xeb, 0x36][..]),
+        (OVERRIDE_LOOKUP_FN.get(), &[0x48, 0x89, 0x5c, 0x24, 0x18][..]),
+        (
+            SPARSE_MAP_LOOKUP_FN.get(),
+            &[0x44, 0x8b, 0x51, 0x08, 0x4c, 0x8b, 0xc1][..],
+        ),
+        (
+            SPARSE_SET_CONTAINS_FN.get(),
+            &[0x48, 0x63, 0x41, 0x08, 0x4c, 0x8b, 0xc1][..],
+        ),
     ] {
         let at = base.wrapping_add(rva);
         // SAFETY: `at` lies in `.text` of the verified PE image.
@@ -624,20 +635,22 @@ pub(crate) unsafe fn install(plan: &mut Plan, base: usize) -> Result<(), patch::
 
     // Verify all 513 serializer call-resize sites and `je L_popcnt` continuations.
     let mut prev_ret = 0_u32;
-    let resize_addr = base.wrapping_add(BITSET_RESIZE_FN);
+    let serializers = base.wrapping_add_signed(SERIALIZER_SHIFT.get());
+    let resize_addr = base.wrapping_add(BITSET_RESIZE_FN.get());
     for entry in &SERIALIZERS {
         if entry.ret_rva <= prev_ret {
             return Err(patch::Error::UnexpectedCode(base.wrapping_add(entry.ret_rva as usize)));
         }
         prev_ret = entry.ret_rva;
-        let ret_addr = base.wrapping_add(entry.ret_rva as usize);
+        let ret_addr = serializers.wrapping_add(entry.ret_rva as usize);
         let call_addr = ret_addr.wrapping_sub(5);
         let je_addr = ret_addr.wrapping_add(entry.je_off as usize);
         // SAFETY: `call_addr` and `ret_addr + je_off` lie inside verified serializer functions in `.text`.
         let ok = unsafe {
             call_target(call_addr, patch::stock(call_addr)) == Some(resize_addr)
                 && patch::stock(ret_addr) == [0x90]
-                && je_target(je_addr, patch::stock(je_addr)) == Some(base.wrapping_add(entry.resume_rva as usize))
+                && je_target(je_addr, patch::stock(je_addr))
+                    == Some(serializers.wrapping_add(entry.resume_rva as usize))
         };
         if !ok {
             return Err(patch::Error::UnexpectedCode(call_addr));
@@ -653,7 +666,7 @@ pub(crate) unsafe fn install(plan: &mut Plan, base: usize) -> Result<(), patch::
     unsafe {
         plan.calls(
             base,
-            &[(CLONE_CALL_SITE, CLONE_FN, clone_hook as *const ())],
+            &[(CLONE_CALL_SITE.get(), CLONE_FN.get(), clone_hook as *const ())],
             Some(detour),
         )
     }
@@ -675,8 +688,8 @@ unsafe fn common_serializer_world(base: usize, ecs_clone: *const u8) -> Option<*
     if list.is_null() || count == 0 {
         return None;
     }
-    let dtor_addr = base.wrapping_add(SERIALIZER_DTOR_RVA);
-    let clean_addr = base.wrapping_add(SERIALIZER_CLEANUP_RVA);
+    let dtor_addr = base.wrapping_add(SERIALIZER_DTOR_RVA.get());
+    let clean_addr = base.wrapping_add(SERIALIZER_CLEANUP_RVA.get());
     let mut world: *const u8 = ptr::null();
     for i in 0..count {
         // SAFETY: `i < count` within the serializer list owned by `ecs_clone`.
@@ -742,7 +755,7 @@ unsafe extern "system" fn clone_hook(
                     // SAFETY: `[begin..begin+len]` is the caller's live handle span.
                     let handles = unsafe { core::slice::from_raw_parts(begin, len) };
                     // SAFETY: verified `0x4009d30` entity slot lookup.
-                    let lookup = unsafe { function!(base.wrapping_add(ENTITY_LOOKUP_FN) => EntityLookupFn) };
+                    let lookup = unsafe { function!(base.wrapping_add(ENTITY_LOOKUP_FN.get()) => EntityLookupFn) };
                     // SAFETY: `entity_mgr + 0x50` is the entity directory passed to `0x4009d30`.
                     let dir = unsafe { entity_mgr.add(0x50) };
                     TRANSPOSE.with(|cell| {
@@ -772,7 +785,7 @@ unsafe extern "system" fn clone_hook(
 
     // SAFETY: verified `0x3f96f80` preserves validation, exclusion, payload, pack, and cleanup.
     let result = unsafe {
-        let orig = function!(base.wrapping_add(CLONE_FN) => CloneFn);
+        let orig = function!(base.wrapping_add(CLONE_FN.get()) => CloneFn);
         orig(ecs_clone, out, span, excluded)
     };
 
@@ -788,6 +801,7 @@ unsafe extern "system" fn clone_hook(
 
 /// Captures the caller's return address and stack return slot without disturbing `rsp` or ABI.
 #[unsafe(naked)]
+// untested: coverage cannot see a naked function. The test of `clone_hook` calls it.
 unsafe extern "system" fn bitset_resize_entry() {
     core::arch::naked_asm!(
         "mov r8, [rsp]",
@@ -817,8 +831,8 @@ unsafe fn bitset_words_mut(bs: &mut NativeBitSet, expected_bits: usize) -> Optio
 }
 
 #[inline]
-fn lookup_serializer(base: usize, ret_addr: usize) -> Option<SerializerEntry> {
-    let ret_rva = u32::try_from(ret_addr.checked_sub(base)?).ok()?;
+fn lookup_serializer(serializers: usize, ret_addr: usize) -> Option<SerializerEntry> {
+    let ret_rva = u32::try_from(ret_addr.checked_sub(serializers)?).ok()?;
     let idx = SERIALIZERS.binary_search_by_key(&ret_rva, |e| e.ret_rva).ok()?;
     SERIALIZERS.get(idx).copied()
 }
@@ -828,13 +842,17 @@ fn lookup_serializer(base: usize, ret_addr: usize) -> Option<SerializerEntry> {
     reason = "one arm per serializer family, with the layout each relies on"
 )]
 unsafe fn try_fill_transposed(base: usize, bitset: *mut NativeBitSet, count: i32, ret_addr: usize) -> Option<usize> {
-    let entry = lookup_serializer(base, ret_addr)?;
+    let serializers = base.wrapping_add_signed(SERIALIZER_SHIFT.get());
+    let entry = lookup_serializer(serializers, ret_addr)?;
     let expected = usize::try_from(count).ok()?;
     if expected == 0 || bitset.is_null() {
         return None;
     }
     // SAFETY: `entry.comp_rva` is the pinned `u16` component-ID global inside the game image.
-    let raw_comp_id = unsafe { (base.wrapping_add(entry.comp_rva as usize) as *const u16).read_unaligned() };
+    let raw_comp_id = unsafe {
+        let components = base.wrapping_add(COMPONENT_SHIFT.get());
+        (components.wrapping_add(entry.comp_rva as usize) as *const u16).read_unaligned()
+    };
     let comp_bit = usize::from(raw_comp_id & 0x7fff);
     if comp_bit >= MAX_COMPONENT_BIT {
         return None;
@@ -903,7 +921,8 @@ unsafe fn try_fill_transposed(base: usize, bitset: *mut NativeBitSet, count: i32
                     }
                 } else {
                     // SAFETY: verified `0x400cc70` override entry lookup.
-                    let ov_lookup = unsafe { function!(base.wrapping_add(OVERRIDE_LOOKUP_FN) => OverrideLookupFn) };
+                    let ov_lookup =
+                        unsafe { function!(base.wrapping_add(OVERRIDE_LOOKUP_FN.get()) => OverrideLookupFn) };
                     guard.fill_override(words, has_bit, |handle| {
                         // SAFETY: `ov_mgr` lives for the entire `0x3f96f80` call.
                         unsafe {
@@ -916,10 +935,11 @@ unsafe fn try_fill_transposed(base: usize, bitset: *mut NativeBitSet, count: i32
             KIND_SPARSE => {
                 let sparse_id = raw_comp_id | 0x8000;
                 // SAFETY: verified `0x5e14f0` sparse map lookup helper.
-                let map_lookup = unsafe { function!(base.wrapping_add(SPARSE_MAP_LOOKUP_FN) => SparseMapLookupFn) };
+                let map_lookup =
+                    unsafe { function!(base.wrapping_add(SPARSE_MAP_LOOKUP_FN.get()) => SparseMapLookupFn) };
                 // SAFETY: verified `0x783b30` sparse hash-set membership helper.
                 let set_contains =
-                    unsafe { function!(base.wrapping_add(SPARSE_SET_CONTAINS_FN) => SparseSetContainsFn) };
+                    unsafe { function!(base.wrapping_add(SPARSE_SET_CONTAINS_FN.get()) => SparseSetContainsFn) };
                 guard.fill_sparse(
                     words,
                     |arch| {
@@ -950,7 +970,7 @@ unsafe fn try_fill_transposed(base: usize, bitset: *mut NativeBitSet, count: i32
             }
             _ => return None,
         }
-        Some(base.wrapping_add(entry.resume_rva as usize))
+        Some(serializers.wrapping_add(entry.resume_rva as usize))
     })
 }
 
@@ -974,6 +994,7 @@ unsafe extern "system" fn bitset_resize_hook(
 }
 
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects, reason = "an overflow should fail the test")]
 mod tests {
     use super::*;
 
@@ -1261,5 +1282,164 @@ mod tests {
             },
         );
         assert_eq!(fallback, expected);
+    }
+
+    const BIT: usize = 70;
+    const COUNT: i32 = 130;
+
+    thread_local! {
+        /// The address that a serializer returns to, and how many bits it asks for.
+        static CALLER: core::cell::Cell<(usize, i32)> = const { core::cell::Cell::new((0, 0)) };
+        /// The bits of the last serializer, and where it went on.
+        static SEEN: core::cell::RefCell<(Vec<u64>, usize)> = const { core::cell::RefCell::new((Vec::new(), 0)) };
+    }
+
+    unsafe extern "system" fn game_resize(bitset: *mut NativeBitSet, count: i32) {
+        let words = usize::try_from(count).unwrap().div_ceil(64);
+        let cap = i32::try_from(words * 64).unwrap();
+        let data = if words > 1 {
+            vec![0_u64; words].leak().as_ptr() as usize
+        } else {
+            0
+        };
+        // SAFETY: the bitset of `game_clone`.
+        unsafe { bitset.write(NativeBitSet { data, count, cap }) };
+    }
+
+    /// Kind of the entity: 0 has the component, 1 does not. Every fifth one is gone.
+    unsafe extern "system" fn game_lookup(_: *const u8, handle: u64) -> *const u16 {
+        static KINDS: [u16; 2] = [0, 1];
+        if handle.is_multiple_of(5) {
+            ptr::null()
+        } else {
+            &raw const KINDS[usize::from(!handle.is_multiple_of(3))]
+        }
+    }
+
+    /// One serializer: makes room for its bits and then goes on where the hook says.
+    unsafe extern "system" fn game_clone(_: *mut u8, _: *mut u8, _: *const HandleSpan, _: *const u8) -> u8 {
+        type Resize = unsafe extern "system" fn(*mut NativeBitSet, i32);
+        let (caller, count) = CALLER.get();
+        let empty = || NativeBitSet {
+            data: 0,
+            count: 0,
+            cap: 0,
+        };
+        let (mut bits, mut other, mut next) = (empty(), empty(), caller);
+        // SAFETY: as in a serializer. The entry finds this function as its caller, which is no serializer.
+        unsafe {
+            bitset_resize_hook(&raw mut bits, count, caller, &raw mut next);
+            function!(bitset_resize_entry as *const () as usize => Resize)(&raw mut other, COUNT);
+            let words = |bits: &mut NativeBitSet| {
+                bitset_words_mut(bits, usize::try_from(bits.count).unwrap())
+                    .unwrap()
+                    .to_vec()
+            };
+            assert_eq!(words(&mut other), [0; 3]);
+            SEEN.set((words(&mut bits), next));
+        }
+        3
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "runs machine code")]
+    fn known_serializers_get_their_bits_and_others_find_them_alone() {
+        let base = crate::fake_game::map(
+            0x0684_0000,
+            &[
+                (CLONE_FN.get(), game_clone as *const () as usize),
+                (ENTITY_LOOKUP_FN.get(), game_lookup as *const () as usize),
+            ],
+        );
+        GAME.store(base, Ordering::Release);
+        RESIZE_TRAMPOLINE.store(game_resize as *const () as usize, Ordering::Release);
+        let entry = SERIALIZERS.iter().find(|entry| entry.kind == KIND_ORDINARY).unwrap();
+        // SAFETY: the number of the component, in the stand-in image.
+        unsafe { ((base + entry.comp_rva as usize) as *mut u16).write_unaligned(u16::try_from(BIT).unwrap()) };
+
+        let mut kinds = [[0_u64; 36]; 2];
+        kinds[0][BIT / 64] = 1 << (BIT % 64);
+        let table = kinds.each_ref().map(|kind| kind.as_ptr() as usize);
+        let entities = [table.as_ptr() as usize; 12];
+        let mut worlds = [[0_usize; 0x348 / 8]; 2];
+        for world in &mut worlds {
+            world[0x210 / 8] = entities.as_ptr() as usize;
+        }
+        let ours = [
+            base + SERIALIZER_DTOR_RVA.get(),
+            0,
+            0,
+            base + SERIALIZER_CLEANUP_RVA.get(),
+        ];
+        let foreign = [1_usize; 4];
+        let serializer =
+            |functions: &[usize; 4], world: usize| [functions.as_ptr() as usize, worlds[world].as_ptr() as usize];
+        let (first, second, elsewhere, unknown) = (
+            serializer(&ours, 0),
+            serializer(&ours, 0),
+            serializer(&ours, 1),
+            serializer(&foreign, 1),
+        );
+        let handles: Vec<u64> = (0..u64::try_from(COUNT).unwrap()).map(|id| 1 << 54 | id).collect();
+        let returns = base + entry.ret_rva as usize;
+
+        // Returns the bits, and whether the serializer could skip its own search.
+        let clone = |serializers: &[&[usize; 2]], handles: &[u64], returns: usize, count: i32| {
+            CALLER.set((returns, count));
+            let list: Vec<usize> = serializers.iter().map(|one| one.as_ptr() as usize).collect();
+            let mut cloner = [0_usize; 7];
+            cloner[5] = list.as_ptr() as usize;
+            cloner[6] = list.len() << 32;
+            let range = handles.as_ptr_range();
+            let span = HandleSpan {
+                begin: range.start,
+                end: range.end,
+            };
+            // SAFETY: laid out like the game's objects.
+            let done = unsafe {
+                clone_hook(
+                    cloner.as_mut_ptr().cast(),
+                    ptr::null_mut(),
+                    &raw const span,
+                    ptr::null(),
+                )
+            };
+            assert_eq!(done, 3);
+            let (bits, next) = SEEN.take();
+            assert!(next == returns || next == base + entry.resume_rva as usize);
+            (bits, next != returns)
+        };
+        let expected = naive_bitset(handles.len(), |at| {
+            !handles[at].is_multiple_of(5) && handles[at].is_multiple_of(3)
+        });
+        assert_ne!(expected, [0; 3]);
+        let alone = (vec![0; 3], false);
+        assert_eq!(
+            clone(&[&first, &unknown, &second], &handles, returns, COUNT),
+            (expected, true)
+        );
+        assert_eq!(
+            clone(&[&first], &handles, returns + 1, COUNT),
+            alone,
+            "an unknown caller"
+        );
+        assert_eq!(
+            clone(&[&first], &handles[1..], returns, COUNT),
+            alone,
+            "bits for something else"
+        );
+        assert_eq!(
+            clone(&[&first, &elsewhere], &handles, returns, COUNT),
+            alone,
+            "two worlds"
+        );
+        assert_eq!(clone(&[&unknown], &handles, returns, COUNT), alone);
+        assert_eq!(clone(&[], &handles, returns, COUNT), alone);
+        assert_eq!(clone(&[&first], &[], returns, COUNT), alone);
+        // Nothing is left for a serializer that runs later without the hook.
+        CALLER.set((returns, COUNT));
+        // SAFETY: the stand-in uses no pointer.
+        unsafe { game_clone(ptr::null_mut(), ptr::null_mut(), ptr::null(), ptr::null()) };
+        assert_eq!(SEEN.take(), (vec![0; 3], returns));
     }
 }

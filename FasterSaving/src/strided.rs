@@ -6,9 +6,14 @@ use core::arch::x86_64::{
 
 use mod_core::address::{CALL, call_target};
 
-use crate::patch::{self, BytePatch, Plan};
+use crate::{
+    game::{Each, call},
+    patch::{self, BytePatch, Plan},
+};
 
-const GRID: usize = 0xe4_bcd1;
+const GRID: Each<usize> = Each(0xe4_bcd1, 0xe4_cd71);
+/// The only call of the function around it.
+const GRID_CALL: Each<(usize, usize)> = call(0x2b2_8563, 0x2b2_8473, Each(0xe4_bad0, 0xe4_cb70));
 const GRID_TEST: [u8; 15] = [
     0x8b, 0x46, 0x18, 0x0f, 0xaf, 0x46, 0x1c, 0x85, 0xc0, 0x7e, 0x33, 0x0f, 0x1f, 0x40, 0,
 ];
@@ -19,11 +24,12 @@ const GRID_LOOP: [u8; 47] = [
 ];
 
 pub(crate) unsafe fn install(plan: &mut Plan, base: usize) -> Result<(), patch::Error> {
-    let site = base.wrapping_add(0x2b2_8563);
-    let at = base.wrapping_add(GRID);
+    let (site, target) = GRID_CALL.get();
+    let site = base.wrapping_add(site);
+    let at = base.wrapping_add(GRID.get());
     // SAFETY: sole direct grid caller and original scalar loop in the pinned image.
     if unsafe {
-        call_target(site, patch::stock(site)) != Some(base.wrapping_add(0xe4_bad0))
+        call_target(site, patch::stock(site)) != Some(base.wrapping_add(target))
             || patch::stock(at.wrapping_add(15)) != GRID_LOOP
     } {
         return Err(patch::Error::UnexpectedCode(at));
@@ -42,6 +48,7 @@ pub(crate) unsafe fn install(plan: &mut Plan, base: usize) -> Result<(), patch::
 }
 
 #[unsafe(naked)]
+// untested: three instructions that only pass two registers of the game's function on to `grid`.
 unsafe extern "system" fn grid_args() {
     core::arch::naked_asm!("mov rcx,rsi","mov rdx,[rbp+0x10]","jmp {}",sym grid);
 }
@@ -124,5 +131,50 @@ mod tests {
             unsafe { extract(input.as_ptr().add(1), out.as_mut_ptr().add(1), n) };
             assert_eq!(out, expected);
         }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "the game's objects hold addresses as numbers")]
+    fn only_a_complete_grid_with_room_is_copied() {
+        let ask = |width: i32, height: i32, room: usize, overlap: bool| {
+            let mut records = [[0xaaaa_u16; 8]; 12];
+            for (value, record) in (100..).zip(&mut records) {
+                record[4] = value;
+            }
+            let mut out = [7_u16; 13];
+            let to = if overlap {
+                records.as_mut_ptr() as usize
+            } else {
+                out.as_mut_ptr() as usize
+            };
+            let input = [0, 0, records.as_ptr() as usize];
+            let mut from = [0_usize; 7];
+            from[6] = input.as_ptr() as usize;
+            let size = u64::from(width.cast_unsigned()) | u64::from(height.cast_unsigned()) << 32;
+            from[3] = usize::try_from(size).unwrap();
+            let target = [0, 0, to, to.wrapping_add(room.wrapping_mul(2))];
+            // SAFETY: laid out like the game's grids.
+            let done = unsafe { grid(from.as_ptr().cast(), target.as_ptr().cast()) };
+            let copied = out.iter().take_while(|&&value| value != 7).count();
+            assert!(
+                out.iter()
+                    .zip(100..)
+                    .take(copied)
+                    .all(|(&value, expected)| value == expected)
+            );
+            (done, copied)
+        };
+        assert_eq!(ask(3, 4, 12, false), (1, 12));
+        assert_eq!(ask(5, 1, 5, false), (1, 5));
+        assert_eq!(
+            [ask(0, 4, 0, false), ask(-2, 3, 0, false)],
+            [(1, 0); 2],
+            "nothing to copy, as in the game"
+        );
+        // The game's own loop does these.
+        assert_eq!(ask(3, 1, 3, false), (0, 0), "small");
+        assert_eq!(ask(3, 4, 11, false), (0, 0), "no room");
+        assert_eq!(ask(-3, -4, 12, false), (0, 0));
+        assert_eq!(ask(3, 4, 12, true), (0, 0), "onto itself");
     }
 }

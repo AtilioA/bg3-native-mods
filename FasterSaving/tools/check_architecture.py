@@ -1,6 +1,6 @@
 """Check the structure rules that the compiler and Clippy cannot. Every message says how to fix the problem.
 
-This file and src/hot.rs are the same in every mod. Change them in the template, then copy them.
+This file, check_coverage.py, src/hot.rs and src/fake_game.rs (optional) are the same in every mod. Change them in the template, then copy them.
 Settings of one mod go to its root Cargo.toml:
 
     [workspace.metadata.architecture]
@@ -30,6 +30,9 @@ BANNED = {"windows_sys::Win32::System::Memory::VirtualProtect", "std::mem::trans
 SAFE = ("config.rs", "log.rs")
 GENERATED = ("patterns.rs", "signatures.rs")
 FORBID = "#![forbid(unsafe_code)]"
+TEST_MODULE = r"#\[cfg\(test\)\]\s*(?:#\[[^\n]*\]\s*)*mod "
+# Steps in which threads depend on each other. A plain `fetch_add` counter or a lock around one map does not.
+SHARED = r"\.(?:fetch_sub|fetch_update|try_update|compare_exchange(?:_weak)?|notify_one|notify_all)\("
 
 
 def read(path: Path) -> str:
@@ -39,12 +42,15 @@ def read(path: Path) -> str:
 def code(path: Path) -> str:
     """The file without comments and unit tests."""
     text = re.sub(r"//.*", "", read(path))
-    return re.split(r"#\[cfg\(test\)\]\s*(?:#\[[^\n]*\]\s*)*mod ", text)[0]
+    return re.split(TEST_MODULE + r"\w+\s*\{", text)[0]
 
 
 def dll_errors(folder: Path, keep: dict[str, str]) -> list[str]:
-    errors = []
-    for path in sorted((folder / "src").rglob("*.rs")):
+    errors, files = [], sorted((folder / "src").rglob("*.rs"))
+    tests = {f"{name}.rs" for path in files for name in re.findall(TEST_MODULE + r"(\w+);", read(path))}
+    for path in files:
+        if path.name in tests:
+            continue
         name, text = path.relative_to(folder).as_posix(), code(path)
         if path.name in SAFE and FORBID not in read(path):
             errors.append(f"{name}: add `{FORBID}`. Move unsafe code to another module.")
@@ -65,8 +71,33 @@ def dll_errors(folder: Path, keep: dict[str, str]) -> list[str]:
                 f"{name}: starts a thread. Return from its loop when `hot::retired()` is true. If it ends by itself "
                 "or belongs to a `restart_only` group, say so in a comment that starts with `// hot: `."
             )
+        if (found := re.search(SHARED, text)) and "// loom: " not in read(path):
+            errors.append(
+                f"{name}: `{found[0][1:-1]}` coordinates threads where Loom cannot test it. Move the state and its operations "
+                "to core/src and test them in verification/loom, or say why not in a comment that starts with `// loom: `."
+            )
     if not (folder / "src/hot.rs").exists():
         errors.append("src/hot.rs: missing. Copy it from the template, and start the mod with `hot::start`.")
+    return errors
+
+
+def loom_errors(core: Path, folder: Path) -> list[str]:
+    """Shared state in mod_core needs a Loom test that runs the same file and uses all of its public functions."""
+    checks = [path for root in (folder, folder.parent) for path in (root / "verification/loom").glob("*.rs")]
+    errors = []
+    for path in sorted((core / "src").rglob("*.rs")):
+        if path.name == "lib.rs" or not re.search(r"\bsync::", code(path)):
+            continue
+        users = [read(check) for check in checks if path.resolve() in {
+            (check.parent / included).resolve() for included in re.findall(r'#\[path = "(.+?)"\]', read(check))
+        }]
+        if not users:
+            errors.append(f"mod_core/{path.name}: shares state between threads. Run this file in verification/loom, see \"Share state between threads\" in the template's README.")
+            continue
+        functions = re.findall(r"^\s*pub (?:const )?fn (\w+)", code(path), re.M)
+        missing = [name for name in functions if not any(re.search(rf"\b{name}\b", re.sub(r"//.*", "", text)) for text in users)]
+        if missing:
+            errors.append(f"mod_core/{path.name}: no Loom test uses {', '.join(missing)}. Run each from two threads at once.")
     return errors
 
 
@@ -90,14 +121,24 @@ def workspace_errors(folder: Path) -> list[str]:
         ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked"],
         cwd=folder, check=True, capture_output=True, text=True, encoding="utf-8",
     ).stdout
-    for package in json.loads(output)["packages"]:
+    packages = json.loads(output)["packages"]
+    # Cargo treats equal names and versions as one crate, so mods that share a target folder would mix their cores.
+    core_versions = {
+        "0.0.0-" + package["name"].replace("_", "-")
+        for package in packages
+        if any("cdylib" in target["kind"] for target in package["targets"])
+    }
+    for package in packages:
         name, path = package["name"], Path(package["manifest_path"])
         used = {dependency["name"] for dependency in package["dependencies"]}
         if name == "mod_core":
             if used:
                 errors.append(f"mod_core: remove {', '.join(sorted(used))}. This crate has no dependencies.")
+            if package["version"] not in core_versions:
+                errors.append(f"mod_core: set `version = \"{min(core_versions, default='0.0.0-<mod>')}\"`, then run `cargo update --workspace --offline`.")
             if FORBID not in read(path.parent / "src/lib.rs"):
                 errors.append(f"mod_core: add `{FORBID}` to src/lib.rs. Put unsafe code in the DLL crate.")
+            errors.extend(loom_errors(path.parent, folder))
         elif name not in allowed:
             errors.append(f"{name}: list its dependencies in [workspace.metadata.architecture.dependencies].")
         elif extra := used - set(allowed[name]):
@@ -109,7 +150,8 @@ def workspace_errors(folder: Path) -> list[str]:
                 errors.append(f"{name}: set `panic = \"abort\"` in [profile.release] of the workspace root.")
             errors.extend(dll_errors(path.parent, settings.get("keep-in-dll", {})))
             if TEMPLATE.exists():
-                for copy, original in ((path.parent / "src/hot.rs", "src/hot.rs"), (HERE, "tools/check_architecture.py")):
+                copies = [(path.parent / file, file) for file in ("src/hot.rs", "src/fake_game.rs", "tools/check_coverage.py")]
+                for copy, original in (*copies, (HERE, "tools/check_architecture.py")):
                     if copy.exists() and read(copy) != read(TEMPLATE / original):
                         errors.append(f"{copy.name}: differs from the template. Change {TEMPLATE / original}, then copy it.")
     return [f"{folder.name}/{error}" for error in errors]

@@ -17,59 +17,85 @@ use mod_core::{
 };
 
 use crate::{
-    IDLE, function, hot, log,
+    IDLE, function,
+    game::Each,
+    hot, log,
     patch::{self, BytePatch, JUMP, Plan},
 };
 
 /// Client `ecl::GameStateSave` fade-in `0.4f` (`mov qword ptr [rbp-0x34], 0x3ecccccd`).
-pub(crate) const FADE_IN_SITE: usize = 0x425_34f5;
+pub(crate) const FADE_IN_SITE: Each<usize> = Each(0x425_34f5, 0x428_9d65);
 pub(crate) const FADE_IN_STOCK: [u8; 8] = [0x48, 0xc7, 0x45, 0xcc, 0xcd, 0xcc, 0xcc, 0x3e];
 const FADE_IN_FAST: [u8; 8] = [0x48, 0xc7, 0x45, 0xcc, 0x6f, 0x12, 0x83, 0x3a]; // 0.001f
 
 /// Client `ecl::GameStateSave` fade-out `0.4f` (`mov qword ptr [rsp+0x30], 0x3ecccccd`).
-pub(crate) const FADE_OUT_SITE: usize = 0x425_300f;
+pub(crate) const FADE_OUT_SITE: Each<usize> = Each(0x425_300f, 0x428_987f);
 pub(crate) const FADE_OUT_STOCK: [u8; 9] = [0x48, 0xc7, 0x44, 0x24, 0x30, 0xcd, 0xcc, 0xcc, 0x3e];
 const FADE_OUT_FAST: [u8; 9] = [0x48, 0xc7, 0x44, 0x24, 0x30, 0x6f, 0x12, 0x83, 0x3a]; // 0.001f
 
 /// `call 0x2b27cc0` (`snapshot_2B27CC0`) inside `esv::SaveSystem::Update` (`0x2b26630`).
-pub(crate) const SNAPSHOT_SITE: (usize, usize) = (0x2b2_6b6a, 0x2b2_7cc0);
+pub(crate) const SNAPSHOT_SITE: Each<(usize, usize)> = Each((0x2b2_6b6a, 0x2b2_7cc0), (0x2b2_6a7a, 0x2b2_7bd0));
 /// `call qword ptr [rip + 0x279fcdf]` (`COsiris::Save`) inside `StorySave_2AABA50` (inline branch).
-pub(crate) const OSIRIS_SAVE_IAT_SITE: usize = 0x2aa_bcf3;
-pub(crate) const OSIRIS_SAVE_IAT_STOCK: [u8; 6] = [0xff, 0x15, 0xdf, 0xfc, 0x79, 0x02];
+pub(crate) const OSIRIS_SAVE_IAT_SITE: Each<usize> = Each(0x2aa_bcf3, 0x2aa_bc03);
+pub(crate) const OSIRIS_SAVE_IAT_STOCK: Each<[u8; 6]> = Each(
+    [0xff, 0x15, 0xdf, 0xfc, 0x79, 0x02],
+    [0xff, 0x15, 0xc7, 0x6d, 0x7b, 0x02],
+);
 /// `call qword ptr [rip + 0x1a2a84d]` (`COsiris::Save`) inside `StorySave` helper (hot file branch).
-pub(crate) const OSIRIS_SAVE_IAT_SITE2: usize = 0x382_1185;
-pub(crate) const OSIRIS_SAVE_IAT_STOCK2: [u8; 6] = [0xff, 0x15, 0x4d, 0xa8, 0xa2, 0x01];
+pub(crate) const OSIRIS_SAVE_IAT_SITE2: Each<usize> = Each(0x382_1185, 0x382_10b5);
+pub(crate) const OSIRIS_SAVE_IAT_STOCK2: Each<[u8; 6]> = Each(
+    [0xff, 0x15, 0x4d, 0xa8, 0xa2, 0x01],
+    [0xff, 0x15, 0x15, 0x19, 0xa4, 0x01],
+);
 /// `call 0x2b26630` inside `esv::SaveSystem` tick handler (`0x238bc40`).
-pub(crate) const SAVE_UPDATE_SITE: (usize, usize) = (0x238_bcae, 0x2b2_6630);
+pub(crate) const SAVE_UPDATE_SITE: Each<(usize, usize)> = Each((0x238_bcae, 0x2b2_6630), (0x238_bbbe, 0x2b2_6540));
 /// `call 0x2b2c510` at the end of State 1 (immediately before setting `[r14+0xe4] = 2`).
-pub(crate) const STATE1_EMIT_SITE: (usize, usize) = (0x2b2_7077, 0x2b2_c510);
-pub(crate) const STORY_SITE: (usize, usize) = (0x2b2_8af2, 0x2aa_ba50);
-pub(crate) const OSIRIS_SAVE_IAT: usize = 0x524_b9d8;
-const FILE_VTABLE: usize = 0x587_6dc8;
-const INLINE_VTABLE: usize = 0x587_6de8;
-pub(crate) const STORY_VIEW_SITE: usize = 0x382_11a8;
+pub(crate) const STATE1_EMIT_SITE: Each<(usize, usize)> = Each((0x2b2_7077, 0x2b2_c510), (0x2b2_6f87, 0x2b2_c420));
+pub(crate) const STORY_SITE: Each<(usize, usize)> = Each((0x2b2_8af2, 0x2aa_ba50), (0x2b2_8a02, 0x2aa_b960));
+pub(crate) const OSIRIS_SAVE_IAT: Each<usize> = Each(0x524_b9d8, 0x526_29d0);
+const FILE_VTABLE: Each<usize> = Each(0x587_6dc8, 0x588_b958);
+/// Its `Write`.
+const FILE_WRITE_FN: Each<usize> = Each(0x381_e1c0, 0x381_e0f0);
+const INLINE_VTABLE: Each<usize> = Each(0x587_6de8, 0x588_b978);
+pub(crate) const STORY_VIEW_SITE: Each<usize> = Each(0x382_11a8, 0x382_10d8);
 pub(crate) const STORY_VIEW_STOCK: [u8; 12] = [0x48, 0x8b, 0x75, 0x20, 0x48, 0x8b, 0x55, 8, 0x48, 3, 0x55, 0x18];
-pub(crate) const STORY_WRITE_SITE: usize = 0x382_11e3;
-pub(crate) const STORY_WRITE_STOCK: [u8; 25] = [
-    0x4c, 0x8b, 0xc6, 0x48, 0x8b, 0xcf, 0xe8, 0x42, 0x54, 0x96, 0, 0x48, 0x8b, 0xf0, 0x4c, 0x89, 0x27, 0x48, 0x3b,
-    0x75, 0x20, 0x40, 0x0f, 0x94, 0xc6,
-];
+pub(crate) const STORY_WRITE_SITE: Each<usize> = Each(0x382_11e3, 0x382_1113);
+pub(crate) const STORY_WRITE_STOCK: Each<[u8; 25]> = Each(
+    [
+        0x4c, 0x8b, 0xc6, 0x48, 0x8b, 0xcf, 0xe8, 0x42, 0x54, 0x96, 0x00, 0x48, 0x8b, 0xf0, 0x4c, 0x89, 0x27, 0x48,
+        0x3b, 0x75, 0x20, 0x40, 0x0f, 0x94, 0xc6,
+    ],
+    [
+        0x4c, 0x8b, 0xc6, 0x48, 0x8b, 0xcf, 0xe8, 0x32, 0xba, 0x99, 0x00, 0x48, 0x8b, 0xf0, 0x4c, 0x89, 0x27, 0x48,
+        0x3b, 0x75, 0x20, 0x40, 0x0f, 0x94, 0xc6,
+    ],
+);
 
 /// Character prepass `mov rdx,[rcx+0x20]; mov rcx,[rcx+0x28]; call 0x107d740` (13 bytes).
-pub(crate) const CHAR_PREPASS_SKIP_SITE: usize = 0x35e_7950;
-pub(crate) const CHAR_PREPASS_STOCK: [u8; 13] = [
-    0x48, 0x8b, 0x51, 0x20, 0x48, 0x8b, 0x49, 0x28, 0xe8, 0xe3, 0x5d, 0xa9, 0xfd,
-];
-const CHAR_PREPASS_NULL_FS: usize = 0x35e_7a0f;
+pub(crate) const CHAR_PREPASS_SKIP_SITE: Each<usize> = Each(0x35e_7950, 0x35e_7880);
+pub(crate) const CHAR_PREPASS_STOCK: Each<[u8; 13]> = Each(
+    [
+        0x48, 0x8b, 0x51, 0x20, 0x48, 0x8b, 0x49, 0x28, 0xe8, 0xe3, 0x5d, 0xa9, 0xfd,
+    ],
+    [
+        0x48, 0x8b, 0x51, 0x20, 0x48, 0x8b, 0x49, 0x28, 0xe8, 0x23, 0x6f, 0xa9, 0xfd,
+    ],
+);
+const CHAR_PREPASS_NULL_FS: Each<usize> = Each(0x35e_7a0f, 0x35e_793f);
 
 /// Item prepass `mov rdx,[rcx+0x20]; mov rcx,[rcx+0x28]; call 0x107d740` (13 bytes).
-pub(crate) const ITEM_PREPASS_SKIP_SITE: usize = 0x30b_fb2a;
-pub(crate) const ITEM_PREPASS_STOCK: [u8; 13] = [
-    0x48, 0x8b, 0x51, 0x20, 0x48, 0x8b, 0x49, 0x28, 0xe8, 0x09, 0xdc, 0xfb, 0xfd,
-];
-const ITEM_PREPASS_NULL_FS: usize = 0x30b_fbe9;
+pub(crate) const ITEM_PREPASS_SKIP_SITE: Each<usize> = Each(0x30b_fb2a, 0x30b_fa9a);
+pub(crate) const ITEM_PREPASS_STOCK: Each<[u8; 13]> = Each(
+    [
+        0x48, 0x8b, 0x51, 0x20, 0x48, 0x8b, 0x49, 0x28, 0xe8, 0x09, 0xdc, 0xfb, 0xfd,
+    ],
+    [
+        0x48, 0x8b, 0x51, 0x20, 0x48, 0x8b, 0x49, 0x28, 0xe8, 0x09, 0xed, 0xfb, 0xfd,
+    ],
+);
+const ITEM_PREPASS_NULL_FS: Each<usize> = Each(0x30b_fbe9, 0x30b_fb59);
 
-const G_STORY_MGR_RVA: usize = 0x603_d2d8;
+const G_STORY_MGR_RVA: Each<usize> = Each(0x603_d2d8, 0x62c_6a00);
 const OSI_SMARTBUF_CTOR: usize = 0x33c90;
 const OSI_SMARTBUF_DTOR: usize = 0x33c30;
 pub(crate) const OSI_SAVE_FN: usize = 0x447c0;
@@ -180,7 +206,7 @@ unsafe fn kick_osiris_snapshot(base: usize, request: *mut u8) -> bool {
         return false;
     }
     // SAFETY: story manager -> wrapper -> COsiris at 2b28aeb, 2aabb09 and 3821181.
-    let mgr = unsafe { *(base.wrapping_add(G_STORY_MGR_RVA) as *const usize) };
+    let mgr = unsafe { *(base.wrapping_add(G_STORY_MGR_RVA.get()) as *const usize) };
     if mgr == 0 {
         return false;
     }
@@ -225,7 +251,7 @@ unsafe extern "system" fn story_hook(mgr: *mut u8, visitor: *mut u8, path: *mut 
     let previous = STORY_BYTES.replace(bytes);
     // SAFETY: stock saves synchronously; owner remains reserved until snapshot exit, even after a miss.
     let result = unsafe {
-        let story = function!(GAME.load(Ordering::Acquire).wrapping_add(STORY_SITE.1) => StoryFn);
+        let story = function!(GAME.load(Ordering::Acquire).wrapping_add(STORY_SITE.get().1) => StoryFn);
         story(mgr, visitor, path)
     };
     STORY_BYTES.set(previous);
@@ -240,12 +266,12 @@ pub(crate) fn install(plan: &mut Plan, base: usize, osiris: Option<usize>, insta
         let result = unsafe {
             plan.bytes(&[
                 BytePatch {
-                    at: base.wrapping_add(FADE_IN_SITE),
+                    at: base.wrapping_add(FADE_IN_SITE.get()),
                     expected: &FADE_IN_STOCK,
                     replacement: &FADE_IN_FAST,
                 },
                 BytePatch {
-                    at: base.wrapping_add(FADE_OUT_SITE),
+                    at: base.wrapping_add(FADE_OUT_SITE.get()),
                     expected: &FADE_OUT_STOCK,
                     replacement: &FADE_OUT_FAST,
                 },
@@ -258,15 +284,23 @@ pub(crate) fn install(plan: &mut Plan, base: usize, osiris: Option<usize>, insta
     let snapshot = unsafe {
         plan.calls(
             base,
-            &[(SNAPSHOT_SITE.0, SNAPSHOT_SITE.1, snapshot_hook as *const ())],
+            &[(SNAPSHOT_SITE.get().0, SNAPSHOT_SITE.get().1, snapshot_hook as *const ())],
             None,
         )
     };
     if plan.check("snapshot", snapshot) {
         install_parallel_osiris(plan, base, osiris);
         let calls = [
-            (STATE1_EMIT_SITE.0, STATE1_EMIT_SITE.1, state1_emit_hook as *const ()),
-            (SAVE_UPDATE_SITE.0, SAVE_UPDATE_SITE.1, save_update_hook as *const ()),
+            (
+                STATE1_EMIT_SITE.get().0,
+                STATE1_EMIT_SITE.get().1,
+                state1_emit_hook as *const (),
+            ),
+            (
+                SAVE_UPDATE_SITE.get().0,
+                SAVE_UPDATE_SITE.get().1,
+                save_update_hook as *const (),
+            ),
         ];
         // SAFETY: both sites are verified in the pinned server update path.
         let result = unsafe { plan.calls(base, &calls, None) };
@@ -280,15 +314,15 @@ fn install_parallel_osiris(plan: &mut Plan, base: usize, osiris: Option<usize>) 
         return;
     };
     // SAFETY: do not bypass an alternate import or assume the wrong file layout.
-    if unsafe { (base.wrapping_add(OSIRIS_SAVE_IAT) as *const usize).read() } != osi.wrapping_add(OSI_SAVE_FN) {
+    if unsafe { (base.wrapping_add(OSIRIS_SAVE_IAT.get()) as *const usize).read() } != osi.wrapping_add(OSI_SAVE_FN) {
         log::line(format_args!("parallel story: unexpected Save import"));
         return;
     }
     OSIRIS.store(osi, Ordering::Release);
     let hook = osiris_save_hook as *const () as usize;
     for (site, stock) in [
-        (OSIRIS_SAVE_IAT_SITE, OSIRIS_SAVE_IAT_STOCK),
-        (OSIRIS_SAVE_IAT_SITE2, OSIRIS_SAVE_IAT_STOCK2),
+        (OSIRIS_SAVE_IAT_SITE.get(), OSIRIS_SAVE_IAT_STOCK.get()),
+        (OSIRIS_SAVE_IAT_SITE2.get(), OSIRIS_SAVE_IAT_STOCK2.get()),
     ] {
         // SAFETY: the hook forwards to the unchanged IAT unless `story_hook` lent it bytes.
         let result = unsafe { plan.sequence(base.wrapping_add(site), &stock, hook, CALL) };
@@ -297,15 +331,22 @@ fn install_parallel_osiris(plan: &mut Plan, base: usize, osiris: Option<usize>) 
         }
     }
     // SAFETY: PE build verified; the plan checks the original call target.
-    let story = unsafe { plan.calls(base, &[(STORY_SITE.0, STORY_SITE.1, story_hook as *const ())], None) };
+    let story = unsafe {
+        plan.calls(
+            base,
+            &[(STORY_SITE.get().0, STORY_SITE.get().1, story_hook as *const ())],
+            None,
+        )
+    };
     if !plan.check("story", story) {
         return;
     }
     // SAFETY: verify the exact file-view loads and stock write/length check before lending bytes.
     let compatible = unsafe {
-        patch::stock(base.wrapping_add(STORY_VIEW_SITE)) == STORY_VIEW_STOCK
-            && patch::stock(base.wrapping_add(STORY_WRITE_SITE)) == STORY_WRITE_STOCK
-            && (base.wrapping_add(FILE_VTABLE + 0x10) as *const usize).read() == base.wrapping_add(0x381_e1c0)
+        patch::stock(base.wrapping_add(STORY_VIEW_SITE.get())) == STORY_VIEW_STOCK
+            && patch::stock(base.wrapping_add(STORY_WRITE_SITE.get())) == STORY_WRITE_STOCK.get()
+            && (base.wrapping_add(FILE_VTABLE.get()).wrapping_add(0x10) as *const usize).read()
+                == base.wrapping_add(FILE_WRITE_FN.get())
     };
     ZERO_COPY.store(compatible, Ordering::Release);
     let reserved = {
@@ -412,17 +453,17 @@ fn install_fast_prepass(plan: &mut Plan, base: usize) {
     for (label, site, stock, item, null_fs) in [
         (
             "char",
-            CHAR_PREPASS_SKIP_SITE,
-            CHAR_PREPASS_STOCK.as_slice(),
+            CHAR_PREPASS_SKIP_SITE.get(),
+            CHAR_PREPASS_STOCK.get().as_slice(),
             false,
-            CHAR_PREPASS_NULL_FS,
+            CHAR_PREPASS_NULL_FS.get(),
         ),
         (
             "item",
-            ITEM_PREPASS_SKIP_SITE,
-            ITEM_PREPASS_STOCK.as_slice(),
+            ITEM_PREPASS_SKIP_SITE.get(),
+            ITEM_PREPASS_STOCK.get().as_slice(),
             true,
-            ITEM_PREPASS_NULL_FS,
+            ITEM_PREPASS_NULL_FS.get(),
         ),
     ] {
         let at = base.wrapping_add(site);
@@ -444,7 +485,7 @@ fn install_fast_prepass(plan: &mut Plan, base: usize) {
 
 unsafe extern "system" fn state1_emit_hook(system: *mut u8, event: *mut u8) {
     STATE_ADVANCED.set(true);
-    let addr = GAME.load(Ordering::Acquire).wrapping_add(STATE1_EMIT_SITE.1);
+    let addr = GAME.load(Ordering::Acquire).wrapping_add(STATE1_EMIT_SITE.get().1);
     // SAFETY: verified `bg3_dx11.exe!0x2b2c510`.
     let orig = unsafe { function!(addr => State1EmitFn) };
     // SAFETY: forwarding caller's exact arguments.
@@ -460,7 +501,7 @@ unsafe extern "system" fn snapshot_hook(mgr: *mut u8, context: *mut u8, request:
     if !request.is_null() && unsafe { request.cast::<usize>().read_unaligned() } != 0 {
         STATE_ADVANCED.set(true);
     }
-    let addr = base.wrapping_add(SNAPSHOT_SITE.1);
+    let addr = base.wrapping_add(SNAPSHOT_SITE.get().1);
     // SAFETY: verified `bg3_dx11.exe!0x2b27cc0`.
     let orig = unsafe { function!(addr => SnapshotFn) };
     // SAFETY: forwarding caller's exact arguments.
@@ -528,8 +569,8 @@ unsafe extern "system" fn osiris_save_hook(osiris_ptr: *mut u8, smart: *mut OsiS
             // SAFETY: both pinned smart-buffer adapters start with a vtable pointer.
             let vt = unsafe { file.cast::<usize>().read() };
             let base = GAME.load(Ordering::Acquire);
-            let is_file = vt == base.wrapping_add(FILE_VTABLE);
-            if is_file || vt == base.wrapping_add(INLINE_VTABLE) {
+            let is_file = vt == base.wrapping_add(FILE_VTABLE.get());
+            if is_file || vt == base.wrapping_add(INLINE_VTABLE.get()) {
                 // SAFETY: only 38210d0 constructs FileOutput. Its destructor frees +0x28/+0x40, not the view.
                 let borrowed =
                     is_file && ZERO_COPY.load(Ordering::Acquire) && unsafe { &mut *file }.borrow_story(bytes);
@@ -549,14 +590,14 @@ unsafe extern "system" fn osiris_save_hook(osiris_ptr: *mut u8, smart: *mut OsiS
     }
     // SAFETY: fall back before modifying the adapter, via the original import slot.
     unsafe {
-        let slot = GAME.load(Ordering::Acquire).wrapping_add(OSIRIS_SAVE_IAT);
+        let slot = GAME.load(Ordering::Acquire).wrapping_add(OSIRIS_SAVE_IAT.get());
         let save = (slot as *const OsirisSaveFn).read();
         save(osiris_ptr, smart, a, b)
     }
 }
 
 unsafe extern "system" fn save_update_hook(system: *mut u8, ctx: *mut u8) {
-    let addr = GAME.load(Ordering::Acquire).wrapping_add(SAVE_UPDATE_SITE.1);
+    let addr = GAME.load(Ordering::Acquire).wrapping_add(SAVE_UPDATE_SITE.get().1);
     // SAFETY: verified `bg3_dx11.exe!0x2b26630`.
     let orig = unsafe { function!(addr => SaveUpdateFn) };
     let previous = STATE_ADVANCED.get();
@@ -572,6 +613,7 @@ unsafe extern "system" fn save_update_hook(system: *mut u8, ctx: *mut u8) {
 }
 
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects, reason = "an overflow should fail the test")]
 mod tests {
     use super::*;
     use core::ptr;
@@ -642,10 +684,14 @@ mod tests {
 
     #[test]
     fn story_writer_borrows_only_the_empty_view_and_consumes_the_pending_header() {
+        let _one = ONE_SAVE.lock();
+        if !cfg!(miri) {
+            game();
+        }
         let mut header = 0_u8;
         let head = &raw mut header;
         let mut file = FileOutput {
-            vtable: GAME.load(Ordering::Acquire).wrapping_add(FILE_VTABLE),
+            vtable: GAME.load(Ordering::Acquire).wrapping_add(FILE_VTABLE.get()),
             path: core::mem::MaybeUninit::uninit(),
             storage: core::mem::MaybeUninit::new([0x5a; 0x38]),
             data: ptr::null(),
@@ -677,5 +723,217 @@ mod tests {
         assert_eq!((file.data, file.offset, file.len), (data.as_ptr(), 0, data.len()));
         assert!(!file.borrow_story(bytes));
         ZERO_COPY.store(false, Ordering::Release);
+    }
+
+    const STORY: &[u8] = b"\0story bytes of the worker";
+
+    /// The tests share the worker, the lent bytes and the stand-in game.
+    static ONE_SAVE: Mutex<()> = Mutex::new(());
+    static WORKER_FAILS: AtomicBool = AtomicBool::new(false);
+    /// Story saved by the game itself, on the thread of the save.
+    static GAME_SAVES: AtomicUsize = AtomicUsize::new(0);
+    static UPDATES: AtomicUsize = AtomicUsize::new(0);
+
+    thread_local! {
+        /// What the story file got.
+        static STORY_FILE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        static INLINE: Cell<bool> = const { Cell::new(false) };
+        static SHORT_WRITE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    unsafe extern "system" fn osi_ctor(
+        smart: *mut OsiSmartBuf,
+        file: *mut VecOsiFile,
+        _: u8,
+        _: u64,
+        _: u8,
+    ) -> *mut OsiSmartBuf {
+        // SAFETY: the file is at +0x40, as in Osiris.
+        unsafe {
+            smart
+                .cast::<u8>()
+                .add(0x40)
+                .cast::<*mut VecOsiFile>()
+                .write_unaligned(file);
+        };
+        smart
+    }
+
+    unsafe extern "system" fn osi_dtor(_: *mut OsiSmartBuf) {}
+
+    /// Writes the story in two parts through the worker's file.
+    unsafe extern "system" fn osi_save(osiris: *mut u8, smart: *mut OsiSmartBuf, _: u8, _: u8) -> u8 {
+        // SAFETY: the worker's file, through the virtual functions that Osiris uses.
+        unsafe {
+            let file = smart.cast::<u8>().add(0x40).cast::<*mut VecOsiFile>().read_unaligned();
+            let functions = &*(*file).vtable;
+            assert_eq!((functions.is_valid)(file), 1);
+            assert_eq!((functions.read)(file, ptr::null_mut(), 0), 0);
+            assert_eq!((functions.write)(file, ptr::null(), 4), 0);
+            for part in [&STORY[..5], &STORY[5..]] {
+                assert_eq!((functions.write)(file, part.as_ptr(), part.len()), part.len());
+            }
+            assert_eq!((functions.dtor)(file, 0), file);
+        }
+        u8::from(!osiris.is_null() && !WORKER_FAILS.load(Ordering::Acquire))
+    }
+
+    unsafe extern "system" fn game_save(_: *mut u8, _: *mut OsiSmartBuf, _: u8, _: u8) -> u8 {
+        GAME_SAVES.fetch_add(1, Ordering::Relaxed);
+        1
+    }
+
+    unsafe extern "system" fn game_write(_: *mut u8, data: *const u8, len: usize) -> usize {
+        // SAFETY: the hook passes the worker's bytes.
+        STORY_FILE.with_borrow_mut(|file| file.extend_from_slice(unsafe { core::slice::from_raw_parts(data, len) }));
+        if SHORT_WRITE.get() { len - 1 } else { len }
+    }
+
+    /// Opens the story file with one pending header byte, saves Osiris into it and writes what the file view holds.
+    unsafe extern "system" fn game_story(osiris: *mut u8, _: *mut u8, _: *mut u8) -> u8 {
+        let table = if INLINE.get() {
+            INLINE_VTABLE.get()
+        } else {
+            FILE_VTABLE.get()
+        };
+        let mut file = FileOutput {
+            vtable: GAME.load(Ordering::Acquire) + table,
+            path: core::mem::MaybeUninit::uninit(),
+            storage: core::mem::MaybeUninit::uninit(),
+            data: ptr::null(),
+            available: 0,
+            offset: 0,
+            len: 0,
+        };
+        let mut header = 0_u8;
+        let mut smart = OsiSmartBuf { raw: [0; 0x60] };
+        // SAFETY: the same slots as the constructor of Osiris fills.
+        unsafe {
+            let raw = smart.raw.as_mut_ptr();
+            raw.add(8).cast::<*mut u8>().write_unaligned(&raw mut header);
+            raw.add(0x10)
+                .cast::<*mut u8>()
+                .write_unaligned((&raw mut header).add(1));
+            raw.add(0x40).cast::<*mut FileOutput>().write_unaligned(&raw mut file);
+            let ok = osiris_save_hook(osiris, &raw mut smart, 0, 0);
+            if file.len != 0 {
+                game_write(ptr::null_mut(), file.data, file.len);
+            }
+            ok
+        }
+    }
+
+    /// The snapshot saves the story of the same Osiris.
+    unsafe extern "system" fn game_snapshot(osiris: *mut u8, _: *mut u8, _: *mut u8) {
+        // SAFETY: as in the game, on the thread of the save.
+        let ok = unsafe { story_hook(osiris, ptr::null_mut(), ptr::null_mut()) };
+        assert_eq!(ok, u8::from(!SHORT_WRITE.get()));
+    }
+
+    /// Advances the state while the counter allows it.
+    unsafe extern "system" fn game_update(system: *mut u8, event: *mut u8) {
+        if UPDATES.fetch_add(1, Ordering::Relaxed) < system as usize {
+            // SAFETY: the stand-in uses no pointer.
+            unsafe { state1_emit_hook(system, event) };
+        }
+    }
+
+    unsafe extern "system" fn game_emit(_: *mut u8, _: *mut u8) {}
+
+    fn game() -> *mut u8 {
+        static OSIRIS_OBJECT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *OSIRIS_OBJECT.get_or_init(|| {
+            let osiris = crate::fake_game::map(
+                0x9e000,
+                &[
+                    (OSI_SMARTBUF_CTOR, osi_ctor as *const () as usize),
+                    (OSI_SMARTBUF_DTOR, osi_dtor as *const () as usize),
+                    (OSI_SAVE_FN, osi_save as *const () as usize),
+                ],
+            );
+            let base = crate::fake_game::map(
+                0x65b_6000,
+                &[
+                    (STORY_SITE.get().1, game_story as *const () as usize),
+                    (SNAPSHOT_SITE.get().1, game_snapshot as *const () as usize),
+                    (STATE1_EMIT_SITE.get().1, game_emit as *const () as usize),
+                    (SAVE_UPDATE_SITE.get().1, game_update as *const () as usize),
+                ],
+            );
+            let object = Box::leak(Box::new([0_usize; 4]));
+            let wrapper = Box::leak(Box::new([0, 0, object.as_ptr() as usize]));
+            let manager = Box::leak(Box::new(wrapper.as_ptr() as usize));
+            for (offset, value) in [
+                (G_STORY_MGR_RVA.get(), &raw const *manager as usize),
+                (OSIRIS_SAVE_IAT.get(), game_save as *const () as usize),
+                (FILE_VTABLE.get() + 0x10, game_write as *const () as usize),
+                (INLINE_VTABLE.get() + 0x10, game_write as *const () as usize),
+            ] {
+                // SAFETY: inside the new image.
+                unsafe { ((base + offset) as *mut usize).write_unaligned(value) };
+            }
+            OSIRIS.store(osiris, Ordering::Release);
+            GAME.store(base, Ordering::Release);
+            object.as_ptr() as usize
+        }) as *mut u8
+    }
+
+    /// Saves once. Returns the story file and how often the game saved the story itself.
+    fn snapshot(osiris: *mut u8, flags: u8) -> (Vec<u8>, usize) {
+        let mut request = [0_u8; 0xe8];
+        request[0] = 1;
+        request[0xe0] = flags;
+        GAME_SAVES.store(0, Ordering::Relaxed);
+        // SAFETY: a request of the size that the hook reads.
+        unsafe { snapshot_hook(osiris, ptr::null_mut(), request.as_mut_ptr()) };
+        assert!(!OWNS_SNAPSHOT.get() && STORY_BYTES.get().is_none());
+        assert_eq!(WORK.join().owner, 0, "the next save must be able to use the worker");
+        (STORY_FILE.take(), GAME_SAVES.load(Ordering::Relaxed))
+    }
+
+    #[test]
+    fn story_comes_from_the_worker_or_from_the_game() {
+        let _one = ONE_SAVE.lock();
+        let osiris = game();
+        let theirs = (vec![], 1);
+        assert_eq!(snapshot(osiris, 4), theirs, "no worker yet");
+        assert!(WORK.open(|| std::thread::Builder::new().spawn(osiris_worker_loop).is_ok()));
+        for lend in [true, false] {
+            ZERO_COPY.store(lend, Ordering::Release);
+            assert_eq!(snapshot(osiris, 4), (STORY.to_vec(), 0));
+        }
+        INLINE.set(true);
+        assert_eq!(snapshot(osiris, 4), (STORY.to_vec(), 0));
+        SHORT_WRITE.set(true);
+        assert_eq!(
+            snapshot(osiris, 4).1,
+            0,
+            "a partial write is an error, not a second try"
+        );
+        SHORT_WRITE.set(false);
+        INLINE.set(false);
+
+        assert_eq!(snapshot(osiris, 0), theirs, "a save without a story snapshot");
+        assert_eq!(snapshot(ptr::dangling_mut(), 4), theirs, "another Osiris");
+        WORKER_FAILS.store(true, Ordering::Release);
+        assert_eq!(snapshot(osiris, 4), theirs, "a failed worker");
+        WORKER_FAILS.store(false, Ordering::Release);
+        assert_eq!(snapshot(osiris, 4), (STORY.to_vec(), 0), "and the worker goes on");
+        // SAFETY: as in a save that does not go through the snapshot.
+        assert_eq!(unsafe { story_hook(osiris, ptr::null_mut(), ptr::null_mut()) }, 1);
+        assert_eq!(STORY_FILE.take(), b"");
+    }
+
+    #[test]
+    fn update_runs_again_only_while_the_state_advances() {
+        let _one = ONE_SAVE.lock();
+        game();
+        for (advances, runs) in [(0, 1), (1, 2), (2, 3), (9, 3)] {
+            UPDATES.store(0, Ordering::Relaxed);
+            // SAFETY: the stand-in uses the first argument as a number.
+            unsafe { save_update_hook(ptr::without_provenance_mut(advances), ptr::null_mut()) };
+            assert_eq!(UPDATES.load(Ordering::Relaxed), runs);
+            assert!(!STATE_ADVANCED.get());
+        }
     }
 }

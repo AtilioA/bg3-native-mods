@@ -20,7 +20,7 @@ impl Default for Config {
             enabled: true,
             zstd_level: 3,
             instant_fade: true,
-            repack: false,
+            repack: true,
             repack_level: 22,
         }
     }

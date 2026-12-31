@@ -1,7 +1,9 @@
 //! `COsiSmartBuf` writers. Allocation, I/O and final partial flush stay in Osiris.
 
 use crate::{
-    function, game_build, log,
+    function,
+    game::{self, Each},
+    log,
     patch::{self, ABS_JUMP, BytePatch, Plan},
 };
 use core::{
@@ -15,7 +17,7 @@ pub(crate) const BUILD: (u32, u32) = (0x683d_959f, 0x9e000);
 const FLUSH: usize = 0x32e80;
 const STRING: usize = 0x34230;
 const UINT: usize = 0x34350;
-const THRESHOLD: usize = 0x2aa_bccc;
+const THRESHOLD: Each<usize> = Each(0x2aa_bccc, 0x2aa_bbdc);
 const STRING_CODE: &[u8] = &[
     0x48, 0x89, 0x5c, 0x24, 8, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xec, 0x20,
 ];
@@ -53,7 +55,7 @@ pub(crate) fn module() -> Option<usize> {
     // SAFETY: Osiris is a static import of the pinned executable.
     let base = unsafe { GetModuleHandleW(windows_sys::w!("Osiris.dll")) } as usize;
     // SAFETY: a nonzero module handle is a mapped PE.
-    let build = (base != 0).then(|| unsafe { game_build(base) }).flatten();
+    let build = (base != 0).then(|| unsafe { game::build(base) }).flatten();
     if build == Some(BUILD) {
         return Some(base);
     }
@@ -108,7 +110,7 @@ unsafe fn apply(plan: &mut Plan, exe: usize, base: usize) -> Result<(), patch::E
                 replacement: &uint,
             },
             BytePatch {
-                at: exe.wrapping_add(THRESHOLD),
+                at: exe.wrapping_add(THRESHOLD.get()),
                 expected: SMALL,
                 replacement: LARGE,
             },
@@ -240,5 +242,29 @@ mod tests {
         // SAFETY: four bytes fit without a flush.
         assert_eq!(unsafe { write_uint(&raw mut b, 0x0102_0304) }, 1);
         assert_eq!(bytes.get(1..5), Some([1, 2, 3, 4].as_slice()));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "calls through an address stored as a number")]
+    fn a_string_is_written_with_its_end_and_null_is_refused() {
+        FLUSH_ADDR.store(advance as *const () as usize, Ordering::Release);
+        let mut bytes = [0xff_u8; 8];
+        let mut b = Buffer {
+            native: 0,
+            wire: 0,
+            key: 0,
+            reading: 0,
+            base: bytes.as_mut_ptr(),
+            cursor: bytes.as_mut_ptr(),
+            allocated: 4,
+            threshold: 2,
+        };
+        // SAFETY: a live buffer and a text with its end.
+        unsafe {
+            assert_eq!(write_string(&raw mut b, c"abcd".as_ptr().cast()), 1);
+            assert_eq!(write_string(&raw mut b, ptr::null()), 0);
+            assert_eq!(write_string(ptr::null_mut(), c"abcd".as_ptr().cast()), 0);
+        }
+        assert_eq!(bytes, *b"abcd\0\xff\xff\xff");
     }
 }

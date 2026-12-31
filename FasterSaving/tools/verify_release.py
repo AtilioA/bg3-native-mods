@@ -76,7 +76,7 @@ def source_files() -> list[str]:
     sources = [
         *SHARED, "Cargo.toml", "Cargo.lock", ".cargo/config.toml", ".gitignore", "rustfmt.toml", "clippy.toml", "rust-toolchain.toml",
         "build.ps1", "release.ps1", "reload.ps1", "verify.ps1", "tools/verify_release.py",
-        "tools/check_architecture.py", "tools/add_core.py",
+        "tools/check_architecture.py", "tools/check_coverage.py", "tools/add_core.py",
         "verification/loom/Cargo.toml", "verification/loom/Cargo.lock", "verification/loom/checks.rs",
     ]
     if (ROOT / "core").exists():

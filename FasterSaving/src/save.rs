@@ -20,47 +20,51 @@ use std::{
 
 use crate::cache::{self, CacheKey};
 use crate::config::Config;
+use crate::game::{Each, call};
 use crate::patch::{BytePatch, Plan};
 use crate::zstd::Context;
 use crate::{IDLE, function, hot, log, repack};
 use md5::{Digest as _, Md5};
 
-/// RVAs verified against `bg3_dx11.exe` 4.78.54.485 (`TimeDateStamp = 0x6afdb17e`, `SizeOfImage = 0x65b6000`).
-pub(crate) const INNER_LZ4_SITES: [usize; 3] = [0x2a3_c454, 0x2a3_c4e9, 0x2a3_c5bc];
+// Addresses in comments are those of `bg3_dx11.exe`.
+pub(crate) const INNER_LZ4_SITES: Each<[usize; 3]> = Each(
+    [0x2a3_c454, 0x2a3_c4e9, 0x2a3_c5bc],
+    [0x2a3_c367, 0x2a3_c3fc, 0x2a3_c4cc],
+);
 pub(crate) const INNER_LZ4_STOCK: [u8; 4] = [0x45, 0x8d, 0x41, 0x22]; // lea r8d, [r9 + 0x22]
 const INNER_LZ4_FAST: [u8; 4] = [0x45, 0x8d, 0x41, 0x12]; // lea r8d, [r9 + 0x12]
 
-pub(crate) const LSPK_COMPRESS_CALL: usize = 0x413_f71f;
-pub(crate) const COMPRESS_BUFFER_FN: usize = 0x412_c920;
+pub(crate) const LSPK_COMPRESS_CALL: Each<usize> = Each(0x413_f71f, 0x417_5caf);
+pub(crate) const COMPRESS_BUFFER_FN: Each<usize> = Each(0x412_c920, 0x416_2eb0);
 
-pub(crate) const PACKAGE_MD5_CALL: usize = 0x0ff_dab0;
-pub(crate) const PACKAGE_MD5_FN: usize = 0x3c9_8020;
+pub(crate) const PACKAGE_MD5_CALL: Each<usize> = Each(0x0ff_dab0, 0xff_eb20);
+pub(crate) const PACKAGE_MD5_FN: Each<usize> = Each(0x3c9_8020, 0x3c9_8870);
 
-pub(crate) const VALUES_LZ4F_CALL: usize = 0x40f_dca1;
-pub(crate) const LZ4F_UPDATE_FN: usize = 0x412_c450;
-const GET_TLS_BUF_FN: usize = 0x412_d140;
-const ENSURE_BUF_CAP_FN: usize = 0x412_ce80;
+pub(crate) const VALUES_LZ4F_CALL: Each<usize> = Each(0x40f_dca1, 0x413_40e1);
+pub(crate) const LZ4F_UPDATE_FN: Each<usize> = Each(0x412_c450, 0x416_29e0);
+const GET_TLS_BUF_FN: Each<usize> = Each(0x412_d140, 0x416_36d0);
+const ENSURE_BUF_CAP_FN: Each<usize> = Each(0x412_ce80, 0x416_3410);
 
-const ATTR_GROW_FN: usize = 0x410_4d90;
-const NODE_GROW_FN: usize = 0x410_4ed0;
-const KEY_GROW_FN: usize = 0x410_5010;
-const NAME_FN: usize = 0x410_4740;
-const REQUEST_FN: usize = 0x2a3_93c0;
-const JOB_FN: usize = 0x2a3_c1e0;
-const TRANSFER_FN: usize = 0x40e_65f0;
-const ADD_FILE_FN: usize = 0x414_0000;
+const ATTR_GROW_FN: Each<usize> = Each(0x410_4d90, 0x413_b1d0);
+const NODE_GROW_FN: Each<usize> = Each(0x410_4ed0, 0x413_b310);
+const KEY_GROW_FN: Each<usize> = Each(0x410_5010, 0x413_b450);
+const NAME_FN: Each<usize> = Each(0x410_4740, 0x413_ab80);
+const REQUEST_FN: Each<usize> = Each(0x2a3_93c0, 0x2a3_92d0);
+const JOB_FN: Each<usize> = Each(0x2a3_c1e0, 0x2a3_c0f0);
+const TRANSFER_FN: Each<usize> = Each(0x40e_65f0, 0x411_cba0);
+const ADD_FILE_FN: Each<usize> = Each(0x414_0000, 0x417_6590);
 
-pub(crate) const GROW_SITES: [(usize, usize); 4] = [
-    (0x40f_ba32, ATTR_GROW_FN),
-    (0x40f_f96b, NODE_GROW_FN),
-    (0x40f_fc98, NODE_GROW_FN),
-    (0x40f_fd0b, KEY_GROW_FN),
+pub(crate) const GROW_SITES: [Each<(usize, usize)>; 4] = [
+    call(0x40f_ba32, 0x413_1e72, ATTR_GROW_FN),
+    call(0x40f_f96b, 0x413_5dab, NODE_GROW_FN),
+    call(0x40f_fc98, 0x413_60d8, NODE_GROW_FN),
+    call(0x40f_fd0b, 0x413_614b, KEY_GROW_FN),
 ];
-pub(crate) const NAME_SITE: (usize, usize) = (0x40f_b9d9, NAME_FN);
-pub(crate) const REQUEST_SITE: (usize, usize) = (0x426_692c, REQUEST_FN);
-pub(crate) const JOB_SITE: (usize, usize) = (0x2a3_d1c9, JOB_FN);
-pub(crate) const TRANSFER_SITE: (usize, usize) = (0x2a3_cce6, TRANSFER_FN);
-pub(crate) const ADD_FILE_SITE: (usize, usize) = (0x2a3_c7e3, ADD_FILE_FN);
+pub(crate) const NAME_SITE: Each<(usize, usize)> = call(0x40f_b9d9, 0x413_1e19, NAME_FN);
+pub(crate) const REQUEST_SITE: Each<(usize, usize)> = call(0x426_692c, 0x429_d19c, REQUEST_FN);
+pub(crate) const JOB_SITE: Each<(usize, usize)> = call(0x2a3_d1c9, 0x2a3_d0d9, JOB_FN);
+pub(crate) const TRANSFER_SITE: Each<(usize, usize)> = call(0x2a3_cce6, 0x2a3_cbf6, TRANSFER_FN);
+pub(crate) const ADD_FILE_SITE: Each<(usize, usize)> = call(0x2a3_c7e3, 0x2a3_c6f3, ADD_FILE_FN);
 
 /// Skip our Zstd context for small files (`meta.lsf`, `SaveInfo.json`, etc.) where stock is already instant.
 const MIN_MT_BYTES: usize = 32 * 1024;
@@ -103,7 +107,7 @@ static MULTI: Mutex<Option<Context>> = Mutex::new(None);
 pub(crate) fn install(plan: &mut Plan, base: usize, cfg: Config) {
     GAME.store(base, Ordering::Release);
     let _ = ACTIVE_CFG.set(cfg);
-    let patches = INNER_LZ4_SITES.map(|site| BytePatch {
+    let patches = INNER_LZ4_SITES.get().map(|site| BytePatch {
         at: base.wrapping_add(site),
         expected: &INNER_LZ4_STOCK,
         replacement: &INNER_LZ4_FAST,
@@ -117,35 +121,31 @@ pub(crate) fn install(plan: &mut Plan, base: usize, cfg: Config) {
         let result = unsafe { plan.calls(base, &[(site, target, hook)], None) };
         plan.check(label, result)
     };
-    let job = redirect(JOB_SITE, job_hook as *const (), "save job");
-    if cfg.repack && job && redirect(REQUEST_SITE, request_hook as *const (), "save request") {
-        redirect(TRANSFER_SITE, transfer_hook as *const (), "save transfer");
+    let job = redirect(JOB_SITE.get(), job_hook as *const (), "save job");
+    if cfg.repack && job && redirect(REQUEST_SITE.get(), request_hook as *const (), "save request") {
+        redirect(TRANSFER_SITE.get(), transfer_hook as *const (), "save transfer");
     }
     let pack = redirect(
-        (LSPK_COMPRESS_CALL, COMPRESS_BUFFER_FN),
+        (LSPK_COMPRESS_CALL.get(), COMPRESS_BUFFER_FN.get()),
         compress_hook as *const (),
         "zstd",
     );
     let pipeline = job
         && pack
-        && redirect(ADD_FILE_SITE, add_file_hook as *const (), "save entry")
+        && redirect(ADD_FILE_SITE.get(), add_file_hook as *const (), "save entry")
         && redirect(
-            (PACKAGE_MD5_CALL, PACKAGE_MD5_FN),
+            (PACKAGE_MD5_CALL.get(), PACKAGE_MD5_FN.get()),
             package_md5_hook as *const (),
             "package md5",
         );
     PIPELINE.store(pipeline, Ordering::Release);
-    redirect(NAME_SITE, name_hook as *const (), "names");
-    for (site, target) in GROW_SITES {
-        let hook = match target {
-            ATTR_GROW_FN => grow_hook::<ATTR_GROW_FN>,
-            NODE_GROW_FN => grow_hook::<NODE_GROW_FN>,
-            _ => grow_hook::<KEY_GROW_FN>,
-        };
-        redirect((site, target), hook as *const (), "array growth");
+    redirect(NAME_SITE.get(), name_hook as *const (), "names");
+    let hooks = [grow_hook::<0>, grow_hook::<1>, grow_hook::<2>, grow_hook::<3>];
+    for (site, hook) in GROW_SITES.into_iter().zip(hooks) {
+        redirect(site.get(), hook as *const (), "array growth");
     }
     redirect(
-        (VALUES_LZ4F_CALL, LZ4F_UPDATE_FN),
+        (VALUES_LZ4F_CALL.get(), LZ4F_UPDATE_FN.get()),
         values_raw_lz4f_hook as *const (),
         "raw values",
     );
@@ -161,9 +161,9 @@ unsafe extern "system" fn values_raw_lz4f_hook(
     out_len: *mut usize,
 ) -> u8 {
     let base = GAME.load(Ordering::Acquire);
-    let orig_addr = base.wrapping_add(LZ4F_UPDATE_FN);
-    let get_tls = base.wrapping_add(GET_TLS_BUF_FN);
-    let ensure_cap = base.wrapping_add(ENSURE_BUF_CAP_FN);
+    let orig_addr = base.wrapping_add(LZ4F_UPDATE_FN.get());
+    let get_tls = base.wrapping_add(GET_TLS_BUF_FN.get());
+    let ensure_cap = base.wrapping_add(ENSURE_BUF_CAP_FN.get());
     let fallback = || {
         // SAFETY: `orig_addr` is verified `bg3_dx11.exe!0x412c450` with the exact Win64 ABI.
         let func = unsafe { function!(orig_addr => Lz4fUpdateFn) };
@@ -206,8 +206,11 @@ unsafe extern "system" fn values_raw_lz4f_hook(
 }
 
 /// All four stock call sites request at least capacity + 0x4000.
-unsafe extern "system" fn grow_hook<const TARGET: usize>(vec: *mut u8, requested: usize) {
-    let addr = GAME.load(Ordering::Acquire).wrapping_add(TARGET);
+/// `SITE` is the call in `GROW_SITES` that it replaces.
+unsafe extern "system" fn grow_hook<const SITE: usize>(vec: *mut u8, requested: usize) {
+    #[expect(clippy::indexing_slicing, reason = "checked when it compiles")]
+    let (_, target) = const { GROW_SITES[SITE] }.get();
+    let addr = GAME.load(Ordering::Acquire).wrapping_add(target);
     // SAFETY: stock reads capacity at +8 and accepts usize in RDX for all three array types.
     unsafe {
         let grow = function!(addr => GrowFn);
@@ -240,7 +243,7 @@ unsafe extern "system" fn name_hook(table: *const u8, name: *const u32) -> u32 {
     }
     // SAFETY: the original call site provides the table and FixedString pointers.
     unsafe {
-        let intern = function!(GAME.load(Ordering::Acquire).wrapping_add(NAME_FN) => Intern);
+        let intern = function!(GAME.load(Ordering::Acquire).wrapping_add(NAME_FN.get()) => Intern);
         let result = intern(table, name);
         NAMES.with(|cache| {
             if let Some(cell) = cache.get(slot) {
@@ -270,7 +273,7 @@ unsafe fn name_matches(table: *const u8, hint: u32, id: u32) -> bool {
 }
 
 fn call_original(src: *const u8, src_len: usize, dst: *mut u8, dst_len: *mut usize, flags: u32) -> u8 {
-    let orig = GAME.load(Ordering::Acquire).wrapping_add(COMPRESS_BUFFER_FN);
+    let orig = GAME.load(Ordering::Acquire).wrapping_add(COMPRESS_BUFFER_FN.get());
     // SAFETY: `orig` is the verified address of `bg3_dx11.exe!0x412c920` with the exact Win64 ABI.
     let func = unsafe { function!(orig => CompressFn) };
     // SAFETY: forwarding the caller's original arguments unmodified.
@@ -392,7 +395,7 @@ unsafe extern "system" fn request_hook(
     repack::cancel();
     // SAFETY: 426692c passes a hidden result pointer and a fifth stack argument to the request queue.
     unsafe {
-        let request = function!(GAME.load(Ordering::Acquire).wrapping_add(REQUEST_FN) => Request);
+        let request = function!(GAME.load(Ordering::Acquire).wrapping_add(REQUEST_FN.get()) => Request);
         request(manager, result, name, mode, flags)
     }
 }
@@ -412,7 +415,7 @@ unsafe extern "system" fn job_hook(job: *mut u8) {
     }));
     // SAFETY: 2a3d1c9 invokes the save job with RCX only and discards the result.
     unsafe {
-        let run = function!(GAME.load(Ordering::Acquire).wrapping_add(JOB_FN) => Run);
+        let run = function!(GAME.load(Ordering::Acquire).wrapping_add(JOB_FN.get()) => Run);
         run(job);
     }
     JOB.set(None);
@@ -461,7 +464,7 @@ unsafe extern "system" fn transfer_hook(
     type Transfer = unsafe extern "system" fn(*const u8, *const u8, *const u8, u8, *const u8) -> u8;
     // SAFETY: 2a3cce6 passes five arguments after the archive destructor at 2a3cb01.
     let ok = unsafe {
-        let transfer = function!(GAME.load(Ordering::Acquire).wrapping_add(TRANSFER_FN) => Transfer);
+        let transfer = function!(GAME.load(Ordering::Acquire).wrapping_add(TRANSFER_FN.get()) => Transfer);
         transfer(src, dir, pattern, recurse, options)
     };
     if ok != 0
@@ -473,7 +476,7 @@ unsafe extern "system" fn transfer_hook(
             // An address inside the redirected call that runs this hook.
             let hooked = GAME
                 .load(Ordering::Acquire)
-                .wrapping_add(TRANSFER_SITE.0)
+                .wrapping_add(TRANSFER_SITE.get().0)
                 .wrapping_add(1);
             repack::schedule(path, job.generation, cfg.repack_level, hooked);
         } else {
@@ -495,7 +498,7 @@ unsafe extern "system" fn add_file_hook(writer: *mut u8, name: *const u8, path: 
     }
     // SAFETY: the save-specific file loop at 2a3c7e3 passes three pointers and a flags word.
     let ok = unsafe {
-        let add = function!(GAME.load(Ordering::Acquire).wrapping_add(ADD_FILE_FN) => Add);
+        let add = function!(GAME.load(Ordering::Acquire).wrapping_add(ADD_FILE_FN.get()) => Add);
         add(writer, name, path, flags)
     };
     if let (Some(prev), Some(mut job)) = (before, JOB.get()) {
@@ -580,7 +583,7 @@ unsafe extern "system" fn package_md5_hook(list: *const PackageFileList, out: *m
     }
     // SAFETY: the original call target was verified before installing this hook.
     unsafe {
-        let fallback = function!(GAME.load(Ordering::Acquire).wrapping_add(PACKAGE_MD5_FN) => PackageMd5Fn);
+        let fallback = function!(GAME.load(Ordering::Acquire).wrapping_add(PACKAGE_MD5_FN.get()) => PackageMd5Fn);
         fallback(list, out);
     }
 }
@@ -657,9 +660,467 @@ unsafe extern "system" fn compress_hook(
 }
 
 #[cfg(test)]
+#[allow(clippy::arithmetic_side_effects, reason = "an overflow should fail the test")]
 mod tests {
     use super::*;
+    use mod_core::lspk;
     use zstd_sys::{ZSTD_decompress, ZSTD_getErrorName, ZSTD_isError};
+
+    const LEVEL: i32 = 3;
+    const REPACK_LEVEL: i32 = 19;
+
+    thread_local! {
+        /// What the stand-in game functions were asked to do on this thread.
+        static CALLS: std::cell::RefCell<Vec<(&'static str, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn note(name: &'static str, value: usize) {
+        CALLS.with_borrow_mut(|calls| calls.push((name, value)));
+    }
+
+    fn calls() -> Vec<(&'static str, usize)> {
+        CALLS.take()
+    }
+
+    /// A file of the save, and what the package got for it.
+    struct Entry {
+        data: Vec<u8>,
+        packed: Vec<u8>,
+        ok: u8,
+    }
+
+    impl Entry {
+        fn new(data: Vec<u8>) -> Self {
+            Self {
+                data,
+                packed: Vec::new(),
+                ok: 1,
+            }
+        }
+
+        fn unpacked(&self) -> Vec<u8> {
+            if self.packed.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
+                decompress(&self.packed, self.data.len())
+            } else {
+                self.packed.clone()
+            }
+        }
+    }
+
+    fn decompress(packed: &[u8], len: usize) -> Vec<u8> {
+        let mut raw = vec![0; len];
+        // SAFETY: both slices are valid for their lengths.
+        let done = unsafe { ZSTD_decompress(raw.as_mut_ptr().cast(), len, packed.as_ptr().cast(), packed.len()) };
+        assert_eq!(done, len);
+        raw
+    }
+
+    unsafe extern "system" fn game_job(job: *mut u8) {
+        // SAFETY: `save` passes its closure.
+        unsafe { (*job.cast::<c_void>().cast::<&mut dyn FnMut()>())() };
+    }
+
+    unsafe extern "system" fn game_add(_: *mut u8, _: *const u8, path: *const u8, _: u32) -> u8 {
+        // SAFETY: `add` passes its entry.
+        let entry = unsafe { &mut *path.cast_mut().cast::<c_void>().cast::<Entry>() };
+        if !entry.data.is_empty() {
+            entry.packed = vec![0; entry.data.len() * 2];
+            let mut len = entry.packed.len();
+            let (data, packed) = (&entry.data, entry.packed.as_mut_ptr());
+            // SAFETY: both buffers are valid, as in the game's package writer.
+            let ok = unsafe { compress_hook(data.as_ptr(), data.len(), packed, &raw mut len, 3) };
+            assert_eq!(ok, 1);
+            entry.packed.truncate(len);
+        }
+        entry.ok
+    }
+
+    /// The game's encoder: an exact copy, or a failure if it does not fit.
+    unsafe extern "system" fn game_compress(
+        src: *const u8,
+        len: usize,
+        dst: *mut u8,
+        dst_len: *mut usize,
+        _: u32,
+    ) -> u8 {
+        note("compress", len);
+        if src.is_null() || dst.is_null() || dst_len.is_null() {
+            return 0;
+        }
+        // SAFETY: valid buffers with the given lengths.
+        unsafe {
+            if *dst_len < len {
+                return 0;
+            }
+            ptr::copy_nonoverlapping(src, dst, len);
+            *dst_len = len;
+        }
+        1
+    }
+
+    unsafe extern "system" fn game_md5(list: *const PackageFileList, out: *mut u8) {
+        // SAFETY: the test passes a list and 16 bytes.
+        unsafe {
+            note("md5", (*list).count as usize);
+            out.write_bytes(0xaa, 16);
+        }
+    }
+
+    unsafe extern "system" fn game_transfer(src: *const u8, _: *const u8, _: *const u8, _: u8, _: *const u8) -> u8 {
+        u8::from(!src.is_null())
+    }
+
+    unsafe extern "system" fn game_request(
+        manager: *mut u8,
+        _: *mut u8,
+        _: *const u8,
+        mode: u8,
+        flags: u32,
+    ) -> *mut u8 {
+        note("request", flags as usize + usize::from(mode));
+        manager
+    }
+
+    unsafe extern "system" fn game_intern(_: *const u8, name: *const u32) -> u32 {
+        // SAFETY: the test passes a live name.
+        note("intern", unsafe { *name } as usize);
+        1
+    }
+
+    unsafe extern "system" fn game_grow(_: *mut u8, requested: usize) {
+        note("grow", requested);
+    }
+
+    unsafe extern "system" fn game_lz4f(_: *mut c_void, _: *const u8, len: usize, _: *mut usize) -> u8 {
+        note("lz4f", len);
+        7
+    }
+
+    thread_local! {
+        static TLS_DATA: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        static TLS: Cell<TlsBuf> = const { Cell::new(TlsBuf { ptr: ptr::null_mut(), cap: 0 }) };
+        static TLS_FAILS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    unsafe extern "system" fn game_tls() -> *mut TlsBuf {
+        TLS.with(Cell::as_ptr)
+    }
+
+    unsafe extern "system" fn game_ensure(tls: *mut TlsBuf, need: usize) -> u8 {
+        TLS_DATA.with_borrow_mut(|data| {
+            data.resize(need, 0);
+            // SAFETY: this thread's buffer.
+            unsafe {
+                tls.write(TlsBuf {
+                    ptr: data.as_mut_ptr(),
+                    cap: need,
+                });
+            };
+        });
+        u8::from(!TLS_FAILS.get())
+    }
+
+    fn game() {
+        static MAPPED: OnceLock<()> = OnceLock::new();
+        MAPPED.get_or_init(|| {
+            let base = crate::fake_game::map(
+                0x65b_6000,
+                &[
+                    (JOB_FN.get(), game_job as *const () as usize),
+                    (ADD_FILE_FN.get(), game_add as *const () as usize),
+                    (COMPRESS_BUFFER_FN.get(), game_compress as *const () as usize),
+                    (PACKAGE_MD5_FN.get(), game_md5 as *const () as usize),
+                    (TRANSFER_FN.get(), game_transfer as *const () as usize),
+                    (REQUEST_FN.get(), game_request as *const () as usize),
+                    (NAME_FN.get(), game_intern as *const () as usize),
+                    (ATTR_GROW_FN.get(), game_grow as *const () as usize),
+                    (NODE_GROW_FN.get(), game_grow as *const () as usize),
+                    (KEY_GROW_FN.get(), game_grow as *const () as usize),
+                    (LZ4F_UPDATE_FN.get(), game_lz4f as *const () as usize),
+                    (GET_TLS_BUF_FN.get(), game_tls as *const () as usize),
+                    (ENSURE_BUF_CAP_FN.get(), game_ensure as *const () as usize),
+                ],
+            );
+            GAME.store(base, Ordering::Release);
+            PIPELINE.store(true, Ordering::Release);
+            let cfg = Config {
+                zstd_level: LEVEL,
+                repack_level: REPACK_LEVEL,
+                ..Config::default()
+            };
+            assert!(ACTIVE_CFG.set(cfg).is_ok());
+        });
+    }
+
+    fn save(mut job: impl FnMut()) {
+        let mut job: &mut dyn FnMut() = &mut job;
+        // SAFETY: `game_job` runs the closure during this call.
+        unsafe { job_hook((&raw mut job).cast()) };
+        assert!(JOB.get().is_none(), "the job must not outlive the save");
+    }
+
+    fn add(entry: &mut Entry, solid: bool, flags: u32) -> u8 {
+        let mut writer = [0_u8; 0x30];
+        writer[0x2e] = if solid { 4 } else { 0 };
+        // SAFETY: the stand-in reads only the entry, the hook only the writer's mode.
+        unsafe { add_file_hook(writer.as_mut_ptr(), ptr::null(), (&raw mut *entry).cast(), flags) }
+    }
+
+    fn digest(count: usize) -> [u8; 16] {
+        let list = PackageFileList {
+            ptr: ptr::null(),
+            cap: 0,
+            count: u32::try_from(count).expect("count"),
+        };
+        let mut out = [0; 16];
+        // SAFETY: a list and 16 writable bytes.
+        unsafe { package_md5_hook(&raw const list, out.as_mut_ptr()) };
+        out
+    }
+
+    /// Text that a high level compresses clearly better than a low one.
+    fn text(seed: u32, len: usize) -> Vec<u8> {
+        let mut state = seed;
+        let mut out = Vec::with_capacity(len + 16);
+        while out.len() < len {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            out.extend_from_slice(format!("<attr id=\"{}\"/>", (state >> 16) % 5000).as_bytes());
+        }
+        out.truncate(len);
+        out
+    }
+
+    fn files() -> Vec<Entry> {
+        // Too small for our encoder, empty, one thread, several threads.
+        [100, 0, MIN_MT_BYTES, 200_000, MIN_MULTI_WORKER_BYTES + 5]
+            .into_iter()
+            .zip(1..)
+            .map(|(len, seed)| Entry::new(text(seed, len)))
+            .collect()
+    }
+
+    fn md5_of(files: &[Entry]) -> [u8; 16] {
+        let mut hash = Md5::new();
+        for file in files {
+            hash.update(&file.data);
+        }
+        hash.finalize().into()
+    }
+
+    /// The archive that the game would write from these files.
+    fn package(files: &[Entry], digest: [u8; 16]) -> Vec<u8> {
+        let mut out = Vec::from(*b"LSPK");
+        out.extend_from_slice(&18_u32.to_le_bytes());
+        out.resize(22, 0);
+        out.extend_from_slice(&digest);
+        out.extend_from_slice(&1_u16.to_le_bytes());
+        let mut records = Vec::new();
+        for (file, name) in files.iter().zip(b'a'..) {
+            let zstd = file.packed.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]);
+            let offset = lspk::push_payload(&mut out, &file.packed) as u64;
+            let (method, raw) = if zstd { (3_u64, file.data.len()) } else { (0, 0) };
+            let mut record = [0; lspk::ENTRY_LEN];
+            record[0] = name;
+            record[256..264].copy_from_slice(&(offset | method << 56).to_le_bytes());
+            record[264..268].copy_from_slice(&u32::try_from(file.packed.len()).expect("size").to_le_bytes());
+            record[268..272].copy_from_slice(&u32::try_from(raw).expect("size").to_le_bytes());
+            records.push(record);
+        }
+        lspk::finish(&mut out, &records).expect("file list");
+        out
+    }
+
+    /// Finishes the save as the game does, with its temporary folder and final path next to each other.
+    fn transfer(path: &std::path::Path, ok: bool) {
+        let text = path.to_str().expect("path").as_bytes();
+        let len = u32::try_from(text.len()).expect("length").to_le_bytes();
+        let mut descriptor = [0_u8; 0x30];
+        descriptor[0x18..0x20].copy_from_slice(&(text.as_ptr() as usize).to_le_bytes());
+        descriptor[0x28..0x2c].copy_from_slice(&len);
+        descriptor[0x2c..0x30].copy_from_slice(&len);
+        let source = if ok { descriptor.as_ptr() } else { ptr::null() };
+        // SAFETY: laid out like the game's descriptor.
+        let done = unsafe { transfer_hook(source, descriptor.as_ptr(), ptr::null(), 0, ptr::null()) };
+        assert_eq!(done, u8::from(ok));
+    }
+
+    #[test]
+    fn a_whole_save_keeps_every_byte_also_after_the_repack() {
+        let _one = repack::ONE_SAVE.lock();
+        game();
+        let folder = std::env::temp_dir().join(format!("FasterSaving-test-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        let path = folder.join("Quicksave.lsv");
+        let mut files = files();
+        let expected = md5_of(&files);
+        let mut archive = Vec::new();
+        save(|| {
+            for file in &mut files {
+                assert_eq!(add(file, false, 0x23), 1);
+            }
+            assert_eq!(digest(files.len()), expected);
+            archive = package(&files, expected);
+            std::fs::write(&path, &archive).expect("save");
+            transfer(&path, true);
+        });
+        // The game's encoder got only the small file, and its own hash was not needed.
+        assert_eq!(calls(), [("compress", 100)]);
+        for file in &files {
+            assert!(file.unpacked() == file.data);
+        }
+
+        let start = std::time::Instant::now();
+        while std::fs::metadata(&path).expect("save").len() == archive.len() as u64 {
+            assert!(start.elapsed().as_secs() < 60, "no repack");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let repacked = std::fs::read(&path).expect("save");
+        assert!(repacked.len() < archive.len());
+        let (header, entries) = lspk::parse(&repacked).expect("archive");
+        assert_eq!(header.get(22..38), Some(expected.as_slice()));
+        assert_eq!(entries.len(), files.len());
+        for (entry, file) in entries.iter().zip(&files) {
+            let disk = &repacked[entry.offset..entry.offset + entry.disk_len];
+            let raw = if entry.method == 3 {
+                decompress(disk, entry.raw_len)
+            } else {
+                disk.to_vec()
+            };
+            assert!(raw == file.data);
+        }
+
+        // A failed save and a save that a newer one follows stay as they are.
+        std::fs::write(&path, &archive).expect("save");
+        save(|| transfer(&path, false));
+        save(|| transfer(&path, true));
+        // SAFETY: the stand-in uses no pointer.
+        unsafe { request_hook(ptr::null_mut(), ptr::null_mut(), ptr::null(), 1, 40) };
+        assert_eq!(calls(), [("request", 41)]);
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        assert!(std::fs::read(&path).expect("save") == archive);
+        assert_eq!(
+            std::fs::read_dir(&folder).expect("folder").count(),
+            1,
+            "temporary file left"
+        );
+        std::fs::remove_dir_all(&folder).expect("clean up");
+    }
+
+    #[test]
+    fn the_game_hashes_the_package_when_a_file_was_not_seen_whole() {
+        let _one = repack::ONE_SAVE.lock();
+        game();
+        let theirs = [0xaa; 16];
+        assert_eq!(digest(0), theirs, "outside a save");
+        let check = |name: &str, change: &dyn Fn(&mut Vec<Entry>) -> usize| {
+            let mut files = vec![Entry::new(text(1, 50_000)), Entry::new(text(2, 10))];
+            save(|| assert_eq!(digest(change(&mut files)), theirs, "{name}"));
+        };
+        let add_all = |files: &mut Vec<Entry>, solid, flags| {
+            for file in &mut *files {
+                add(file, solid, flags);
+            }
+            files.len()
+        };
+        check("failed file", &|files| {
+            files[0].ok = 0;
+            add_all(files, false, 0x23)
+        });
+        check("solid archive", &|files| add_all(files, true, 0x23));
+        check("other flags", &|files| add_all(files, false, 0x21));
+        check("another count", &|files| add_all(files, false, 0x23) + 1);
+        check("lost input", &|files| {
+            let count = add_all(files, false, 0x23);
+            // SAFETY: the hook and the stand-in accept a null input.
+            unsafe { compress_hook(ptr::null(), 5, ptr::null_mut(), ptr::null_mut(), 3) };
+            count
+        });
+        // The next save works again.
+        let mut files = files();
+        save(|| {
+            for file in &mut files {
+                add(file, false, 0x23);
+            }
+            assert_eq!(digest(files.len()), md5_of(&files));
+        });
+        calls();
+    }
+
+    #[test]
+    fn the_game_compresses_what_our_encoder_cannot() {
+        game();
+        let data = text(9, MIN_MT_BYTES);
+        let mut packed = vec![0; data.len()];
+        let mut run = |capacity: usize, flags: u32| {
+            let mut len = capacity;
+            // SAFETY: `capacity` is at most the length of the buffer.
+            let ok = unsafe { compress_hook(data.as_ptr(), data.len(), packed.as_mut_ptr(), &raw mut len, flags) };
+            (ok, len, calls().len())
+        };
+        assert_eq!(run(data.len(), 0x12), (1, data.len(), 1), "another format");
+        assert_eq!(run(64, 3), (0, 64, 1), "no room: the game sees its own capacity");
+        assert_eq!(run(0, 3), (0, 0, 1), "no capacity");
+        let (ok, len, theirs) = run(data.len(), 3);
+        assert_eq!((ok, theirs), (1, 0));
+        assert!(decompress(&packed[..len], data.len()) == data);
+    }
+
+    #[test]
+    fn raw_values_are_a_valid_uncompressed_block() {
+        game();
+        let data = text(4, 0x1_0001);
+        let run = |len: usize| {
+            let mut out = 0;
+            // SAFETY: `len` is at most the length of the data.
+            let ok = unsafe { values_raw_lz4f_hook(ptr::null_mut(), data.as_ptr(), len, &raw mut out) };
+            (ok, out, calls())
+        };
+        assert_eq!(run(0x1_0000), (1, 0x1_0004, vec![]));
+        TLS_DATA.with_borrow(|block| {
+            assert_eq!(block[..4], 0x8001_0000_u32.to_le_bytes());
+            assert!(block[4..] == data[..0x1_0000]);
+        });
+        assert_eq!(run(0), (7, 0, vec![("lz4f", 0)]));
+        assert_eq!(run(0x1_0001), (7, 0, vec![("lz4f", 0x1_0001)]), "larger than a block");
+        TLS_FAILS.set(true);
+        assert_eq!(run(5), (7, 0, vec![("lz4f", 5)]), "no buffer");
+        TLS_FAILS.set(false);
+    }
+
+    #[test]
+    fn arrays_double_and_names_are_found_once() {
+        game();
+        let grow = |capacity: u32, requested: usize| {
+            let mut array = [0_u8; 16];
+            array[8..12].copy_from_slice(&capacity.to_le_bytes());
+            // SAFETY: the hook reads the capacity at +8.
+            unsafe { grow_hook::<1>(array.as_mut_ptr(), requested) };
+            calls()
+        };
+        assert_eq!(grow(0x10_0000, 0x10_4000), [("grow", 0x20_0000)]);
+        assert_eq!(grow(0x1000, 0x5000), [("grow", 0x5000)]);
+        assert_eq!(grow(u32::MAX, 5), [("grow", u32::MAX as usize)]);
+
+        let mut ids = [12_u32, 34];
+        let mut row = [0_u8; 16];
+        row[..8].copy_from_slice(&(ids.as_mut_ptr() as usize).to_le_bytes());
+        row[12] = 2;
+        let mut table = [0_u8; 16];
+        table[..8].copy_from_slice(&(row.as_ptr() as usize).to_le_bytes());
+        table[8] = 1;
+        let find = |name: u32| {
+            // SAFETY: laid out like the game's table, whose stand-in always answers 1.
+            let index = unsafe { name_hook(table.as_ptr(), &raw const name) };
+            (index, calls().len())
+        };
+        assert_eq!([find(34), find(34)], [(1, 1), (1, 0)]);
+        // Another save reuses the address of the table for other names.
+        ids[1] = 56;
+        std::hint::black_box(&mut ids);
+        assert_eq!(find(34), (1, 1));
+        // SAFETY: nulls are allowed.
+        assert_eq!(unsafe { name_hook(ptr::null(), ptr::null()) }, u32::MAX);
+    }
 
     #[test]
     fn stale_name_hint_must_resolve_to_the_live_fixed_string() {
@@ -681,6 +1142,7 @@ mod tests {
 
     #[test]
     fn aborted_pipeline_ignores_late_chunks_and_rejects_wrong_size() {
+        let _one = repack::ONE_SAVE.lock();
         let tx = md5_tx().expect("MD5 worker");
         tx.send(Md5Cmd::Reset(1)).expect("first");
         tx.send(Md5Cmd::Chunk(1, b"aborted".to_vec())).expect("queue");
