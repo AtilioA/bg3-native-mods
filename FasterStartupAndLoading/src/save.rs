@@ -1,7 +1,4 @@
-//! Reads from a save whether its game has the rules of Honour mode.
-//!
-//! A save (`.lsv`) is a package with a list of its files at the end. One of them, `meta.lsf`, describes the save: a header
-//! and then its names, nodes, attributes and values, each compressed on its own. Only the values matter here.
+//! Reads from a save whether its game has the rules of Honour mode. `mod_core::lsv` knows the format.
 
 use std::{
     fs::File,
@@ -9,41 +6,17 @@ use std::{
     path::Path,
 };
 
-/// The rules of Honour mode, `5d595a7a-6182-4559-b404-ed7cc7ad8ada`, in the list of rules of a save. The game stores IDs
-/// with the last 8 bytes swapped in pairs.
-const HONOUR_RULES: [u8; 16] = *b"\x7a\x5a\x59\x5d\x82\x61\x59\x45\x04\xb4\x7c\xed\xad\xc7\xda\x8a";
-/// The setting for these rules in a custom game: `ef0506df-da9f-40e2-903a-1349523c1ae4`, the type of its value, and `true`.
-const HONOUR_SETTING: [u8; 21] = *b"\xdf\x06\x05\xef\x9f\xda\xe2\x40\x3a\x90\x49\x13\x3c\x52\xe4\x1a\x04\0\0\0\x01";
-
-const PACKAGE: &[u8] = b"LSPK";
-const PACKAGE_VERSION: u32 = 18;
-/// Size of an entry in the list of files, of which the first 256 bytes are the name.
-const ENTRY: usize = 272;
-const META: &[u8] = b"meta.lsf\0";
-const DOCUMENT: &[u8] = b"LSOF";
-const DOCUMENT_HEADER: usize = 0x40;
-/// Saves have about 7 files and 0.3 MB of `meta.lsf`. More than this means that something else is there.
-const MOST_FILES: usize = 4096;
-const MOST_BYTES: usize = 64 << 20;
+use mod_core::lsv::{self, MOST_BYTES};
 
 /// Whether the save has Honour rules. An error means that nobody knows.
 pub(crate) fn has_honour_rules(save: &Path) -> io::Result<bool> {
     let meta = read_meta(&mut File::open(save)?)?;
     let values = values(&meta).ok_or_else(|| unknown("meta.lsf"))?;
-    Ok(contains(&values, &HONOUR_RULES) || contains(&values, &HONOUR_SETTING))
+    Ok(lsv::has_honour_rules(&values))
 }
 
 fn unknown(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("unknown format of {what}"))
-}
-
-fn contains(all: &[u8], part: &[u8]) -> bool {
-    all.windows(part.len()).any(|window| window == part)
-}
-
-fn number(bytes: &[u8], at: usize) -> Option<usize> {
-    let bytes = bytes.get(at..)?.first_chunk()?;
-    usize::try_from(u32::from_le_bytes(*bytes)).ok()
 }
 
 fn read_at(file: &mut (impl Read + Seek), at: u64, size: usize) -> io::Result<Vec<u8>> {
@@ -57,46 +30,17 @@ fn read_at(file: &mut (impl Read + Seek), at: u64, size: usize) -> io::Result<Ve
 }
 
 fn read_meta(file: &mut (impl Read + Seek)) -> io::Result<Vec<u8>> {
-    let header = read_at(file, 0, 16)?;
-    let list = header.get(8..).and_then(|rest| rest.first_chunk());
-    let (Some(list), true, true) = (
-        list.map(|list| u64::from_le_bytes(*list)),
-        header.starts_with(PACKAGE),
-        number(&header, 4) == usize::try_from(PACKAGE_VERSION).ok(),
-    ) else {
-        return Err(unknown("the save"));
-    };
-    let sizes = read_at(file, list, 8)?;
-    let (Some(count @ ..=MOST_FILES), Some(packed)) = (number(&sizes, 0), number(&sizes, 4)) else {
-        return Err(unknown("the list of files"));
-    };
+    let list = lsv::list_start(&read_at(file, 0, 16)?).ok_or_else(|| unknown("the save"))?;
+    let (size, packed) = lsv::list_sizes(&read_at(file, list, 8)?).ok_or_else(|| unknown("the list of files"))?;
     let packed = read_at(file, list.saturating_add(8), packed)?;
-    let entries = lz4_flex::block::decompress(&packed, count.saturating_mul(ENTRY)).map_err(io::Error::other)?;
-    let entry = entries
-        .as_chunks::<ENTRY>()
-        .0
-        .iter()
-        .find(|entry| entry.starts_with(META));
-    let place = entry.and_then(|entry| {
-        // The offset has 48 bits, then come the number of the package's part, and flags with the kind of compression.
-        let at = u64::from_le_bytes(*entry.get(256..)?.first_chunk()?);
-        let [.., part, flags] = at.to_le_bytes();
-        (part == 0).then_some((
-            at & 0xffff_ffff_ffff,
-            flags & 15,
-            number(entry, 264)?,
-            number(entry, 268)?,
-        ))
-    });
-    let Some((at, kind, packed, size @ ..=MOST_BYTES)) = place else {
-        return Err(unknown("the list of files"));
-    };
-    let bytes = read_at(file, at, packed)?;
-    match kind {
+    let entries = lz4_flex::block::decompress(&packed, size).map_err(io::Error::other)?;
+    let place = lsv::meta(&entries).ok_or_else(|| unknown("the list of files"))?;
+    let bytes = read_at(file, place.at, place.packed)?;
+    match place.kind {
         0 => Ok(bytes),
-        2 => lz4_flex::block::decompress(&bytes, size).map_err(io::Error::other),
+        2 => lz4_flex::block::decompress(&bytes, place.size).map_err(io::Error::other),
         3 => {
-            let mut all = Vec::with_capacity(size);
+            let mut all = Vec::with_capacity(place.size);
             ruzstd::decoding::StreamingDecoder::new(bytes.as_slice())
                 .map_err(io::Error::other)?
                 .take(MOST_BYTES as u64)
@@ -109,22 +53,10 @@ fn read_meta(file: &mut (impl Read + Seek)) -> io::Result<Vec<u8>> {
 
 /// The values of all attributes, one after the other.
 fn values(document: &[u8]) -> Option<Vec<u8>> {
-    if !document.starts_with(DOCUMENT) {
-        return None;
-    }
-    // Pairs of full and packed size: names, keys, nodes, attributes, values. The keys come last in the file.
-    // A packed size of 0 means that the part is not compressed.
-    let size = |at: usize| Some((number(document, at)?, number(document, at.checked_add(4)?)?));
-    let stored = |(full, packed): (usize, usize)| if packed == 0 { full } else { packed };
-    let mut at = DOCUMENT_HEADER;
-    for part in [16, 32, 40] {
-        at = at.checked_add(stored(size(part)?))?;
-    }
-    let (full, packed) = size(48)?;
-    let bytes = document.get(at..at.checked_add(stored((full, packed)))?)?;
-    if packed == 0 {
+    let lsv::Part { bytes, full } = lsv::values(document)?;
+    let Some(full) = full else {
         return Some(bytes.to_vec());
-    }
+    };
     if full > MOST_BYTES {
         return None;
     }
@@ -141,6 +73,7 @@ fn values(document: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use mod_core::lsv::{DOCUMENT, DOCUMENT_HEADER, ENTRY, HONOUR_RULES, HONOUR_SETTING, META, PACKAGE};
     use std::io::Cursor;
 
     /// A save with these values.
@@ -188,7 +121,7 @@ pub(crate) mod tests {
 
     fn rules(save: Vec<u8>) -> bool {
         let found = values(&read_meta(&mut Cursor::new(save)).unwrap()).unwrap();
-        contains(&found, &HONOUR_RULES) || contains(&found, &HONOUR_SETTING)
+        lsv::has_honour_rules(&found)
     }
 
     #[test]

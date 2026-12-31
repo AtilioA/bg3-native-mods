@@ -4,7 +4,7 @@
 use core::ptr;
 
 use crate::{
-    game::Build,
+    Game,
     patch::{self, Splice},
 };
 
@@ -34,8 +34,9 @@ unsafe extern "system" fn make_room(list: *const List, at: usize) {
 }
 
 /// # Safety
-/// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
+/// `game` must be verified.
+pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
+    let Game { base, build, .. } = *game;
     let at = base.wrapping_add(build.pak_index);
     let mut code = vec![
         0x48, 0x89, 0xf9, // mov rcx, rdi

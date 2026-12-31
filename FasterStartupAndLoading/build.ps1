@@ -1,4 +1,5 @@
-# Checks and builds the release DLL.
+# Checks the mod, then builds dist\FasterStartupAndLoading.dll for players and dist\FasterStartupAndLoading_debug.dll
+# with debug-tools.
 param(
     # Copy the DLL to the game for Native Mod Loader. Close the game first.
     [switch]$Install,
@@ -14,14 +15,25 @@ function Invoke-Cargo {
 
 Push-Location $PSScriptRoot
 try {
-    Invoke-Cargo fmt --check
-    Invoke-Cargo clippy --all-targets --locked
-    Invoke-Cargo test --locked
-    foreach ($exe in 'bg3_dx11.exe', 'bg3.exe') {
-        if (Test-Path "$GameBin\$exe") {
+    python -B tools\check_architecture.py
+    if ($LASTEXITCODE -ne 0) { throw 'Architecture check failed' }
+    Invoke-Cargo fmt --all --check
+    foreach ($features in @(), @('--features', 'debug-tools')) {
+        Invoke-Cargo clippy --workspace --all-targets --locked @features
+        Invoke-Cargo test --workspace --locked @features
+        foreach ($exe in 'bg3_dx11.exe', 'bg3.exe') {
+            if (-not (Test-Path "$GameBin\$exe")) {
+                Write-Warning "Not tested: $GameBin\$exe does not exist"
+                continue
+            }
             $env:BG3_COPY = "$GameBin\$exe"
-            Invoke-Cargo test --locked patches_the_real_executable '--' --ignored
-            Invoke-Cargo test --locked finds_text_like_the_game '--' --ignored
+            # One process per test: installed functions keep the addresses of the executable they were installed in.
+            # With debug-tools, the first one also undoes every change, as a reload does.
+            foreach ($test in 'tests::patches_the_real_executable', 'stats::tests::finds_text_like_the_game') {
+                Invoke-Cargo test --locked --lib @features '--' --ignored --exact $test --color never |
+                    Tee-Object -Variable report
+                if (-not ($report -match '^test result: ok\. 1 passed; 0 failed;')) { throw "$test did not run" }
+            }
         }
     }
     # Keep local folder names and build timestamps out of the published DLL so builds are reproducible.
@@ -33,15 +45,21 @@ try {
         "link-arg=/Brepro"
     )
     $quotedFlags = ($flags | ForEach-Object { "'$_'" }) -join ', '
-    Invoke-Cargo build --release --locked --config "target.x86_64-pc-windows-msvc.rustflags=[$quotedFlags]"
+    $config = "target.x86_64-pc-windows-msvc.rustflags=[$quotedFlags]"
     $target = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).target_directory
-    $built = "$target\x86_64-pc-windows-msvc\release\FasterStartupAndLoading.dll"
-    if ([Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($built)).Contains("\$env:USERNAME\")) {
-        throw 'The DLL contains a local path'
-    }
+    $built = "$target\x86_64-pc-windows-msvc"
     New-Item dist -ItemType Directory -Force | Out-Null
-    Copy-Item $built dist\
-    Write-Output "Built $PSScriptRoot\dist\FasterStartupAndLoading.dll"
+    Invoke-Cargo build --locked --config $config --profile diagnostic --features debug-tools
+    Copy-Item "$built\diagnostic\FasterStartupAndLoading.dll" dist\FasterStartupAndLoading_debug.dll
+    Invoke-Cargo build --locked --config $config --release
+    $player = "$built\release\FasterStartupAndLoading.dll"
+    $bytes = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($player))
+    if ($bytes.Contains("\$env:USERNAME\")) { throw 'The DLL contains a local path' }
+    foreach ($text in 'hot_start', 'debug-tools enabled', 'UNCAP_PERIODS') {
+        if ($bytes.Contains($text)) { throw "The player DLL contains debug-tools: $text" }
+    }
+    Copy-Item $player dist\
+    Write-Output "Built $PSScriptRoot\dist\FasterStartupAndLoading.dll and FasterStartupAndLoading_debug.dll"
     if ($Install) {
         foreach ($old in @(
             "$GameBin\NativeMods\LoadSpeedup.dll",

@@ -7,8 +7,10 @@
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::LazyLock;
 
+use mod_core::{names, shared};
+
 use crate::{
-    game::Build,
+    Game,
     patch::{self, Splice},
 };
 
@@ -22,11 +24,6 @@ const ADDED_CODE: [u8; 6] = [0x48, 0x8b, 0x5d, 0x87, 0x89, 0x03];
 /// In the game's "release": `rsi` = the first link of the chain, from `r15` = table, `rsi` = chain. The entry is in `r12`.
 const RELEASE_CODE: [u8; 9] = [0x49, 0x8d, 0x34, 0xf7, 0x48, 0x89, 0x74, 0x24, 0x20];
 
-const CHAINS: usize = 65535;
-/// Per chain, by the highest bits of the hash.
-const PARTS: usize = 16;
-const ADDRESS_BITS: u32 = 48;
-
 /// Start of a table entry.
 #[repr(C)]
 struct Entry {
@@ -39,13 +36,17 @@ struct Entry {
 
 /// An entry's address, and above it the 16 hash bits that follow those that select the part. 0 if there is none.
 /// The entry counts us as a user, so the game never removes it.
-static KEPT: LazyLock<Box<[AtomicU64]>> =
-    LazyLock::new(|| (0..CHAINS.saturating_mul(PARTS)).map(|_| AtomicU64::new(0)).collect());
+static KEPT: LazyLock<Box<[AtomicU64]>> = LazyLock::new(|| {
+    (0..names::CHAINS.saturating_mul(names::PARTS))
+        .map(|_| AtomicU64::new(0))
+        .collect()
+});
 static COUNT: AtomicU32 = AtomicU32::new(0);
 
 /// # Safety
-/// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
+/// `game` must be verified.
+pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
+    let Game { base, build, .. } = *game;
     let (start_rva, found_rva, added_rva) = build.strings;
     LazyLock::force(&KEPT);
     let mut start = vec![
@@ -92,7 +93,8 @@ pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Er
 ///
 /// # Safety
 /// As [`install`].
-pub(crate) unsafe fn install_release(base: usize, build: &Build) -> Result<(), patch::Error> {
+pub(crate) unsafe fn install_release(game: &Game) -> Result<(), patch::Error> {
+    let Game { base, build, .. } = *game;
     LazyLock::force(&KEPT);
     let mut code = vec![
         0x49, 0x8d, 0x0c, 0xf7, // lea rcx, [r15+rsi*8]
@@ -113,56 +115,30 @@ pub(crate) unsafe fn install_release(base: usize, build: &Build) -> Result<(), p
     }
 }
 
-/// The kept entries of the chain of `hash`, the part `hash` is in, and the bits after those.
-fn place(hash: u32) -> (&'static [AtomicU64], usize, u64) {
-    let chain = (hash as usize).checked_rem(CHAINS).unwrap_or_default();
-    let first = chain.saturating_mul(PARTS);
-    let kept = KEPT.get(first..first.saturating_add(PARTS)).unwrap_or_default();
-    (kept, (hash >> 28) as usize, u64::from(hash >> 12 & 0xffff))
-}
-
 /// The link to start at: that of the last kept entry with a lower hash, or the first of the chain.
 unsafe extern "system" fn start_of(chain: *const AtomicU64, hash: u32) -> *const AtomicU64 {
-    let (kept, part, bits) = place(hash);
-    let mut before = kept.iter().take(part.saturating_add(1)).rev();
-    let same = before
-        .next()
-        .map(|entry| entry.load(Ordering::Acquire))
-        .filter(|&entry| entry != 0 && entry >> ADDRESS_BITS < bits);
-    let entry = same.or_else(|| {
-        before
-            .map(|entry| entry.load(Ordering::Acquire))
-            .find(|&entry| entry != 0)
+    let (first, ..) = names::place(hash);
+    let kept = KEPT.get(first..).unwrap_or_default();
+    let before = names::before(hash, |part| {
+        kept.get(part).map_or(0, |entry| entry.load(Ordering::Acquire))
     });
-    entry.map_or(chain, |entry| {
-        let address = entry & ((1 << ADDRESS_BITS) - 1);
-        // SAFETY: we are a user of this entry, so it stays.
-        unsafe { &raw const (*(address as *const Entry)).next }
-    })
+    // SAFETY: we are a user of this entry, so it stays.
+    before.map_or(chain, |entry| unsafe { &raw const (*(entry as *const Entry)).next })
 }
 
 /// Keeps an entry the caller is a user of, if there is none yet for its part of the chain.
 unsafe extern "system" fn keep(entry: *const Entry) {
     // SAFETY: a table entry in use (caller).
     let (hash, users) = unsafe { ((*entry).hash, &(*entry).users) };
-    let (kept, part, bits) = place(hash);
-    let Some(kept) = kept.get(part) else { return };
-    if kept.load(Ordering::Relaxed) != 0 {
+    let (first, part, bits) = names::place(hash);
+    let Some(kept) = KEPT.get(first.wrapping_add(part)) else {
         return;
-    }
-    users.fetch_add(1, Ordering::Relaxed);
-    let value = entry as u64 | bits << ADDRESS_BITS;
-    if kept
-        .compare_exchange(0, value, Ordering::Release, Ordering::Relaxed)
-        .is_err()
-    {
-        // Another thread was faster. The caller still is a user, so this is never the last one.
-        users.fetch_sub(1, Ordering::Relaxed);
-        return;
-    }
-    let count = COUNT.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-    if count.is_power_of_two() && count >= 1 << 16 {
-        crate::log(format_args!("strings: {count} entries kept"));
+    };
+    if shared::keep(kept, names::pack(entry as u64, bits), users) {
+        let count = COUNT.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        if count.is_power_of_two() && count >= 1 << 16 {
+            crate::log::line(format_args!("strings: {count} entries kept"));
+        }
     }
 }
 

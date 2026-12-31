@@ -5,7 +5,7 @@
 //! Numbers without an asset are normal in these tables: a set of bits tells which ones have one, and it grows along.
 
 use crate::{
-    game::Build,
+    Game,
     patch::{self, Splice},
 };
 
@@ -34,7 +34,8 @@ const LISTS: u32 = 8191;
 
 /// # Safety
 /// As [`install`].
-pub(crate) unsafe fn install_passives(base: usize, build: &Build) -> Result<(), patch::Error> {
+pub(crate) unsafe fn install_passives(game: &Game) -> Result<(), patch::Error> {
+    let Game { base, build, .. } = *game;
     let with = |start: &[u8], number: u32| [start, number.to_le_bytes().as_slice()].concat();
     let splice = |offset: usize, expected: &'static [u8], code| Splice {
         at: base.wrapping_add(build.passives).wrapping_add(offset),
@@ -54,8 +55,9 @@ pub(crate) unsafe fn install_passives(base: usize, build: &Build) -> Result<(), 
 }
 
 /// # Safety
-/// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
+/// `game` must be verified.
+pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
+    let Game { base, build, .. } = *game;
     let splice = |at: usize, expected: &'static [u8], code: [u8; 5]| Splice {
         at: base.wrapping_add(at),
         expected,

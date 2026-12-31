@@ -9,7 +9,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{
         LazyLock, PoisonError, RwLock,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
 };
 
@@ -30,9 +30,16 @@ use windows_sys::{
     core::BOOL,
 };
 
+use mod_core::{
+    paths::{absolute, is_pak as is_pak_name, normal},
+    shared::Users,
+    views::part,
+};
+
 use crate::{
-    game::Build,
+    Game,
     image::{self, Import},
+    patch,
 };
 
 /// What the game opens a pak with: path, share mode and flags.
@@ -68,13 +75,13 @@ struct Mapping {
     /// Of the file. The mapping itself only knows whole pages.
     size: usize,
     /// How often the game has it open.
-    users: AtomicUsize,
+    users: Users,
 }
 
 struct View {
     size: usize,
     /// How many parts of it the game has.
-    users: AtomicUsize,
+    users: Users,
 }
 
 impl State {
@@ -88,7 +95,7 @@ impl State {
     fn serve(&self, mapping: usize, offset: Option<usize>, length: usize) -> Option<usize> {
         let view = self.mapped.get(&mapping).copied().flatten()?;
         let address = part(view, offset?, length)?;
-        self.view(address)?.users.fetch_add(1, Ordering::Relaxed);
+        self.view(address)?.users.add();
         Some(address)
     }
 
@@ -106,11 +113,10 @@ impl State {
                 continue;
             };
             let view = self.mapped.get(&mapping).copied().flatten().map(|(start, _)| start);
-            let used = |users: &AtomicUsize| users.load(Ordering::Relaxed) != 0;
-            if self.kept.get(&mapping).is_some_and(|mapping| used(&mapping.users))
+            if self.kept.get(&mapping).is_some_and(|mapping| mapping.users.any())
                 || view
                     .and_then(|start| self.views.get(&start))
-                    .is_some_and(|view| used(&view.users))
+                    .is_some_and(|view| view.users.any())
             {
                 return None;
             }
@@ -133,23 +139,22 @@ static SERVED: AtomicU64 = AtomicU64::new(0);
 
 /// # Safety
 /// As [`image::replace`].
-pub(crate) unsafe fn install(base: usize, build: &Build) -> bool {
-    // Unmap and close first: they change nothing until a view is kept.
+pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
     // SAFETY: same signatures (caller for the rest).
     unsafe {
-        image::replace(base, build, Import::UnmapViewOfFile, unmap as *const () as usize)
-            && image::replace(base, build, Import::CloseHandle, close as *const () as usize)
-            && image::replace(base, build, Import::MapViewOfFile, map as *const () as usize)
-            && image::replace(
-                base,
-                build,
-                Import::CreateFileMappingW,
-                create_mapping as *const () as usize,
-            )
-            && image::replace(base, build, Import::DeleteFileW, delete as *const () as usize)
-            && image::replace(base, build, Import::MoveFileExW, rename as *const () as usize)
-            && image::replace(base, build, Import::CopyFileW, copy as *const () as usize)
-            && image::replace(base, build, Import::CreateFileW, create as *const () as usize)
+        image::replace(
+            game,
+            &[
+                (Import::UnmapViewOfFile, unmap as *const () as usize),
+                (Import::CloseHandle, close as *const () as usize),
+                (Import::MapViewOfFile, map as *const () as usize),
+                (Import::CreateFileMappingW, create_mapping as *const () as usize),
+                (Import::DeleteFileW, delete as *const () as usize),
+                (Import::MoveFileExW, rename as *const () as usize),
+                (Import::CopyFileW, copy as *const () as usize),
+                (Import::CreateFileW, create as *const () as usize),
+            ],
+        )
     }
 }
 
@@ -168,19 +173,6 @@ pub(crate) fn keeps_open(path: &[u16]) -> bool {
 pub(crate) fn path(handle: usize) -> Option<String> {
     let state = STATE.read().unwrap_or_else(PoisonError::into_inner);
     String::from_utf16(&state.files.get(&handle)?.key.0).ok()
-}
-
-/// The path in one form: lower case, only backslashes, without `\\?\`.
-pub(crate) fn normal(path: &[u16]) -> impl Iterator<Item = u16> {
-    const LONG: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
-    path.strip_prefix(&LONG)
-        .unwrap_or(path)
-        .iter()
-        .map(|&c| match u8::try_from(c) {
-            Ok(b'/') => b'\\'.into(),
-            Ok(c) => c.to_ascii_lowercase().into(),
-            Err(_) => c,
-        })
 }
 
 /// Closes a pak that the game itself has closed, because the game is about to change the file.
@@ -210,9 +202,9 @@ unsafe fn let_go(path: *const u16) {
     }
     drop(state);
     match taken {
-        None => crate::log(format_args!("keep_paks: the game changes a pak that it still uses")),
+        None => crate::log::line(format_args!("keep_paks: the game changes a pak that it still uses")),
         Some((_, handles)) if !handles.is_empty() => {
-            crate::log(format_args!("keep_paks: let go of a pak that the game changes"));
+            crate::log::line(format_args!("keep_paks: let go of a pak that the game changes"));
         }
         Some(_) => {}
     }
@@ -278,18 +270,7 @@ unsafe fn text<'a>(path: *const u16) -> Option<&'a [u16]> {
 unsafe fn pak_path<'a>(path: *const u16) -> Option<&'a [u16]> {
     // SAFETY: null-terminated (caller).
     let path = unsafe { text(path)? };
-    let end = path.get(path.len().checked_sub(4)?..)?;
-    let pak = end
-        .iter()
-        .zip(b".pak")
-        .all(|(&c, &wanted)| u8::try_from(c).is_ok_and(|c| c.eq_ignore_ascii_case(&wanted)));
-    pak.then_some(path)
-}
-
-/// Whether the path means the same file whatever the current folder is.
-fn absolute(path: &[u16]) -> bool {
-    let is = |at: usize, c: u8| path.get(at) == Some(&c.into());
-    (is(0, b'\\') && is(1, b'\\')) || (is(1, b':') && (is(2, b'\\') || is(2, b'/')))
+    is_pak_name(path).then_some(path)
 }
 
 unsafe extern "system" fn create(
@@ -366,7 +347,7 @@ unsafe extern "system" fn create_mapping(
     };
     if let Some(mapping) = kept.mapping {
         if let Some(mapping) = state.kept.get(&mapping) {
-            mapping.users.fetch_add(1, Ordering::Relaxed);
+            mapping.users.add();
         }
         return mapping as HANDLE;
     }
@@ -376,7 +357,7 @@ unsafe extern "system" fn create_mapping(
     let known = unsafe { GetFileSizeEx(file, &raw mut size) } != 0;
     if let (false, true, Ok(size)) = (mapping.is_null(), known, size.try_into()) {
         kept.mapping = Some(mapping as usize);
-        let users = AtomicUsize::new(1);
+        let users = Users::new(1);
         state.kept.insert(mapping as usize, Mapping { size, users });
     }
     mapping
@@ -403,12 +384,6 @@ unsafe fn map_pak(handle: HANDLE, size: usize) -> Option<(usize, usize)> {
     }
 }
 
-/// The address of a part of a view, if it lies inside.
-fn part((start, size): (usize, usize), offset: usize, length: usize) -> Option<usize> {
-    let end = offset.checked_add(length)?;
-    (length != 0 && end <= size).then(|| start.checked_add(offset))?
-}
-
 unsafe extern "system" fn map(handle: HANDLE, access: u32, high: u32, low: u32, length: usize) -> *mut c_void {
     let key = handle as usize;
     let offset = (u64::from(high) << 32 | u64::from(low)).try_into().ok();
@@ -425,7 +400,7 @@ unsafe extern "system" fn map(handle: HANDLE, access: u32, high: u32, low: u32, 
             let view = unsafe { map_pak(handle, size) };
             state.mapped.insert(key, view);
             if let Some((start, size)) = view {
-                let users = AtomicUsize::new(0);
+                let users = Users::new(0);
                 state.views.insert(start, View { size, users });
             }
         }
@@ -434,7 +409,7 @@ unsafe extern "system" fn map(handle: HANDLE, access: u32, high: u32, low: u32, 
     if let Some(address) = served {
         let served = SERVED.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         if served.is_power_of_two() && served >= 1024 {
-            crate::log(format_args!("keep_paks: {served} views served"));
+            crate::log::line(format_args!("keep_paks: {served} views served"));
         }
         return address as *mut c_void;
     }
@@ -442,17 +417,10 @@ unsafe extern "system" fn map(handle: HANDLE, access: u32, high: u32, low: u32, 
     unsafe { MapViewOfFile(handle, access, high, low, length) }.Value
 }
 
-/// One user less.
-fn fewer(users: &AtomicUsize) {
-    if users.load(Ordering::Relaxed) != 0 {
-        users.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
 unsafe extern "system" fn unmap(address: *const c_void) -> BOOL {
     let state = STATE.read().unwrap_or_else(PoisonError::into_inner);
     if let Some(view) = state.view(address as usize) {
-        fewer(&view.users);
+        view.users.remove();
         return TRUE;
     }
     drop(state);
@@ -468,7 +436,7 @@ unsafe extern "system" fn close(handle: HANDLE) -> BOOL {
     let key = handle as usize;
     let state = STATE.read().unwrap_or_else(PoisonError::into_inner);
     if let Some(mapping) = state.kept.get(&key) {
-        fewer(&mapping.users);
+        mapping.users.remove();
         return TRUE;
     }
     let ours = state.files.contains_key(&key);
@@ -568,17 +536,6 @@ mod tests {
     }
 
     #[test]
-    fn keeps_only_absolute_paths() {
-        let absolute = |path: &str| absolute(&path.encode_utf16().collect::<Vec<_>>());
-        assert!([r"C:\x.pak", "C:/x.pak", r"\\?\C:\x.pak"].into_iter().all(absolute));
-        assert!(
-            !["x.pak", r"C:x.pak", r"\x.pak", r"Data\x.pak"]
-                .into_iter()
-                .any(absolute)
-        );
-    }
-
-    #[test]
     fn finds_the_view_of_an_address() {
         let state = State {
             views: [(100, 10), (110, 5), (200, 1)]
@@ -587,7 +544,7 @@ mod tests {
                         start,
                         View {
                             size,
-                            users: AtomicUsize::new(0),
+                            users: Users::new(0),
                         },
                     )
                 })

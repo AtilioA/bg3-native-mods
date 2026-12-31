@@ -87,6 +87,7 @@ pub(crate) struct Streaming {
     pub(crate) ready: usize,
     pub(crate) menu: usize,
     pub(crate) prepare_running: usize,
+    pub(crate) fast_travel: [usize; 2],
     pub(crate) get_value: usize,
     pub(crate) timer_starts: [usize; 2],
 }
@@ -132,6 +133,12 @@ pub(crate) struct Build {
     pub(crate) tile_sleep: (usize, usize),
     /// Where the game looks for an object template to throw away.
     pub(crate) template_search: usize,
+    /// The loop that shows screen fades: its start, and where it goes on to the next one.
+    pub(crate) fade_loop: [usize; 2],
+    /// Where the opacity of a screen fade reaches the UI: for everyone, and for one player.
+    pub(crate) fades: [usize; 2],
+    /// Where the first worker gets the time it may spin.
+    pub(crate) worker_spin: usize,
     /// `(start_call, start)`
     pub(crate) nvidia: (usize, usize),
     pub(crate) collect_scripts: usize,
@@ -222,6 +229,9 @@ pub(crate) const DX11: Build = Build {
     passives: 0x7a_24c9,
     tile_sleep: (0x432_f9b2, 0x436_2020),
     template_search: 0x3f1_7efe,
+    fade_loop: [0x12b_5bb0, 0x12b_5dea],
+    fades: [0x12b_5bfd, 0x12b_5d5b],
+    worker_spin: 0x417_679f,
     nvidia: (0x407_1b12, 0x40b_d270),
     collect_scripts: 0x396_c480,
     script_step: 0x4d7_a950,
@@ -250,6 +260,7 @@ pub(crate) const DX11: Build = Build {
         ready: 0x3d0_1a10,
         menu: 0x184_9b80,
         prepare_running: 0x424_f0c8,
+        fast_travel: [0x190_53b7, 0x190_5b11],
         get_value: 0x45e_eb80,
         timer_starts: [0x488_dc9f, 0x488_dd62],
     },
@@ -330,6 +341,9 @@ pub(crate) const VULKAN: Build = Build {
     passives: 0x7a_3569,
     tile_sleep: (0x434_9db2, 0x437_c420),
     template_search: 0x3f1_af8e,
+    fade_loop: [0x12b_6c10, 0x12b_6e4a],
+    fades: [0x12b_6c5d, 0x12b_6dbb],
+    worker_spin: 0x41a_ccbf,
     nvidia: (0x407_854b, 0x40d_8ed0),
     collect_scripts: 0x396_c3e0,
     script_step: 0x4d9_4d70,
@@ -358,6 +372,7 @@ pub(crate) const VULKAN: Build = Build {
         ready: 0x3d0_1e60,
         menu: 0x184_afc0,
         prepare_running: 0x428_5938,
+        fast_travel: [0x190_67e7, 0x190_6f41],
         get_value: 0x460_8fa0,
         timer_starts: [0x48a_80bf, 0x48a_8182],
     },
@@ -383,7 +398,7 @@ impl Build {
     /// # Safety
     /// `code` must be of the mapped executable at `base`.
     #[expect(clippy::too_many_lines, reason = "one long list")]
-    pub(crate) unsafe fn locate(base: usize, code: &Code<'_>, timestamp: u32, image_size: u32) -> Self {
+    pub(crate) unsafe fn locate(base: usize, code: &Code, timestamp: u32, image_size: u32) -> Self {
         let found = locate::find(code, PATTERNS);
         let mut missing: BTreeSet<&'static str> = PATTERNS.iter().map(|&(name, _)| name).collect();
         missing.retain(|name| !found.contains_key(name));
@@ -399,6 +414,7 @@ impl Build {
         let direct_calls = ["lookup.direct_call 0", "lookup.direct_call 1"].map(&mut call);
         let stats_calls = ["stats.call 0", "stats.call 1", "stats.call 2"].map(&mut call);
         let timer_starts = ["streaming.timer_start 0", "streaming.timer_start 1"].map(&mut call);
+        let fast_travel = ["streaming.fast_travel 0", "streaming.fast_travel 1"].map(&mut call);
         let (lookup_call, find_file) = call("lookup.call");
         let (walk_call, open_file) = call("lookup.walk_call");
         let (menu, ready) = call("streaming.menu");
@@ -437,6 +453,10 @@ impl Build {
         let [textures, names] = ["tables.textures", "tables.names"].map(|name| call(name).1);
         let lock_list = lock_calls.map(|(_, function)| function)[0];
         let find_node = at("lookup.find_node");
+
+        if fast_travel.iter().any(|&(_, target)| target != ready) {
+            missing.insert("streaming.fast_travel 0");
+        }
 
         // What is found through something else that was found.
         let mut follow = |name: &'static str, address: Option<usize>| {
@@ -487,7 +507,7 @@ impl Build {
         // `sub rsp, 28h; mov rax, [allocator]`.
         let get_allocator = at("threads.get_allocator");
         let allocator = code
-            .bytes(get_allocator)
+            .bytes::<7>(get_allocator)
             .filter(|bytes| *bytes == [0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x05])
             .and_then(|_| code.data_operand(get_allocator.checked_add(7)?, 0));
         let allocator = follow("threads.get_allocator", allocator);
@@ -551,6 +571,9 @@ impl Build {
             passives: at("passives"),
             tile_sleep,
             template_search: at("template_search"),
+            fade_loop: [at("fade.start"), at("fade.next")],
+            fades: [at("fade.common"), at("fade.player")],
+            worker_spin: at("worker_spin"),
             nvidia,
             collect_scripts: at("collect_scripts"),
             script_step: at("script_step"),
@@ -574,6 +597,7 @@ impl Build {
                 ready,
                 menu,
                 prepare_running,
+                fast_travel: fast_travel.map(|(at, _)| at),
                 get_value: timer_starts.map(|(_, function)| function)[0],
                 timer_starts: timer_starts.map(|(at, _)| at),
             },

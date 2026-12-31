@@ -16,7 +16,7 @@ use std::{
 };
 
 use crate::{
-    game::Build,
+    Game,
     patch::{self, Redirect},
     save,
 };
@@ -68,7 +68,7 @@ type Describe = unsafe extern "system" fn(*const Found, *mut Entry) -> *mut Entr
 type Append = unsafe extern "system" fn(*mut c_void, *const Entry) -> u32;
 
 /// The game's functions, and the pointer to the client, which has a list of installed mods.
-struct Game {
+struct Functions {
     load: Load,
     find: Find,
     describe: Describe,
@@ -76,26 +76,27 @@ struct Game {
     client: usize,
 }
 
-static GAME: OnceLock<Game> = OnceLock::new();
+static FUNCTIONS: OnceLock<Functions> = OnceLock::new();
 /// Offset of the client's pointer to the list of installed mods.
 const CLIENT_MODS: usize = 0x140;
 
 /// # Safety
-/// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
+/// `game` must be verified.
+pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
+    let Game { base, build, .. } = *game;
     let honour = build.honour;
     let at = |offset: usize| base.wrapping_add(offset);
     // SAFETY: these functions of the supported build have these signatures.
-    let game = unsafe {
-        Game {
-            load: mem::transmute::<usize, Load>(at(honour.load.1)),
-            find: mem::transmute::<usize, Find>(at(honour.find)),
-            describe: mem::transmute::<usize, Describe>(at(honour.describe)),
-            append: mem::transmute::<usize, Append>(at(honour.append)),
+    let functions = unsafe {
+        Functions {
+            load: function!(at(honour.load.1) => Load),
+            find: function!(at(honour.find) => Find),
+            describe: function!(at(honour.describe) => Describe),
+            append: function!(at(honour.append) => Append),
             client: at(build.client),
         }
     };
-    let _ = GAME.set(game);
+    let _ = FUNCTIONS.set(functions);
     // SAFETY: same signatures (caller for the rest).
     unsafe {
         patch::redirect(&[Redirect {
@@ -120,7 +121,7 @@ unsafe fn follow(at: usize) -> Option<usize> {
 ///
 /// # Safety
 /// `mods` must be a list of installed mods that is ready.
-unsafe fn module(game: &Game, mods: usize) -> Option<*const Found> {
+unsafe fn module(game: &Functions, mods: usize) -> Option<*const Found> {
     // SAFETY: the game finds modules by name in the same way, and returns an empty one if there is none.
     unsafe {
         let name = View {
@@ -152,7 +153,7 @@ unsafe fn has(list: *const List, id: u32) -> bool {
 
 /// Asks the game to load the modules at its start.
 unsafe extern "system" fn load(request: *mut c_void, list: *mut List, reload: u8) -> *mut c_void {
-    let Some(game) = GAME.get() else {
+    let Some(game) = FUNCTIONS.get() else {
         // Set before this was installed.
         return request;
     };
@@ -168,7 +169,7 @@ unsafe extern "system" fn load(request: *mut c_void, list: *mut List, reload: u8
             (game.describe)(found, entry.as_mut_ptr());
             // The list gets a copy. This one is never freed: some 50 bytes, once.
             (game.append)((&raw mut (*list).first).cast(), entry.as_ptr());
-            crate::log(format_args!("honour_module: loads with the other modules"));
+            crate::log::line(format_args!("honour_module: loads with the other modules"));
         }
         (game.load)(request, list, reload)
     }
@@ -182,7 +183,7 @@ fn expected() -> bool {
     let profiles = PathBuf::from(local).join("Larian Studios/Baldur's Gate 3/PlayerProfiles");
     newest(&profiles).is_some_and(|save| {
         save::has_honour_rules(&save).unwrap_or_else(|error| {
-            crate::log(format_args!("honour_module: cannot read the newest save: {error}"));
+            crate::log::line(format_args!("honour_module: cannot read the newest save: {error}"));
             save.parent()
                 .is_some_and(|folder| folder.to_string_lossy().ends_with("__HonourMode"))
         })

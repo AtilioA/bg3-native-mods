@@ -56,7 +56,7 @@ class Exe:
         return found
 
     def kind(self, offset, tail, pattern):
-        """Whether the operand there points at code or data. `Code` in locate.rs only accepts the same."""
+        """Whether the operand there points at code or data. `Code` in core/src/search.rs only accepts the same."""
         [start] = self.find(pattern)
         at = start - TEXT + offset
         target = start + offset + 4 + tail + int.from_bytes(self.code[at : at + 4], "little", signed=True)

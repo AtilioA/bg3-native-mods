@@ -4,7 +4,7 @@
 //! templates grows with the square of their number.
 
 use crate::{
-    game::Build,
+    Game,
     patch::{self, Splice},
 };
 
@@ -31,8 +31,9 @@ fn check(not_found: usize) -> Vec<u8> {
 }
 
 /// # Safety
-/// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
+/// `game` must be verified.
+pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
+    let Game { base, build, .. } = *game;
     let (search, not_found) = build.nodes;
     let mut code = SEARCH_START.to_vec();
     code.extend(check(base.wrapping_add(not_found)));
@@ -50,10 +51,11 @@ pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Er
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::{ffi::c_void, mem, ptr};
+    use core::ptr;
     use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc};
 
     #[test]
+    #[cfg_attr(miri, ignore = "runs machine code")]
     fn searches_only_siblings_with_the_right_parent() {
         // SAFETY: our own code in our own page, called with a list that has the entry asked for.
         unsafe {
@@ -67,8 +69,7 @@ mod tests {
             code.extend(end(1));
             ptr::copy_nonoverlapping(code.as_ptr(), page.cast(), code.len());
             ptr::copy_nonoverlapping(end(0).as_ptr(), not_found as *mut u8, 10);
-            let searches =
-                mem::transmute::<*mut c_void, unsafe extern "system" fn(*const [i32; 4], i32, i32) -> u32>(page);
+            let searches = function!(page as usize => unsafe extern "system" fn(*const [i32; 4], i32, i32) -> u32);
             // Name, parent, next sibling, attributes.
             let nodes = [
                 [7, -1, -1, 0],

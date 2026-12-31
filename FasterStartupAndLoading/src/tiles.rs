@@ -7,7 +7,7 @@
 use std::{thread, time::Duration};
 
 use crate::{
-    game::Build,
+    Game,
     patch::{self, Redirect},
 };
 
@@ -16,8 +16,9 @@ use crate::{
 const SLEEP: Duration = Duration::from_micros(500);
 
 /// # Safety
-/// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
+/// `game` must be verified.
+pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
+    let Game { base, build, .. } = *game;
     let (at, function) = build.tile_sleep;
     // SAFETY: same signature as the game's function (caller for the rest).
     unsafe {

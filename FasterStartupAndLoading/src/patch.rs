@@ -1,8 +1,12 @@
-//! Redirects `call rel32` instructions. The called functions stay untouched, so other mods can still hook them.
+//! Every write to the game: redirected `call rel32` instructions, replaced instructions, and numbers or pointers. The
+//! called functions stay untouched, so other mods can still hook them.
+
+#![expect(clippy::disallowed_methods, reason = "the only module that changes page protection")]
 
 use core::{ffi::c_void, mem, ptr, slice};
 use std::fmt;
 
+use mod_core::rel32::{CALL_LEN, call_offset, call_target};
 use windows_sys::Win32::System::{
     Diagnostics::Debug::FlushInstructionCache,
     Memory::{
@@ -12,10 +16,8 @@ use windows_sys::Win32::System::{
     Threading::GetCurrentProcess,
 };
 
-/// Opcode of `call rel32`.
-const CALL: u8 = 0xe8;
-/// Length of `call rel32`.
-const CALL_LEN: usize = 5;
+use crate::hot;
+
 /// `jmp [rip+0]`, followed by the 8-byte target.
 const JUMP: [u8; 6] = [0xff, 0x25, 0, 0, 0, 0];
 /// `JUMP`, its target, and padding.
@@ -46,6 +48,12 @@ pub(crate) enum Error {
     Protected(usize),
     /// The processor runs too few threads at once for this change.
     TooFewCpus,
+    /// Two changes of a group are in the same place.
+    Overlap(usize),
+    /// Undoing a failed change failed as well.
+    Rollback(usize),
+    /// A thread stayed inside the code to change, or a newer copy of a debug build took over.
+    Busy,
 }
 
 impl fmt::Display for Error {
@@ -55,36 +63,11 @@ impl fmt::Display for Error {
             Self::NoMemoryNearby => f.write_str("no free memory near the game code"),
             Self::Protected(at) => write!(f, "could not write at {at:#x}"),
             Self::TooFewCpus => f.write_str("too few processor threads"),
+            Self::Overlap(at) => write!(f, "overlapping changes at {at:#x}"),
+            Self::Rollback(at) => write!(f, "could not undo the change at {at:#x}"),
+            Self::Busy => f.write_str("a thread stayed inside the code to change"),
         }
     }
-}
-
-/// The function a `call rel32` at `at` points at, if it is one.
-#[must_use]
-pub(crate) fn call_target(at: usize, code: [u8; CALL_LEN]) -> Option<usize> {
-    let [CALL, offset @ ..] = code else {
-        return None;
-    };
-    let next = at.checked_add(CALL_LEN)?;
-    next.checked_add_signed(i32::from_le_bytes(offset).try_into().ok()?)
-}
-
-/// The operand that makes a `call rel32` at `at` reach `target`.
-#[must_use]
-pub(crate) fn call_offset(at: usize, target: usize) -> Option<i32> {
-    let next = at.checked_add(CALL_LEN)?;
-    target.checked_signed_diff(next)?.try_into().ok()
-}
-
-/// Code at `at` that ends with a relative call or jump, with the operand for `target`.
-pub(crate) fn with_target(code: [u8; 5], at: usize, target: usize) -> [u8; 9] {
-    // Both are in the same executable, so always in reach.
-    let operand = call_offset(at.wrapping_add(4), target).unwrap_or(0).to_le_bytes();
-    let mut all = [0; 9];
-    for (to, from) in all.iter_mut().zip(code.into_iter().chain(operand)) {
-        *to = from;
-    }
-    all
 }
 
 /// Bytes of the game to replace, already checked.
@@ -92,6 +75,19 @@ struct Edit {
     at: usize,
     old: Vec<u8>,
     new: Vec<u8>,
+    /// Access to its page before the first write.
+    access: Option<u32>,
+}
+
+impl Edit {
+    fn new(at: usize, old: &[u8], new: &[u8]) -> Self {
+        Self {
+            at,
+            old: old.to_vec(),
+            new: new.to_vec(),
+            access: None,
+        }
+    }
 }
 
 /// Redirects all calls, or none.
@@ -119,7 +115,7 @@ pub(crate) unsafe fn both(calls: &[Redirect], places: &[Splice<'_>]) -> Result<(
     unsafe {
         let mut edits = redirect_edits(calls)?;
         edits.extend(splice_edits(places)?);
-        write_all(&edits)
+        commit(&mut edits)
     }
 }
 
@@ -152,11 +148,8 @@ unsafe fn redirect_edits(calls: &[Redirect]) -> Result<Vec<Edit>, Error> {
         }
         let old = call_offset(call.at, call.expected).ok_or(Error::NoMemoryNearby)?;
         let new = call_offset(call.at, stub).ok_or(Error::NoMemoryNearby)?;
-        edits.push(Edit {
-            at: call.at.checked_add(1).ok_or(Error::NoMemoryNearby)?,
-            old: old.to_le_bytes().to_vec(),
-            new: new.to_le_bytes().to_vec(),
-        });
+        let at = call.at.checked_add(1).ok_or(Error::NoMemoryNearby)?;
+        edits.push(Edit::new(at, &old.to_le_bytes(), &new.to_le_bytes()));
     }
     // SAFETY: our own allocation.
     unsafe { make_executable(stubs, size)? };
@@ -177,19 +170,64 @@ unsafe fn make_executable(at: usize, size: usize) -> Result<(), Error> {
     Ok(())
 }
 
-/// Makes all changes, or none.
+/// Replaces bytes in all places, `(at, expected, new)`, or none. Numbers and pointers change at once for other threads.
+///
+/// # Errors
+/// If any place does not hold what it should. Nothing changes then.
+///
+/// # Safety
+/// Every `at` must be mapped memory of the game or a library, and whoever reads the new bytes must be fine with them.
+pub(crate) unsafe fn replace(places: &[(usize, &[u8], &[u8])]) -> Result<(), Error> {
+    let mut edits = Vec::with_capacity(places.len());
+    for &(at, expected, new) in places {
+        // SAFETY: mapped memory (caller).
+        if expected.len() != new.len() || unsafe { slice::from_raw_parts(at as *const u8, expected.len()) } != expected
+        {
+            return Err(Error::UnexpectedCode(at));
+        }
+        edits.push(Edit::new(at, expected, new));
+    }
+    // SAFETY: verified above (caller for the rest).
+    unsafe { commit(&mut edits) }
+}
+
+/// The only way to the game: a debug build must know every change to undo it for a reload.
 ///
 /// # Safety
 /// The edits must be verified and still match the code.
-unsafe fn write_all(edits: &[Edit]) -> Result<(), Error> {
-    for (index, edit) in edits.iter().enumerate() {
+unsafe fn commit(edits: &mut [Edit]) -> Result<(), Error> {
+    let ranges: Vec<_> = edits.iter().map(|edit| (edit.at, edit.new.len())).collect();
+    // SAFETY: as here. `write_all` neither allocates nor locks.
+    unsafe { hot::edit(&ranges, || write_all(edits, VirtualProtect)) }.unwrap_or(Err(Error::Busy))
+}
+
+type Protect = unsafe extern "system" fn(*const c_void, usize, u32, *mut u32) -> i32;
+
+/// Makes all changes, or none.
+///
+/// # Safety
+/// As [`commit`]; `protect` must do what `VirtualProtect` does.
+unsafe fn write_all(edits: &mut [Edit], protect: Protect) -> Result<(), Error> {
+    edits.sort_unstable_by_key(|edit| edit.at);
+    let mut end = 0;
+    for edit in edits.iter() {
+        if edit.at < end {
+            return Err(Error::Overlap(edit.at));
+        }
+        end = edit.at.saturating_add(edit.new.len());
+    }
+    for edit in edits.iter_mut() {
         // SAFETY: verified code (caller).
-        if !unsafe { write_code(edit.at, &edit.new) } {
-            for done in edits.iter().take(index) {
+        if let Err(mut failure) = unsafe { write_code(edit, protect) } {
+            // Also this one, if only the old access could not be restored.
+            for done in edits.iter_mut().rev().filter(|edit| edit.access.is_some()) {
+                mem::swap(&mut done.old, &mut done.new);
                 // SAFETY: as above; it was writable a moment ago.
-                unsafe { write_code(done.at, &done.old) };
+                if unsafe { write_code(done, protect) }.is_err() {
+                    failure = Error::Rollback(done.at);
+                }
             }
-            return Err(Error::Protected(edit.at));
+            return Err(failure);
         }
     }
     Ok(())
@@ -252,11 +290,7 @@ unsafe fn splice_edits(places: &[Splice<'_>]) -> Result<Vec<Edit>, Error> {
         let mut new = vec![0xe9];
         new.extend(offset.to_le_bytes());
         new.resize(place.expected.len(), 0x90);
-        edits.push(Edit {
-            at: place.at,
-            old: place.expected.to_vec(),
-            new,
-        });
+        edits.push(Edit::new(place.at, place.expected, &new));
         code.extend(&place.code);
         let next = place.at.checked_add(place.expected.len());
         jump(&mut code, next.ok_or(Error::NoMemoryNearby)?);
@@ -273,21 +307,51 @@ unsafe fn splice_edits(places: &[Splice<'_>]) -> Result<Vec<Edit>, Error> {
 }
 
 /// # Safety
-/// The bytes at `at` must be whole instructions, or the operand of one, that `code` can replace.
-unsafe fn write_code(at: usize, code: &[u8]) -> bool {
-    let address = at as *mut c_void;
-    let size = code.len();
-    let mut protection = 0;
-    // SAFETY: mapped code (caller); the original protection is restored.
+/// The bytes at `edit.at` must be whole instructions, or the operand of one, or data that the new bytes can replace.
+unsafe fn write_code(edit: &mut Edit, protect: Protect) -> Result<(), Error> {
+    let address = edit.at as *mut c_void;
+    let size = edit.new.len();
+    let mut previous = 0;
+    // SAFETY: mapped code (caller); the original protection is restored. Only aligned numbers are written as such.
     unsafe {
-        if VirtualProtect(address, size, PAGE_EXECUTE_READWRITE, &raw mut protection) == 0 {
-            return false;
+        if protect(address, size, PAGE_EXECUTE_READWRITE, &raw mut previous) == 0 {
+            return Err(Error::Protected(edit.at));
         }
-        ptr::copy_nonoverlapping(code.as_ptr(), address.cast(), size);
-        VirtualProtect(address, size, protection, &raw mut protection);
+        let access = *edit.access.get_or_insert(previous);
+        // Other threads may use a pointer or an entry of an export table meanwhile, so they must never see half of it.
+        if let (Ok(new), true) = (edit.new.as_slice().try_into(), edit.at.is_multiple_of(8)) {
+            ptr::write_volatile(address.cast(), u64::from_le_bytes(new));
+        } else if let (Ok(new), true) = (edit.new.as_slice().try_into(), edit.at.is_multiple_of(4)) {
+            ptr::write_volatile(address.cast(), u32::from_le_bytes(new));
+        } else {
+            ptr::copy_nonoverlapping(edit.new.as_ptr(), address.cast(), size);
+        }
+        let restored = protect(address, size, access, &raw mut previous) != 0;
         FlushInstructionCache(GetCurrentProcess(), address, size);
+        if restored {
+            Ok(())
+        } else {
+            Err(Error::Protected(edit.at))
+        }
     }
-    true
+}
+
+/// A jump to `target` in new memory that an export table of `module` can point at: at most 4 GB above it.
+pub(crate) fn jump_above(module: usize, target: usize) -> Option<usize> {
+    let mut code = Vec::new();
+    jump(&mut code, target);
+    let memory = (1..0xf000_usize).step_by(16).find_map(|step| {
+        let at = module.checked_add(step.checked_mul(GRANULARITY)?)?;
+        // SAFETY: asks for new memory; null if the address is taken.
+        let memory = unsafe { VirtualAlloc(at as *const c_void, PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        (!memory.is_null()).then_some(memory as usize)
+    })?;
+    // SAFETY: our own page, large enough.
+    unsafe {
+        ptr::copy_nonoverlapping(code.as_ptr(), memory as *mut u8, code.len());
+        make_executable(memory, PAGE).ok()?;
+    }
+    Some(memory)
 }
 
 /// Writable memory below `origin`, near enough for a `call rel32` anywhere in the executable.
@@ -325,17 +389,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn call_encoding_round_trips() {
-        for (at, target) in [(0x1000, 0x9000), (0x9000, 0x1000), (0x1000, 0x1005)] {
-            let offset = call_offset(at, target).unwrap().to_le_bytes();
-            let code = [CALL, offset[0], offset[1], offset[2], offset[3]];
-            assert_eq!(call_target(at, code), Some(target));
-        }
-        assert_eq!(call_target(0x1000, [0xe9, 0, 0, 0, 0]), None);
-        assert_eq!(call_offset(0x1000, 0x1_0000_0000), None);
-    }
-
-    #[test]
     fn finds_near_memory_quickly() {
         let origin = finds_near_memory_quickly as *const () as usize;
         let started = std::time::Instant::now();
@@ -358,7 +411,7 @@ mod tests {
             let memory = VirtualAlloc(ptr::null(), PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
             assert!(!memory.is_null());
             ptr::copy_nonoverlapping(code.as_ptr(), memory.cast(), code.len());
-            let run: extern "system" fn() -> usize = mem::transmute(memory);
+            let run = function!(memory as usize => extern "system" fn() -> usize);
             assert_eq!(run(), 5);
             let mut replacement = code[4..11].to_vec();
             call(&mut replacement, twice as *const () as usize);
@@ -392,7 +445,7 @@ mod tests {
             let memory = VirtualAlloc(ptr::null(), PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
             assert!(!memory.is_null());
             ptr::copy_nonoverlapping(code.as_ptr(), memory.cast(), code.len());
-            let run: extern "system" fn() -> usize = mem::transmute(memory);
+            let run = function!(memory as usize => extern "system" fn() -> usize);
             assert_eq!(run(), 7);
             let at = memory as usize + 4;
             let good = Redirect {
@@ -412,6 +465,45 @@ mod tests {
             assert_eq!(run(), 7, "nothing may change when other code is wrong");
             assert_eq!(redirect(&[good]), Ok(()));
             assert_eq!(run(), 42);
+        }
+    }
+    #[test]
+    fn overlapping_places_change_nothing() {
+        let memory = [1_u8, 2, 3];
+        let at = memory.as_ptr() as usize;
+        // SAFETY: both places lie in this array.
+        let result = unsafe { replace(&[(at + 1, &[2, 3], &[8, 8]), (at, &[1, 2], &[9, 9])]) };
+        assert_eq!(result, Err(Error::Overlap(at + 1)));
+        assert_eq!(memory, [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_failed_change_undoes_the_others() {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        use windows_sys::Win32::System::Memory::PAGE_READONLY;
+
+        unsafe extern "system" fn fail_once(at: *const c_void, size: usize, access: u32, old: *mut u32) -> i32 {
+            static FAILED: AtomicBool = AtomicBool::new(false);
+            if access == PAGE_READONLY && !FAILED.swap(true, Relaxed) {
+                return 0;
+            }
+            // SAFETY: as here.
+            unsafe { VirtualProtect(at, size, access, old) }
+        }
+
+        // SAFETY: two pages that only this test uses.
+        unsafe {
+            let pages = VirtualAlloc(ptr::null(), 2 * PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+            assert!(!pages.is_null());
+            let second = pages.byte_add(PAGE);
+            let mut previous = 0;
+            assert_ne!(VirtualProtect(second, PAGE, PAGE_READONLY, &raw mut previous), 0);
+            let mut edits = [pages, second].map(|page| Edit::new(page as usize, &[0], &[1]));
+            assert_eq!(write_all(&mut edits, fail_once), Err(Error::Protected(second as usize)));
+            assert_eq!([pages.cast::<u8>().read(), second.cast::<u8>().read()], [0, 0]);
+            let mut region = MEMORY_BASIC_INFORMATION::default();
+            assert_ne!(VirtualQuery(second, &raw mut region, mem::size_of_val(&region)), 0);
+            assert_eq!(region.Protect, PAGE_READONLY);
         }
     }
 }

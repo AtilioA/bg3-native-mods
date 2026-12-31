@@ -22,11 +22,13 @@ use windows_sys::Win32::{
     Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES},
 };
 
+use mod_core::paths::{inside_data, mods_above, normal, plain};
+
 use crate::{
+    Game,
     clock::now,
-    game::Build,
     image::{self, Import},
-    paks,
+    paks, patch,
 };
 
 /// A file or folder created while the game runs is noticed after this many milliseconds.
@@ -63,18 +65,11 @@ static USE_EXISTING: AtomicBool = AtomicBool::new(false);
 
 /// # Safety
 /// As [`image::replace`].
-pub(crate) unsafe fn install(base: usize, build: &Build, mods: bool, existing: bool) -> bool {
-    USE_MODS.store(mods, Ordering::Relaxed);
-    USE_EXISTING.store(existing, Ordering::Relaxed);
+pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
+    USE_MODS.store(game.config.missing_mods, Ordering::Relaxed);
+    USE_EXISTING.store(game.config.existing_files, Ordering::Relaxed);
     // SAFETY: same signature (caller for the rest).
-    unsafe {
-        image::replace(
-            base,
-            build,
-            Import::GetFileAttributesW,
-            attributes as *const () as usize,
-        )
-    }
+    unsafe { image::replace(game, &[(Import::GetFileAttributesW, attributes as *const () as usize)]) }
 }
 
 /// A null-terminated path, its folder part and its name.
@@ -94,62 +89,6 @@ unsafe fn split<'a>(path: *const u16) -> Option<[&'a [u16]; 3]> {
         .iter()
         .rposition(|&c| c == u16::from(b'\\') || c == u16::from(b'/'))?;
     Some([path, path.get(..end)?, path.get(end.checked_add(1)?..)?])
-}
-
-/// A name in lower case, if Windows can only mean exactly this name: plain ASCII, no short `~1` form, no pattern, and
-/// no dot or space at the end, which Windows ignores.
-fn plain(name: &[u16]) -> Option<String> {
-    let name = String::from_utf16(name).ok()?;
-    let simple = |c: char| c.is_ascii_alphanumeric() || "._- ()[]+,&'!#$%@{}".contains(c);
-    (name.chars().all(simple) && !name.is_empty() && !name.ends_with(['.', ' '])).then(|| name.to_ascii_lowercase())
-}
-
-fn is_separator(c: u16) -> bool {
-    c == u16::from(b'\\') || c == u16::from(b'/')
-}
-
-/// Where the path inside `Data` starts, if this is one of the game's data folders, which it only reads. In others it
-/// could write a file and look for it right away.
-fn inside_data(folder: &[u16]) -> Option<usize> {
-    const DATA: &[u8] = b"data";
-    let is = |part: &[u16], name: &[u8]| {
-        part.len() == name.len()
-            && part
-                .iter()
-                .zip(name)
-                .all(|(&c, &n)| u8::try_from(c).is_ok_and(|c| c.eq_ignore_ascii_case(&n)))
-    };
-    let mut end = folder.len();
-    // From the last part to the first: the part, and where the one after it starts.
-    let parts = folder.rsplit(|&c| is_separator(c)).map(|part| {
-        let after = end.saturating_add(1);
-        end = end.saturating_sub(part.len().saturating_add(1));
-        (part, after)
-    });
-    let start = parts.skip(1).find(|(part, _)| is(part, DATA))?.1;
-    let mut parts = folder.get(start..)?.split(|&c| is_separator(c));
-    let first = parts.next()?;
-    let known: [&[u8]; 4] = [b"public", b"mods", b"generated", b"localization"];
-    (known.iter().any(|name| is(first, name)) && !parts.any(|part| is(part, b".."))).then_some(start)
-}
-
-fn only_read(folder: &[u16]) -> bool {
-    inside_data(folder).is_some()
-}
-
-/// The folders above this one that can belong to a whole mod: `Public/<Mod>`, `Generated/Public/<Mod>`.
-fn mods_above(folder: &[u16]) -> impl Iterator<Item = &[u16]> {
-    let start = inside_data(folder).filter(|&start| {
-        // Windows ignores these at the end of a name, so it can mean another one.
-        let unusual = |part: &[u16]| matches!(part.last(), None | Some(0x20 | 0x2e));
-        !folder
-            .get(start..)
-            .is_none_or(|inside| inside.split(|&c| is_separator(c)).any(unusual))
-    });
-    start.into_iter().flat_map(move |start| {
-        let separators = folder.iter().enumerate().skip(start).filter(|&(_, &c)| is_separator(c));
-        separators.skip(1).take(2).filter_map(|(end, _)| folder.get(..end))
-    })
 }
 
 /// Whether the folder of the whole mod is missing.
@@ -201,7 +140,7 @@ unsafe extern "system" fn attributes(path: *const u16) -> u32 {
         let mut existing = EXISTING.write().unwrap_or_else(PoisonError::into_inner);
         // With the lock, so `forget` comes after this if the pak is let go now.
         let until_exit = paks::keeps_open(whole);
-        if until_exit || only_read(folder) {
+        if until_exit || inside_data(folder).is_some() {
             existing.insert(whole.into(), ((!until_exit).then_some(time), found));
         }
     }
@@ -210,7 +149,7 @@ unsafe extern "system" fn attributes(path: *const u16) -> u32 {
 
 /// The game may have deleted, moved or replaced this file. It asks right away whether that worked.
 pub(crate) fn forget(path: &[u16]) {
-    let same = |other: &[u16]| paks::normal(other).eq(paks::normal(path));
+    let same = |other: &[u16]| normal(other).eq(normal(path));
     let mut existing = EXISTING.write().unwrap_or_else(PoisonError::into_inner);
     existing.retain(|other, _| !same(other));
 }
@@ -265,7 +204,7 @@ unsafe fn ask(path: *const u16, folder: &[u16], name: &[u16], time: u64) -> u32 
         if result == INVALID_FILE_ATTRIBUTES {
             let state = match error {
                 ERROR_FILE_NOT_FOUND if seen => list(folder),
-                _ if !only_read(folder) => None,
+                _ if inside_data(folder).is_none() => None,
                 // Windows says the same of a path that is too long.
                 ERROR_PATH_NOT_FOUND if folder.len().saturating_add(name.len()) < LONGEST => Some(Folder::Missing),
                 ERROR_FILE_NOT_FOUND => Some(Folder::Seen),
@@ -342,26 +281,6 @@ mod tests {
 
     #[test]
     fn remembers_mods_without_loose_files() {
-        let wide = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
-        let above = |text: &str| -> Vec<String> { mods_above(&wide(text)).map(String::from_utf16_lossy).collect() };
-        assert_eq!(
-            above(r"C:\Data\x\..\Data/Public/M/a/b"),
-            [r"C:\Data\x\..\Data/Public/M", r"C:\Data\x\..\Data/Public/M/a"]
-        );
-        assert_eq!(
-            above(r"C:\data\Generated\Public\M\a"),
-            [r"C:\data\Generated\Public", r"C:\data\Generated\Public\M"]
-        );
-        for none in [
-            r"C:\Data\Public\M",
-            r"C:\Data\Other\M\a",
-            r"C:\Data\Public\M\..\a",
-            r"C:\Data\Public\M.\a",
-            r"C:\x\Public\M\a",
-        ] {
-            assert_eq!(above(none), [""; 0], "{none}");
-        }
-
         USE_MODS.store(true, Ordering::Relaxed);
         let root = env::temp_dir().join(format!("load-speedup-mods-{}", process::id()));
         let public = root.join("Data").join("Public");
@@ -397,14 +316,5 @@ mod tests {
         assert_eq!(still_exists(&path("files test 1"), 5000 + VALID), None);
         assert_eq!(still_exists(&path("files test 2"), u64::MAX), Some(0x21));
         assert_eq!(still_exists(&path("files test 3"), 0), None);
-    }
-
-    #[test]
-    fn asks_windows_about_unusual_names() {
-        let wide = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
-        assert_eq!(plain(&wide("Ab_1.LSF")).as_deref(), Some("ab_1.lsf"));
-        for name in ["", "a.", "a ", "progra~1", "a*", "\u{e9}", "a:b"] {
-            assert_eq!(plain(&wide(name)), None, "{name}");
-        }
     }
 }

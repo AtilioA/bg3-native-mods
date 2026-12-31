@@ -1,16 +1,29 @@
 //! Baldur's Gate 3 native mod: faster game startup and save loading.
 //! Configured by `FasterStartupAndLoading.toml` next to the DLL.
 
+/// Turns an address into a function of the game or of Windows, or into code that a test made. In `unsafe` code only.
+macro_rules! function {
+    ($address:expr => $signature:ty) => {{
+        #[expect(clippy::disallowed_methods, reason = "every caller states the exact signature")]
+        let function = std::mem::transmute::<*const (), $signature>($address as *const ());
+        function
+    }};
+}
+
 mod ahead;
 mod clock;
+mod config;
+mod fade;
 mod files;
 mod folders;
 mod game;
 mod honour;
+mod hot;
 mod image;
 mod index;
 mod letters;
 mod locate;
+mod log;
 mod lookup;
 mod module;
 mod nodes;
@@ -34,12 +47,13 @@ mod tiles;
 use core::{ffi::c_void, ptr};
 use std::{
     ffi::OsString,
-    fmt,
-    fs::{self, File},
-    io::Write,
+    fs,
     os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock, PoisonError},
+    sync::{
+        Once,
+        atomic::{AtomicPtr, Ordering},
+    },
 };
 
 use windows_sys::{
@@ -53,439 +67,160 @@ use windows_sys::{
     core::BOOL,
 };
 
-use ticks::Loops;
+use config::Config;
+use game::Build;
 
-static LOG: OnceLock<Mutex<File>> = OnceLock::new();
-
-/// Writes one line to `FasterStartupAndLoading.log`.
-fn log(text: fmt::Arguments<'_>) {
-    if let Some(file) = LOG.get() {
-        let mut file = file.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = writeln!(file, "[FasterStartupAndLoading] {text}");
-    }
+/// The running game: its executable, which matches `build`, and the settings.
+struct Game {
+    base: usize,
+    build: &'static Build,
+    config: Config,
 }
 
-/// The fixes that are on.
-#[derive(Debug, PartialEq, Eq)]
-#[expect(clippy::struct_excessive_bools, reason = "independent switches")]
-struct Config {
-    /// Upper limit for each worker pool; the game uses 6 and has room for 16.
-    workers: Option<u8>,
-    /// Remember folders that do not exist, instead of asking Windows for every file in them.
-    missing_folders: bool,
-    /// Remember mods without loose files, instead of each missing folder in them. Needs `missing_folders`.
-    missing_mods: bool,
-    /// Remember what exists: paks that are kept open until the game ends, files in `Data` briefly. Needs
-    /// `missing_folders`.
-    existing_files: bool,
-    /// Keep paks mapped, instead of mapping and unmapping every file in them.
-    keep_paks: bool,
-    /// Read what the last load read from paks while the main menu is up. Needs `keep_paks`.
-    read_ahead: bool,
-    /// Lift the limit of ticks per second while a loading step waits.
-    uncap: Loops,
-    /// Keep compiled stories.
-    story_cache: bool,
-    /// Remember which paks lack the folder of the last file.
-    pak_lookup: bool,
-    /// Remember which paks have the folders of each mod. Needs `pak_lookup`.
-    pak_folders: bool,
-    /// Find the folders of all paks at once. Needs `pak_folders`.
-    pak_contents: bool,
-    /// Let the game go through only these paks. Needs `pak_folders`.
-    pak_lists: bool,
-    /// Move entries of a folder at once when a pak is opened.
-    pak_index: bool,
-    /// Load the graphics driver's settings once while DLSS starts, not seven times.
-    dlss_settings: bool,
-    /// Remember entries of the game's name table.
-    strings: bool,
-    /// Take names that nobody uses out of the game's table faster. Needs `strings`.
-    name_release: bool,
-    /// Do not wait for virtual textures behind loading screens.
-    skip_textures: bool,
-    /// Show the main menu sooner once it is ready.
-    short_menu_wait: bool,
-    /// Clear only what is needed when a stats line is split.
-    stats_clear: bool,
-    /// Search the lists of names and texts in the stats faster.
-    stats_search: bool,
-    /// Give the table of parsed formulas in the stats more rows.
-    stats_table: bool,
-    /// Do not go through all siblings of a node that has none inside.
-    node_search: bool,
-    /// Give tables of loaded textures and other assets room to grow.
-    asset_tables: bool,
-    /// Give the table of passives more rows.
-    passive_table: bool,
-    /// Sleep only shortly while the first tiles of virtual textures load.
-    tile_waits: bool,
-    /// Find object templates to throw away without a search.
-    template_cleanup: bool,
-    /// Make ASCII letters in paths lower case without a search.
-    letter_case: bool,
-    /// Load localization, data banks, stats, templates and content at the same time.
-    module_overlap: bool,
-    /// Let scripts of mods start while the icon atlases still load. Needs `module_overlap`.
-    atlas_overlap: bool,
-    /// Load the module of Honour saves at start if the newest save needs it.
-    honour_module: bool,
-    /// Collect script garbage at the normal rate while the tick limit is lifted.
-    script_cleanup: bool,
-    /// Leave the garbage of the game's scripts for after loading.
-    late_cleanup: bool,
-    /// Skip the game's cleanup of ending threads until its allocator exists.
-    early_threads: bool,
+/// Changes that are installed together.
+struct Group {
+    name: &'static str,
+    /// Why a debug build cannot replace the group in a running game, if it cannot.
+    restart_only: Option<&'static str>,
+    /// Another group that must be active.
+    needs: Option<&'static str>,
+    on: fn(&Config) -> bool,
+    /// # Safety
+    /// The game must be verified. At the start of the game, its code must not have started.
+    install: unsafe fn(&Game) -> Result<(), patch::Error>,
 }
 
-impl Default for Config {
-    fn default() -> Self {
+impl Group {
+    const fn new(
+        name: &'static str,
+        on: fn(&Config) -> bool,
+        install: unsafe fn(&Game) -> Result<(), patch::Error>,
+    ) -> Self {
         Self {
-            workers: Some(12),
-            missing_folders: true,
-            missing_mods: true,
-            existing_files: true,
-            keep_paks: true,
-            read_ahead: true,
-            uncap: Loops {
-                server: true,
-                client: true,
-            },
-            story_cache: true,
-            pak_lookup: true,
-            pak_folders: true,
-            pak_contents: true,
-            pak_lists: true,
-            pak_index: true,
-            dlss_settings: false,
-            strings: true,
-            name_release: true,
-            skip_textures: true,
-            short_menu_wait: true,
-            stats_clear: true,
-            stats_search: true,
-            stats_table: true,
-            node_search: true,
-            asset_tables: true,
-            passive_table: true,
-            tile_waits: true,
-            template_cleanup: true,
-            letter_case: true,
-            module_overlap: true,
-            atlas_overlap: true,
-            honour_module: true,
-            script_cleanup: true,
-            late_cleanup: true,
-            early_threads: true,
+            name,
+            restart_only: None,
+            needs: None,
+            on,
+            install,
         }
     }
-}
 
-fn parse_bool(value: &str) -> Option<bool> {
-    if value.eq_ignore_ascii_case("true") || value == "1" {
-        Some(true)
-    } else if value.eq_ignore_ascii_case("false") || value == "0" {
-        Some(false)
-    } else {
-        None
+    const fn restart_only(mut self, reason: &'static str) -> Self {
+        self.restart_only = Some(reason);
+        self
+    }
+
+    const fn needs(mut self, name: &'static str) -> Self {
+        self.needs = Some(name);
+        self
     }
 }
 
-fn unquote(value: &str) -> &str {
-    value
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
-        .or_else(|| value.strip_prefix('\'').and_then(|rest| rest.strip_suffix('\'')))
-        .unwrap_or(value)
-}
+/// Every group, in the order of installation.
+const GROUPS: &[Group] = &[
+    Group::new("early_threads", |c| c.early_threads, threads::install).restart_only("early_threads: only matters before the game has its allocator"),
+    Group::new("workers", |c| c.workers.is_some(), image::set_workers).restart_only("workers: the game reads the limit when it creates its worker pools at the start"),
+    Group::new("missing_folders", |c| c.missing_folders, files::install).restart_only("missing_folders: keep_paks tells the running copy which files the game changes"),
+    Group::new("keep_paks", |c| c.keep_paks, paks::install).restart_only("keep_paks: the game holds file handles and views that only the running copy knows"),
+    Group::new("read_ahead", |c| c.read_ahead, ahead::install).needs("keep_paks").restart_only("read_ahead: needs the file handles that keep_paks of the running copy knows"),
+    Group::new("uncap", |c| c.uncap.server || c.uncap.client, ticks::install),
+    Group::new("story_cache", |c| c.story_cache, story::install),
+    Group::new("pak_lookup", |c| c.pak_lookup, lookup::install).restart_only("pak_lookup: a change of the pak list during a reload would not be counted, which leaves pointers to closed paks"),
+    Group::new("pak_folders", |c| c.pak_folders, folders::install).needs("pak_lookup").restart_only("pak_folders: needs the change counter of pak_lookup in the running copy"),
+    Group::new("pak_lists", |c| c.pak_lists, folders::install_loops).needs("pak_folders").restart_only("pak_lists: a loop of the game may be going through a list that the running copy made"),
+    Group::new("pak_index", |c| c.pak_index, index::install),
+    Group::new("dlss_settings", |c| c.dlss_settings, nvidia::install).restart_only(nvidia::RESTART_ONLY),
+    Group::new("strings", |c| c.strings, strings::install),
+    Group::new("name_release", |c| c.name_release, strings::install_release).needs("strings"),
+    // `read_ahead` needs to know when the menu appears.
+    Group::new("skip_textures, short_menu_wait", |c| c.skip_textures || c.short_menu_wait || c.read_ahead, streaming::install),
+    Group::new("fast_travel_fade_ms", |c| c.fast_travel_fade_ms.is_some(), fade::install),
+    Group::new("fast_travel", |c| c.fast_travel || c.fast_travel_fade_ms.is_some(), streaming::install_travel),
+    Group::new("worker_spin", |c| c.worker_spin, image::stop_spinning).restart_only("worker_spin: the game reads the number only when it creates its worker threads at the start"),
+    Group::new("stats_clear", |c| c.stats_clear, stats::install),
+    Group::new("stats_search", |c| c.stats_search, stats::install_search),
+    Group::new("stats_table", |c| c.stats_table, stats::install_table),
+    Group::new("node_search", |c| c.node_search, nodes::install),
+    Group::new("asset_tables", |c| c.asset_tables, tables::install),
+    Group::new("tile_waits", |c| c.tile_waits, tiles::install).restart_only("tile_waits: runs only while the game starts"),
+    Group::new("passive_table", |c| c.passive_table, tables::install_passives).restart_only("passive_table: the table seems to be made once at the start; no later caller of its code is known"),
+    Group::new("template_cleanup", |c| c.template_cleanup, removal::install),
+    Group::new("letter_case", |c| c.letter_case, letters::install),
+    Group::new("module_overlap", |c| c.module_overlap, module::install).restart_only("module_overlap: jobs in progress count themselves in the running copy"),
+    Group::new("honour_module", |c| c.honour_module, honour::install).restart_only("honour_module: runs only when the game first loads its modules"),
+    Group::new("script_cleanup", |c| c.script_cleanup, scripts::install),
+    Group::new("late_cleanup", |c| c.late_cleanup, scripts::install_later),
+];
 
-fn set_bool(target: &mut bool, value: &str) {
-    if let Some(on) = parse_bool(value) {
-        *target = on;
+/// Installs the mod. A debug build calls this again, in a new copy of the DLL, for each reload.
+fn install(folder: &Path) -> Result<String, String> {
+    log::line(format_args!("version {}", env!("CARGO_PKG_VERSION")));
+    // SAFETY: null asks for the executable, which stays loaded.
+    let base = unsafe { GetModuleHandleW(ptr::null()) } as usize;
+    // SAFETY: a loaded executable starts with its headers. At the start its code does not run yet, and for a reload the
+    // earlier changes are undone or left out.
+    let build = unsafe { image::identify(base) }
+        .ok_or("unknown game version. Look for an update of this mod, or report the line above.")?;
+    log::line(format_args!("active for {}", build.name));
+    let mut config =
+        Config::parse(&fs::read_to_string(folder.join("FasterStartupAndLoading.toml")).unwrap_or_default());
+    log::line(format_args!("{config:?}"));
+    config.drop_missing(build);
+    let game = Game { base, build, config };
+    if !build.lacks(&["client"]) {
+        // SAFETY: the executable matches `build`.
+        unsafe { state::install(&game) };
     }
-}
-
-impl Config {
-    /// Parses `key = value` lines (ignoring `#` comments and `[section]` headers). Missing or invalid keys keep defaults.
-    fn parse(text: &str) -> Self {
-        let mut config = Self::default();
-        for raw in text.lines() {
-            let line = raw.split('#').next().unwrap_or("").trim();
-            if line.is_empty() || line.starts_with('[') {
-                continue;
-            }
-            let Some((name, value)) = line.split_once('=') else {
-                continue;
-            };
-            let value = unquote(value.trim());
-            match name.trim() {
-                "workers" if value == "0" => config.workers = None,
-                "workers" => {
-                    if let Ok(count) = value.parse::<u8>()
-                        && (6..=16).contains(&count)
-                    {
-                        config.workers = Some(count);
-                    }
-                }
-                "missing_folders" => set_bool(&mut config.missing_folders, value),
-                "missing_mods" => set_bool(&mut config.missing_mods, value),
-                "existing_files" => set_bool(&mut config.existing_files, value),
-                "keep_paks" => set_bool(&mut config.keep_paks, value),
-                "read_ahead" => set_bool(&mut config.read_ahead, value),
-                "pak_lookup" => set_bool(&mut config.pak_lookup, value),
-                "pak_folders" => set_bool(&mut config.pak_folders, value),
-                "pak_contents" => set_bool(&mut config.pak_contents, value),
-                "pak_lists" => set_bool(&mut config.pak_lists, value),
-                "pak_index" => set_bool(&mut config.pak_index, value),
-                "dlss_settings" => set_bool(&mut config.dlss_settings, value),
-                "strings" => set_bool(&mut config.strings, value),
-                "name_release" => set_bool(&mut config.name_release, value),
-                "skip_textures" => set_bool(&mut config.skip_textures, value),
-                "short_menu_wait" => set_bool(&mut config.short_menu_wait, value),
-                "stats_clear" => set_bool(&mut config.stats_clear, value),
-                "stats_search" => set_bool(&mut config.stats_search, value),
-                "stats_table" => set_bool(&mut config.stats_table, value),
-                "node_search" => set_bool(&mut config.node_search, value),
-                "asset_tables" => set_bool(&mut config.asset_tables, value),
-                "passive_table" => set_bool(&mut config.passive_table, value),
-                "tile_waits" => set_bool(&mut config.tile_waits, value),
-                "template_cleanup" => set_bool(&mut config.template_cleanup, value),
-                "letter_case" => set_bool(&mut config.letter_case, value),
-                "module_overlap" => set_bool(&mut config.module_overlap, value),
-                "atlas_overlap" => set_bool(&mut config.atlas_overlap, value),
-                "honour_module" => set_bool(&mut config.honour_module, value),
-                "script_cleanup" => set_bool(&mut config.script_cleanup, value),
-                "late_cleanup" => set_bool(&mut config.late_cleanup, value),
-                "early_threads" => set_bool(&mut config.early_threads, value),
-                "story_cache" => set_bool(&mut config.story_cache, value),
-                "uncap" if value.eq_ignore_ascii_case("server") => {
-                    config.uncap = Loops {
-                        server: true,
-                        client: false,
-                    };
-                }
-                "uncap" if value.eq_ignore_ascii_case("client") => {
-                    config.uncap = Loops {
-                        server: false,
-                        client: true,
-                    };
-                }
-                "uncap" => {
-                    if let Some(on) = parse_bool(value) {
-                        config.uncap = Loops { server: on, client: on };
-                    }
-                }
-                _ => {}
-            }
+    let mut active = Vec::new();
+    for group in GROUPS {
+        if !(group.on)(&game.config)
+            || group.needs.is_some_and(|name| !active.contains(&name))
+            || !hot::enter(group.restart_only)
+        {
+            continue;
         }
-        config
-    }
-}
-
-impl Config {
-    /// Turns off what needs an address that was not found.
-    fn drop_missing(&mut self, build: &game::Build) {
-        // The two checks whether everything has streamed in. Only `short_menu_wait` needs the rest of `streaming`.
-        const READY: [&str; 2] = ["streaming.menu", "streaming.prepare_running"];
-
-        let drop = |name: &str, on: &mut bool, needs: &[&str]| {
-            if *on && build.lacks(needs) {
-                *on = false;
-                log(format_args!("{name}: off, this game build has other code there"));
-            }
-        };
-        drop("early_threads", &mut self.early_threads, &["threads"]);
-        drop("read_ahead", &mut self.read_ahead, &["client", READY[0], READY[1]]);
-        drop("story_cache", &mut self.story_cache, &["story"]);
-        drop("pak_lookup", &mut self.pak_lookup, &["lookup"]);
-        drop("pak_folders", &mut self.pak_folders, &["lookup", "folders"]);
-        drop("pak_contents", &mut self.pak_contents, &["folders", "tree_hash"]);
-        drop("pak_lists", &mut self.pak_lists, &["lookup", "folders", "pak_loops"]);
-        drop("pak_index", &mut self.pak_index, &["pak_index"]);
-        drop("dlss_settings", &mut self.dlss_settings, &["nvidia"]);
-        drop("strings", &mut self.strings, &["strings"]);
-        drop("name_release", &mut self.name_release, &["strings", "name_release"]);
-        drop("skip_textures", &mut self.skip_textures, &READY);
-        drop("short_menu_wait", &mut self.short_menu_wait, &["streaming"]);
-        drop("stats_clear", &mut self.stats_clear, &["stats.call"]);
-        drop(
-            "stats_search",
-            &mut self.stats_search,
-            &["stats.search", "stats.text_search", "stats.plain_search", "stats text"],
-        );
-        drop("stats_table", &mut self.stats_table, &["stats.table"]);
-        drop("node_search", &mut self.node_search, &["nodes"]);
-        drop("asset_tables", &mut self.asset_tables, &["tables"]);
-        drop("passive_table", &mut self.passive_table, &["passives"]);
-        drop("tile_waits", &mut self.tile_waits, &["tile_sleep"]);
-        drop("template_cleanup", &mut self.template_cleanup, &["template_search"]);
-        drop("letter_case", &mut self.letter_case, &["letters"]);
-        drop("module_overlap", &mut self.module_overlap, &["module"]);
-        drop("honour_module", &mut self.honour_module, &["client", "honour"]);
-        drop(
-            "script_cleanup",
-            &mut self.script_cleanup,
-            &["client", "collect_scripts"],
-        );
-        drop("late_cleanup", &mut self.late_cleanup, &["client", "script_step"]);
-        for on in [&mut self.uncap.server, &mut self.uncap.client] {
-            drop("uncap", on, &["client", "ticks"]);
-        }
-        if build.lacks(&["worker_limit"]) {
-            self.workers = None;
+        // SAFETY: the executable matches `build`. Its code has not started, or this is a reload, for which `hot` pauses it.
+        let result = unsafe { (group.install)(&game) };
+        log::line(format_args!("{}: {result:?}", group.name));
+        match result {
+            Ok(()) => active.push(group.name),
+            Err(patch::Error::Busy) => return Err(format!("{}: {}", group.name, patch::Error::Busy)),
+            // Another mod may own the place. The other groups do not need it.
+            Err(_) => {}
         }
     }
+    // Whatever writes later belongs to no group that stays.
+    hot::enter(None);
+    Ok(format!("{} groups", active.len()))
 }
 
-/// Called by Windows when a loader loads the mod.
+static MODULE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+
+/// Save the DLL handle without running the patches under the loader lock.
 ///
 /// # Safety
 /// Only for the Windows loader.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn DllMain(module: HMODULE, reason: u32, _: *mut c_void) -> BOOL {
     if reason == DLL_PROCESS_ATTACH {
-        // SAFETY: our own module handle; the game's code has not started.
-        unsafe {
-            if let Some(path) = module_path(module) {
-                start(&path);
-            }
-        }
+        MODULE.store(module, Ordering::Release);
     }
     TRUE
 }
 
+/// The mod loader calls this after `LoadLibraryExW`, during the executable's CRT startup.
+///
 /// # Safety
-/// Must run before the game's code starts.
-#[expect(clippy::too_many_lines, reason = "one step per setting")]
-unsafe fn start(dll: &Path) {
-    if let Ok(file) = File::create(dll.with_file_name("FasterStartupAndLoading.log")) {
-        let _ = LOG.set(Mutex::new(file));
-    }
-    log(format_args!("version {}", env!("CARGO_PKG_VERSION")));
-    // SAFETY: null asks for the executable, which stays loaded.
-    let base = unsafe { GetModuleHandleW(ptr::null()) } as usize;
-    // SAFETY: a loaded executable starts with its headers.
-    let Some(build) = (unsafe { image::identify(base) }) else {
-        log(format_args!(
-            "not active: unknown game version. Look for an update of this mod, or report the line above."
-        ));
-        return;
-    };
-    log(format_args!("active for {}", build.name));
-    let mut config =
-        Config::parse(&fs::read_to_string(dll.with_file_name("FasterStartupAndLoading.toml")).unwrap_or_default());
-    log(format_args!("{config:?}"));
-    config.drop_missing(build);
-    // SAFETY: the executable matches `build`, before its code runs (caller).
-    unsafe {
-        if !build.lacks(&["client"]) {
-            state::install(base, build);
+/// Must run before the game enters main and starts its UI.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Init() {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        // SAFETY: DllMain saved this DLL's handle.
+        if let Some(path) = unsafe { module_path(MODULE.load(Ordering::Acquire)) } {
+            hot::start(&path);
         }
-        if config.early_threads {
-            log(format_args!("early_threads: {}", threads::install(base, build)));
-        }
-        if let Some(count) = config.workers {
-            log(format_args!("workers: {}", image::set_workers(base, build, count)));
-        }
-        if config.missing_folders {
-            log(format_args!(
-                "missing_folders: {}",
-                files::install(base, build, config.missing_mods, config.existing_files)
-            ));
-        }
-        if config.keep_paks {
-            let kept = paks::install(base, build);
-            log(format_args!("keep_paks: {kept}"));
-            if config.read_ahead && kept {
-                log(format_args!("read_ahead: {}", ahead::install(base, build)));
-            }
-        }
-        if config.uncap != Loops::default() {
-            log(format_args!("uncap: {:?}", ticks::install(base, build, config.uncap)));
-        }
-        if config.story_cache {
-            log(format_args!("story_cache: {:?}", story::install(base, build)));
-        }
-        if config.pak_lookup {
-            let lookup = lookup::install(base, build);
-            log(format_args!("pak_lookup: {lookup:?}"));
-            if config.pak_folders && lookup.is_ok() {
-                let folders = folders::install(base, build, config.pak_contents);
-                log(format_args!("pak_folders: {folders:?}"));
-                if config.pak_lists && folders.is_ok() {
-                    log(format_args!("pak_lists: {:?}", folders::install_loops(base, build)));
-                }
-            }
-        }
-        if config.pak_index {
-            log(format_args!("pak_index: {:?}", index::install(base, build)));
-        }
-        if config.dlss_settings {
-            log(format_args!("dlss_settings: {:?}", nvidia::install(base, build)));
-        }
-        if config.strings {
-            let strings = strings::install(base, build);
-            log(format_args!("strings: {strings:?}"));
-            if config.name_release && strings.is_ok() {
-                log(format_args!(
-                    "name_release: {:?}",
-                    strings::install_release(base, build)
-                ));
-            }
-        }
-        // `read_ahead` needs to know when the menu appears.
-        if config.skip_textures || config.short_menu_wait || config.read_ahead {
-            log(format_args!(
-                "skip_textures, short_menu_wait: {:?}",
-                streaming::install(base, build, config.skip_textures, config.short_menu_wait)
-            ));
-        }
-        if config.stats_clear {
-            log(format_args!("stats_clear: {:?}", stats::install(base, build)));
-        }
-        if config.stats_search {
-            log(format_args!("stats_search: {:?}", stats::install_search(base, build)));
-        }
-        if config.stats_table {
-            log(format_args!("stats_table: {:?}", stats::install_table(base, build)));
-        }
-        if config.node_search {
-            log(format_args!("node_search: {:?}", nodes::install(base, build)));
-        }
-        if config.asset_tables {
-            log(format_args!("asset_tables: {:?}", tables::install(base, build)));
-        }
-        if config.tile_waits {
-            log(format_args!("tile_waits: {:?}", tiles::install(base, build)));
-        }
-        if config.passive_table {
-            log(format_args!(
-                "passive_table: {:?}",
-                tables::install_passives(base, build)
-            ));
-        }
-        if config.template_cleanup {
-            log(format_args!("template_cleanup: {:?}", removal::install(base, build)));
-        }
-        if config.letter_case {
-            log(format_args!("letter_case: {:?}", letters::install(base, build)));
-        }
-        if config.module_overlap {
-            log(format_args!(
-                "module_overlap: {:?}",
-                module::install(base, build, config.atlas_overlap)
-            ));
-        }
-        if config.honour_module {
-            log(format_args!("honour_module: {:?}", honour::install(base, build)));
-        }
-        if config.script_cleanup {
-            log(format_args!("script_cleanup: {:?}", scripts::install(base, build)));
-        }
-        if config.late_cleanup {
-            log(format_args!("late_cleanup: {:?}", scripts::install_later(base, build)));
-        }
-    }
+    });
 }
 
 /// # Safety
@@ -502,88 +237,83 @@ unsafe fn module_path(module: HMODULE) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::ffi::CStr;
+    use std::{env, os::windows::ffi::OsStrExt};
+    use windows_sys::Win32::System::LibraryLoader::{
+        DONT_RESOLVE_DLL_REFERENCES, GetModuleHandleA, GetProcAddress, LoadLibraryExW,
+    };
 
     #[test]
-    fn turns_off_what_is_not_found() {
-        let mut config = Config::default();
-        config.drop_missing(&game::DX11);
-        assert_eq!(config, Config::default());
-        config.drop_missing(&game::Build {
-            missing: &["client", "stats.call 1", "streaming.timer_start 0"],
-            ..game::DX11
-        });
-        assert_eq!(
-            config,
-            Config {
-                honour_module: false,
-                read_ahead: false,
-                script_cleanup: false,
-                late_cleanup: false,
-                short_menu_wait: false,
-                stats_clear: false,
-                uncap: Loops::default(),
-                ..Config::default()
-            }
-        );
+    fn restart_only_reasons_name_their_group() {
+        for group in GROUPS {
+            assert!(
+                group
+                    .restart_only
+                    .is_none_or(|reason| reason.starts_with(&format!("{}: ", group.name)))
+            );
+            // A reload would leave out the first and then also the second.
+            let needed = GROUPS.iter().find(|other| Some(other.name) == group.needs);
+            assert!(
+                group.needs.is_none()
+                    || needed.is_some_and(|other| { other.restart_only.is_none() || group.restart_only.is_some() })
+            );
+        }
     }
 
+    /// Needs `BG3_COPY`: a copy of `bg3_dx11.exe` or `bg3.exe`. It is mapped, never run.
     #[test]
-    fn reads_switches() {
-        let shipped = include_str!("../FasterStartupAndLoading.toml");
-        assert_eq!(Config::parse(""), Config::default());
-        assert_eq!(Config::parse(shipped), Config::default());
-        let off = Config {
-            workers: None,
-            missing_folders: false,
-            missing_mods: false,
-            existing_files: false,
-            keep_paks: false,
-            read_ahead: false,
-            uncap: Loops::default(),
-            story_cache: false,
-            pak_lookup: false,
-            pak_folders: false,
-            pak_contents: false,
-            pak_lists: false,
-            pak_index: false,
-            dlss_settings: false,
-            strings: false,
-            name_release: false,
-            skip_textures: false,
-            short_menu_wait: false,
-            stats_clear: false,
-            stats_search: false,
-            stats_table: false,
-            node_search: false,
-            asset_tables: false,
-            passive_table: false,
-            tile_waits: false,
-            template_cleanup: false,
-            letter_case: false,
-            module_overlap: false,
-            atlas_overlap: false,
-            honour_module: false,
-            script_cleanup: false,
-            late_cleanup: false,
-            early_threads: false,
-        };
-        assert_eq!(
-            Config::parse(&shipped.replace("= 12", "= 0").replace("= true", "= false\r")),
-            off
-        );
-        assert_eq!(
-            Config::parse(&shipped.replace("= 12", "= 0").replace("= true", "= 0 # off")),
-            off
-        );
-        let special = Config::parse("[options]\nuncap = \"server\"\nstrings = \"false\"\nworkers = invalid\n");
-        assert_eq!(
-            special.uncap,
-            Loops {
-                server: true,
-                client: false
-            }
-        );
-        assert!(!special.strings);
-        assert_eq!(special.workers, Some(12));
+    #[ignore = "needs a copy of the game executable"]
+    fn patches_the_real_executable() {
+        let path = env::var_os("BG3_COPY").unwrap();
+        let path: Vec<u16> = path.encode_wide().chain([0]).collect();
+        // SAFETY: maps the file without running anything in it; only its own memory is changed.
+        unsafe {
+            let base = LoadLibraryExW(path.as_ptr(), ptr::null_mut(), DONT_RESOLVE_DLL_REFERENCES) as usize;
+            let build = image::identify(base).unwrap();
+            // The patterns must find the same addresses that are listed.
+            let locate = || {
+                let mut located = Build::locate(base, &locate::read(base).unwrap(), build.timestamp, build.image_size);
+                located.name = build.name;
+                located.stats.split = build.stats.split;
+                located.stats.memcmp = build.stats.memcmp;
+                located.stats.split_imports = build.stats.split_imports;
+                located
+            };
+            assert_eq!(locate(), *build);
+            let game = Game {
+                base,
+                build: Box::leak(Box::new(locate())),
+                config: Config {
+                    dlss_settings: true,
+                    ..Config::default()
+                },
+            };
+            let install = || {
+                // The imports are not resolved, so the entries still point at the names in the file.
+                files::install(&game).expect_err("an unknown entry stays as it is");
+                let kernel = GetModuleHandleA(c"kernel32.dll".as_ptr().cast());
+                for (rva, wanted) in build.imports.into_iter().zip(image::IMPORTS) {
+                    let entry = (base + rva) as *mut usize;
+                    let name = CStr::from_ptr((entry.read() + base + 2) as *const i8);
+                    assert_eq!(name, wanted);
+                    let real = GetProcAddress(kernel, wanted.as_ptr().cast()).unwrap() as usize;
+                    patch::replace(&[(entry as usize, &entry.read().to_le_bytes(), &real.to_le_bytes())]).unwrap();
+                }
+                for group in GROUPS {
+                    assert!((group.on)(&game.config), "{}", group.name);
+                    (group.install)(&game).unwrap_or_else(|error| panic!("{}: {error}", group.name));
+                    (group.install)(&game).expect_err(group.name);
+                }
+                let workers = (base + build.worker_limit + 1) as *const u8;
+                assert_eq!(workers.read(), 12);
+            };
+            #[cfg(feature = "debug-tools")]
+            hot::assert_reversible(base, build.image_size as usize, || {
+                install();
+                assert_eq!(locate(), *build, "a scan after the changes finds the same");
+            });
+            #[cfg(not(feature = "debug-tools"))]
+            install();
+        }
     }
 }

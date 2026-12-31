@@ -1,16 +1,16 @@
 //! A clock for code that asks for the time millions of times. Mods that change the game's speed hook the functions of
 //! Windows, which makes each call slow, so this reads what `GetTickCount64` reads.
 
-use core::ptr;
-
-/// `KUSER_SHARED_DATA`, at the same address in every process.
-const SHARED: usize = 0x7ffe_0000;
-/// `u32 TickCountMultiplier` and `u64 TickCountQuad` in it.
-const MULTIPLIER: usize = SHARED + 0x4;
-const TICKS: usize = SHARED + 0x320;
-
 /// Milliseconds since Windows started, in steps of about 16.
+#[cfg(not(miri))]
 pub(crate) fn now() -> u64 {
+    use core::ptr;
+    /// `KUSER_SHARED_DATA`, at the same address in every process.
+    const SHARED: usize = 0x7ffe_0000;
+    /// `u32 TickCountMultiplier` and `u64 TickCountQuad` in it.
+    const MULTIPLIER: usize = SHARED + 0x4;
+    const TICKS: usize = SHARED + 0x320;
+
     // SAFETY: always mapped and readable; both fields are aligned.
     let (ticks, multiplier) = unsafe {
         (
@@ -19,6 +19,13 @@ pub(crate) fn now() -> u64 {
         )
     };
     ticks.wrapping_mul(u64::from(multiplier)) >> 24
+}
+
+/// Miri knows neither fixed addresses nor `GetTickCount64`.
+#[cfg(miri)]
+pub(crate) fn now() -> u64 {
+    static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+    START.elapsed().as_secs().wrapping_add(1000).wrapping_mul(1000)
 }
 
 #[cfg(test)]

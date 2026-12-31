@@ -4,16 +4,16 @@
 //! A new pak can get the address of an old one, so this only answers while the game goes through its list of paks, which
 //! nothing can change meanwhile, and forgets everything when the list has changed.
 
-use core::{ffi::c_void, mem, slice};
+use core::{ffi::c_void, slice};
 use std::{
     cell::{Cell, RefCell},
     sync::atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
 use crate::{
+    Game,
     clock::now,
     folders,
-    game::Build,
     patch::{self, Redirect},
 };
 
@@ -91,8 +91,9 @@ impl Absent {
 }
 
 /// # Safety
-/// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
+/// `game` must be verified.
+pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
+    let Game { base, build, .. } = *game;
     let lookup = build.lookup;
     FIND_FILE_AT.store(base.wrapping_add(lookup.find_file), Ordering::Relaxed);
     FIND_NODE_AT.store(base.wrapping_add(lookup.find_node), Ordering::Relaxed);
@@ -123,7 +124,7 @@ pub(crate) fn changes() -> u64 {
 unsafe extern "system" fn lock_list(lock: *mut c_void) {
     let function = LOCK_LIST_AT.load(Ordering::Relaxed);
     // SAFETY: the game's own call.
-    unsafe { mem::transmute::<usize, LockList>(function)(lock) };
+    unsafe { function!(function => LockList)(lock) };
     // Nobody is going through the list now, and those who do later see the new number.
     CHANGES.fetch_add(1, Ordering::Release);
 }
@@ -132,7 +133,7 @@ unsafe extern "system" fn open_from_list(pak: usize, result: usize, path: usize,
     let function = OPEN_FILE_AT.load(Ordering::Relaxed);
     let before = WALKING.replace(true);
     // SAFETY: the game's own call.
-    let opened = unsafe { mem::transmute::<usize, OpenFile>(function)(pak, result, path, third, fourth) };
+    let opened = unsafe { function!(function => OpenFile)(pak, result, path, third, fourth) };
     WALKING.set(before);
     opened
 }
@@ -149,8 +150,8 @@ unsafe extern "system" fn find(index: *const Index, path: *const Path, in_root: 
     // SAFETY: the unmodified functions of the supported build.
     let (file, node) = unsafe {
         (
-            mem::transmute::<usize, FindFile>(FIND_FILE_AT.load(Ordering::Relaxed)),
-            mem::transmute::<usize, FindNode>(FIND_NODE_AT.load(Ordering::Relaxed)),
+            function!(FIND_FILE_AT.load(Ordering::Relaxed) => FindFile),
+            function!(FIND_NODE_AT.load(Ordering::Relaxed) => FindNode),
         )
     };
     if !WALKING.get() {

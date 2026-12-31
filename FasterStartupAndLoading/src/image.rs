@@ -1,19 +1,15 @@
-//! Changes to the loaded executable: import table entries and the worker limit.
+//! The loaded executable: which build it is, its import table, and its worker threads.
 
 use core::{ffi::CStr, mem, ptr};
 use std::time::Instant;
 
 use windows_sys::Win32::System::{
-    Diagnostics::Debug::{
-        FlushInstructionCache, IMAGE_DIRECTORY_ENTRY_IMPORT, IMAGE_DIRECTORY_ENTRY_TLS, IMAGE_NT_HEADERS64,
-    },
+    Diagnostics::Debug::{IMAGE_DIRECTORY_ENTRY_IMPORT, IMAGE_DIRECTORY_ENTRY_TLS, IMAGE_NT_HEADERS64},
     LibraryLoader::{FindResourceW, GetModuleHandleA, GetProcAddress, LoadResource, LockResource, SizeofResource},
-    Memory::{PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualProtect},
     SystemServices::{IMAGE_DOS_HEADER, IMAGE_IMPORT_DESCRIPTOR, IMAGE_TLS_DIRECTORY64},
-    Threading::GetCurrentProcess,
 };
 
-use crate::{game::Build, locate::Code};
+use crate::{Game, game::Build, hot, locate, patch};
 
 /// The oldest supported game version.
 const OLDEST: [u16; 4] = [4, 78, 54, 485];
@@ -69,7 +65,7 @@ pub(crate) enum Import {
 }
 
 /// The functions of `Import`, in that order.
-const IMPORTS: [&CStr; 10] = [
+pub(crate) const IMPORTS: [&CStr; 10] = [
     c"GetFileAttributesW",
     c"MapViewOfFile",
     c"UnmapViewOfFile",
@@ -107,7 +103,7 @@ pub(crate) unsafe fn identify(base: usize) -> Option<&'static Build> {
     // SAFETY: a mapped executable (caller).
     if let Some(found) = unsafe { version(base) }.filter(|found| *found < OLDEST) {
         let dotted = |parts: [u16; 4]| parts.map(|part| part.to_string()).join(".");
-        crate::log(format_args!(
+        crate::log::line(format_args!(
             "game version {} is older than {}, the oldest supported",
             dotted(found),
             dotted(OLDEST)
@@ -115,8 +111,8 @@ pub(crate) unsafe fn identify(base: usize) -> Option<&'static Build> {
     }
     let started = Instant::now();
     // SAFETY: as for this function.
-    let build = unsafe { Code::of(base).map(|code| Build::locate(base, &code, timestamp, image_size))? };
-    crate::log(format_args!(
+    let build = unsafe { locate::read(base).map(|code| Build::locate(base, &code, timestamp, image_size))? };
+    crate::log::line(format_args!(
         "unlisted game build ({timestamp:#x}, {image_size:#x}), searched in {} ms, not found: {}",
         started.elapsed().as_millis(),
         if build.missing.is_empty() {
@@ -210,7 +206,11 @@ pub(crate) unsafe fn thread_callback(base: usize, function: usize) -> Option<usi
         }
         (list..)
             .step_by(mem::size_of::<usize>())
-            .map(|entry| (entry, ptr::read(entry as *const usize)))
+            .map(|entry| {
+                let mut callback = ptr::read(entry as *const [u8; 8]);
+                hot::overlay(entry, &mut callback);
+                (entry, usize::from_le_bytes(callback))
+            })
             .take_while(|&(_, callback)| callback != 0)
             .find(|&(_, callback)| callback == base.wrapping_add(function))
             .and_then(|(entry, _)| entry.checked_sub(base))
@@ -220,157 +220,54 @@ pub(crate) unsafe fn thread_callback(base: usize, function: usize) -> Option<usi
 /// Raises or lowers the limit both worker pools share.
 ///
 /// # Safety
-/// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn set_workers(base: usize, build: &Build, count: u8) -> bool {
-    let Some(at) = base.checked_add(build.worker_limit) else {
-        return false;
-    };
-    let code = at as *mut [u8; WORKER_LIMIT_CODE.len()];
+/// `game` must be verified, and its code must not have started.
+pub(crate) unsafe fn set_workers(game: &Game) -> Result<(), patch::Error> {
     let mut patched = WORKER_LIMIT_CODE;
-    if let Some(operand) = patched.get_mut(1) {
+    if let (Some(operand), Some(count)) = (patched.get_mut(1), game.config.workers) {
         *operand = count;
     }
-    // SAFETY: inside the mapped code of the supported build (caller).
-    unsafe { ptr::read_unaligned(code) == WORKER_LIMIT_CODE && write(code, patched, PAGE_EXECUTE_READWRITE) }
+    let at = game.base.wrapping_add(game.build.worker_limit);
+    // SAFETY: the same instruction with another number.
+    unsafe { patch::replace(&[(at, &WORKER_LIMIT_CODE, &patched)]) }
 }
 
-/// Points an import at `replacement`. Fails if the entry is not the expected function of kernel32, for example because
-/// another mod already replaced it.
+/// Lets the first worker sleep as soon as it has nothing to do, like all others. The game lets it look for work without a
+/// pause for 500 us, on a core that loading needs.
 ///
 /// # Safety
-/// As [`set_workers`]; `replacement` must have the signature of the imported function.
-pub(crate) unsafe fn replace(base: usize, build: &Build, import: Import, replacement: usize) -> bool {
-    let (Some(name), Some(&rva @ 1..)) = (IMPORTS.get(import as usize), build.imports.get(import as usize)) else {
-        return false;
-    };
-    let Some(entry) = base.checked_add(rva) else {
-        return false;
-    };
-    let entry = entry as *mut usize;
-    // SAFETY: kernel32 is always loaded; the entry lies in the import table of the supported build (caller).
-    unsafe {
-        let kernel = GetModuleHandleA(c"kernel32.dll".as_ptr().cast());
-        let expected = GetProcAddress(kernel, name.as_ptr().cast()).map_or(0, |function| function as usize);
-        replace_pointer(entry as usize, expected, replacement)
-    }
+/// As [`set_workers`].
+pub(crate) unsafe fn stop_spinning(game: &Game) -> Result<(), patch::Error> {
+    /// `mov edx, 500`
+    const SPIN: [u8; 5] = [0xba, 0xf4, 0x01, 0, 0];
+    let at = game.base.wrapping_add(game.build.worker_spin);
+    // SAFETY: the same instruction with another number.
+    unsafe { patch::replace(&[(at, &SPIN, &[0xba, 0, 0, 0, 0])]) }
 }
 
-/// Replaces a pointer in the executable if it is `expected`.
+/// Points imports at replacements, all or none. Fails if an entry is not the expected function of kernel32, for example
+/// because another mod already replaced it.
 ///
 /// # Safety
-/// `at` must be a pointer inside the mapped executable.
-pub(crate) unsafe fn replace_pointer(at: usize, expected: usize, replacement: usize) -> bool {
-    let at = at as *mut usize;
-    // SAFETY: mapped memory (caller).
-    unsafe { ptr::read(at) == expected && write(at, replacement, PAGE_READWRITE) }
-}
-
-/// # Safety
-/// `at` must be mapped memory of the executable that no thread is using.
-unsafe fn write<T>(at: *mut T, value: T, access: u32) -> bool {
-    let size = mem::size_of::<T>();
-    let mut protection = 0;
-    // SAFETY: mapped memory (caller); the original protection is restored.
-    unsafe {
-        if VirtualProtect(at.cast(), size, access, &raw mut protection) == 0 {
-            return false;
-        }
-        ptr::write_unaligned(at, value);
-        VirtualProtect(at.cast(), size, protection, &raw mut protection);
-        FlushInstructionCache(GetCurrentProcess(), at.cast(), size);
+/// As [`set_workers`]; each replacement must have the signature of the imported function.
+pub(crate) unsafe fn replace(game: &Game, imports: &[(Import, usize)]) -> Result<(), patch::Error> {
+    // SAFETY: kernel32 is always loaded.
+    let kernel = unsafe { GetModuleHandleA(c"kernel32.dll".as_ptr().cast()) };
+    let mut entries = Vec::with_capacity(imports.len());
+    for &(import, replacement) in imports {
+        let rva = game.build.imports.get(import as usize).copied().unwrap_or(0);
+        let name = IMPORTS.get(import as usize).copied().unwrap_or(c"");
+        // SAFETY: as above.
+        let function = unsafe { GetProcAddress(kernel, name.as_ptr().cast()) };
+        let at = game.base.wrapping_add(rva);
+        let (Some(function), 1..) = (function, rva) else {
+            return Err(patch::Error::UnexpectedCode(at));
+        };
+        entries.push((at, (function as usize).to_le_bytes(), replacement.to_le_bytes()));
     }
-    true
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{env, os::windows::ffi::OsStrExt};
-    use windows_sys::Win32::System::LibraryLoader::{DONT_RESOLVE_DLL_REFERENCES, LoadLibraryExW};
-
-    /// Needs `BG3_COPY`: a copy of `bg3_dx11.exe` or `bg3.exe`. It is mapped, never run.
-    #[test]
-    #[ignore = "needs a copy of the game executable"]
-    fn patches_the_real_executable() {
-        let path = env::var_os("BG3_COPY").unwrap();
-        let path: Vec<u16> = path.encode_wide().chain([0]).collect();
-        // SAFETY: maps the file without running anything in it; only its own memory is changed.
-        unsafe {
-            let base = LoadLibraryExW(path.as_ptr(), ptr::null_mut(), DONT_RESOLVE_DLL_REFERENCES) as usize;
-            let build = identify(base).unwrap();
-            // The patterns must find the same addresses that are listed.
-            let code = Code::of(base).unwrap();
-            let mut located = Build::locate(base, &code, build.timestamp, build.image_size);
-            located.name = build.name;
-            located.stats.split = build.stats.split;
-            located.stats.memcmp = build.stats.memcmp;
-            located.stats.split_imports = build.stats.split_imports;
-            assert_eq!(located, *build);
-            // Install with those.
-            let build: &'static Build = Box::leak(Box::new(located));
-            crate::story::install(base, build).unwrap();
-            crate::story::install(base, build).unwrap_err();
-            let loops = crate::ticks::Loops {
-                server: true,
-                client: true,
-            };
-            crate::ticks::install(base, build, loops).unwrap();
-            crate::ticks::install(base, build, loops).unwrap_err();
-            for install in [
-                (|base, build| crate::lookup::install(base, build))
-                    as unsafe fn(usize, &'static Build) -> Result<(), crate::patch::Error>,
-                |base, build| crate::folders::install(base, build, true),
-                |base, build| crate::folders::install_loops(base, build),
-                |base, build| crate::index::install(base, build),
-                |base, build| crate::strings::install(base, build),
-                |base, build| crate::strings::install_release(base, build),
-                |base, build| crate::streaming::install(base, build, true, true),
-                |base, build| crate::nvidia::install(base, build),
-                |base, build| crate::scripts::install(base, build),
-                |base, build| crate::scripts::install_later(base, build),
-                |base, build| crate::honour::install(base, build),
-                |base, build| crate::stats::install(base, build),
-                |base, build| crate::stats::install_search(base, build),
-                |base, build| crate::stats::install_table(base, build),
-                |base, build| crate::nodes::install(base, build),
-                |base, build| crate::tables::install(base, build),
-                |base, build| crate::tables::install_passives(base, build),
-                |base, build| crate::tiles::install(base, build),
-                |base, build| crate::removal::install(base, build),
-                |base, build| crate::letters::install(base, build),
-                |base, build| crate::module::install(base, build, true),
-            ] {
-                install(base, build).unwrap();
-                install(base, build).unwrap_err();
-            }
-            assert!(crate::threads::install(base, build));
-            assert!(!crate::threads::install(base, build));
-            assert!(set_workers(base, build, 12));
-            assert_eq!(ptr::read((base + build.worker_limit + 1) as *const u8), 12);
-            assert!(!set_workers(base, build, 12), "only the original code is accepted");
-            let kernel = GetModuleHandleA(c"kernel32.dll".as_ptr().cast());
-            for (import, name) in [
-                (Import::GetFileAttributesW, c"GetFileAttributesW"),
-                (Import::MapViewOfFile, c"MapViewOfFile"),
-                (Import::UnmapViewOfFile, c"UnmapViewOfFile"),
-                (Import::CloseHandle, c"CloseHandle"),
-                (Import::CreateFileW, c"CreateFileW"),
-                (Import::CreateFileMappingW, c"CreateFileMappingW"),
-                (Import::ReadFile, c"ReadFile"),
-                (Import::DeleteFileW, c"DeleteFileW"),
-                (Import::MoveFileExW, c"MoveFileExW"),
-                (Import::CopyFileW, c"CopyFileW"),
-            ] {
-                let entry = (base + build.imports[import as usize]) as *mut usize;
-                // Not resolved, so the entry still points at the name in the file.
-                let named = ptr::read(entry) + base + 2;
-                assert_eq!(core::ffi::CStr::from_ptr(named as *const i8), name);
-                assert!(!replace(base, build, import, 1), "an unknown entry stays as it is");
-                let real = GetProcAddress(kernel, name.as_ptr().cast()).unwrap() as usize;
-                assert!(write(entry, real, PAGE_READWRITE));
-                assert!(replace(base, build, import, 1));
-                assert_eq!(ptr::read(entry), 1);
-            }
-        }
-    }
+    let places: Vec<(usize, &[u8], &[u8])> = entries
+        .iter()
+        .map(|(at, old, new)| (*at, old.as_slice(), new.as_slice()))
+        .collect();
+    // SAFETY: entries of the import table of the supported build (caller).
+    unsafe { patch::replace(&places) }
 }

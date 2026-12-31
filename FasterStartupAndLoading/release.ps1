@@ -1,6 +1,6 @@
 # Builds and packages reproducible zips in dist\:
 #   1. FasterStartupAndLoading-<version>.zip      (user release for Native Mod Loader, no source code)
-#   2. FasterStartupAndLoading-<version>-src.zip  (clean core source only, no internal docs/tools)
+#   2. FasterStartupAndLoading-<version>-src.zip  (source and all that build.ps1 and verify.ps1 need, no internal docs/tools)
 $ErrorActionPreference = 'Stop'
 & "$PSScriptRoot\build.ps1"
 
@@ -99,7 +99,7 @@ $userZip = "$dist\FasterStartupAndLoading-$version.zip"
 Write-ReproducibleZip -SourceDir $stage -DestinationZip $userZip
 Remove-Item $stage -Recurse -Force
 
-# --- 2. Clean core source archive (explicit allowlist only; excludes docs/, tools/, internal notes) ---
+# --- 2. Clean core source archive (explicit allowlist only; excludes docs/, internal tools and notes) ---
 $srcRootName = "FasterStartupAndLoading-$version"
 $srcStage = "$dist\stage-src"
 if (Test-Path $srcStage) { Remove-Item $srcStage -Recurse -Force }
@@ -111,8 +111,11 @@ $topFiles = @(
     'clippy.toml',
     'rustfmt.toml',
     '.gitignore',
+    'rust-toolchain.toml',
     'build.ps1',
+    'reload.ps1',
     'release.ps1',
+    'verify.ps1',
     'LICENSE'
 )
 foreach ($f in $topFiles) {
@@ -131,6 +134,15 @@ if (Test-Path "$PSScriptRoot\tests\*.rs") {
     New-Item "$srcStage\tests" -ItemType Directory -Force | Out-Null
     Copy-Item "$PSScriptRoot\tests\*.rs" "$srcStage\tests\"
 }
+
+foreach ($folder in 'core\src', 'core\tests', 'tools', 'verification\loom') {
+    New-Item "$srcStage\$folder" -ItemType Directory -Force | Out-Null
+}
+Copy-Item "$PSScriptRoot\core\Cargo.toml" "$srcStage\core\"
+Copy-Item "$PSScriptRoot\core\src\*.rs" "$srcStage\core\src\"
+Copy-Item "$PSScriptRoot\core\tests\*.rs" "$srcStage\core\tests\"
+Copy-Item "$PSScriptRoot\tools\check_architecture.py", "$PSScriptRoot\tools\add_core.py" "$srcStage\tools\"
+Copy-Item "$PSScriptRoot\verification\loom\*" "$srcStage\verification\loom\" -Include '*.rs', '*.toml', '*.lock'
 
 $srcZip = "$dist\FasterStartupAndLoading-$version-src.zip"
 Write-ReproducibleZip -SourceDir $srcStage -DestinationZip $srcZip -RootPrefix $srcRootName

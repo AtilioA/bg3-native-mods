@@ -19,14 +19,13 @@ use std::{
 use windows_sys::Win32::System::{
     Diagnostics::Debug::IMAGE_NT_HEADERS64,
     LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
-    Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc, VirtualProtect},
     SystemServices::{IMAGE_DOS_HEADER, IMAGE_EXPORT_DIRECTORY},
     Threading::GetCurrentThreadId,
 };
 use windows_sys::w;
 
 use crate::{
-    game::Build,
+    Game, hot,
     patch::{self, Redirect},
 };
 
@@ -68,7 +67,9 @@ const OTHERS: [u32; 18] = [
     0xf2c7_1d48,
 ];
 
-const JUMP_LEN: usize = 16;
+/// Why a debug build cannot replace this in a running game.
+pub(crate) const RESTART_ONLY: &str =
+    "dlss_settings: the driver's export table leads to this copy from the start of DLSS on";
 
 static GAME_START: AtomicUsize = AtomicUsize::new(0);
 static QUERY: AtomicUsize = AtomicUsize::new(0);
@@ -148,8 +149,9 @@ fn sessions() -> MutexGuard<'static, Sessions> {
 }
 
 /// # Safety
-/// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
+/// `game` must be verified.
+pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
+    let Game { base, build, .. } = *game;
     let (start_call, start_fn) = build.nvidia;
     GAME_START.store(base.wrapping_add(start_fn), Ordering::Relaxed);
     // SAFETY: same signature (caller for the rest).
@@ -169,9 +171,13 @@ unsafe extern "system" fn start(renderer: *mut c_void) -> u8 {
         // once more keeps the shared session valid until the game exits.
         unsafe {
             let module = LoadLibraryExW(w!("nvapi64.dll"), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) as usize;
-            if Export::replace(module, query as *const () as usize).is_some() {
+            // The first write of this group comes after `install` has returned.
+            hot::enter(Some(RESTART_ONLY));
+            let replaced = replace_export(module, query as *const () as usize);
+            hot::enter(None);
+            if replaced.is_some() {
                 let initialize = query(INITIALIZE);
-                if initialize != 0 && mem::transmute::<usize, Initialize>(initialize)() == 0 {
+                if initialize != 0 && function!(initialize => Initialize)() == 0 {
                     // `stopped` counts even if it was set before this.
                     sessions().owner = GetCurrentThreadId();
                 }
@@ -179,10 +185,10 @@ unsafe extern "system" fn start(renderer: *mut c_void) -> u8 {
         }
     }
     // SAFETY: the game's own call.
-    let result = unsafe { mem::transmute::<usize, Start>(GAME_START.load(Ordering::Relaxed))(renderer) };
+    let result = unsafe { function!(GAME_START.load(Ordering::Relaxed) => Start)(renderer) };
     let mut sessions = sessions();
     sessions.owner = 0;
-    crate::log(format_args!(
+    crate::log::line(format_args!(
         "dlss: started in {} ms, {} loads of the driver settings saved, {} sessions still share them",
         started.elapsed().as_millis(),
         sessions.saved,
@@ -191,92 +197,38 @@ unsafe extern "system" fn start(renderer: *mut c_void) -> u8 {
     result
 }
 
-/// An entry of an export table.
-struct Export {
-    entry: *mut u32,
-    #[cfg(test)]
-    original: u32,
-}
-
-impl Export {
-    /// Makes the export table of `nvapi64.dll` return `replacement`.
-    ///
-    /// # Safety
-    /// `module` must be a loaded library or 0; `replacement` must have the signature of `nvapi_QueryInterface`.
-    unsafe fn replace(module: usize, replacement: usize) -> Option<Self> {
-        if module == 0 {
-            return None;
-        }
-        // SAFETY: a loaded library has valid headers and tables.
-        unsafe {
-            let real = GetProcAddress(module as *mut c_void, c"nvapi_QueryInterface".as_ptr().cast())? as usize;
-            let offset = u32::try_from(real.checked_sub(module)?).ok()?;
-            let dos = ptr::read(module as *const IMAGE_DOS_HEADER);
-            let headers = module.checked_add(usize::try_from(dos.e_lfanew).ok()?)? as *const IMAGE_NT_HEADERS64;
-            let table = (*headers).OptionalHeader.DataDirectory.first()?.VirtualAddress;
-            let table = ptr::read(module.checked_add(table as usize)? as *const IMAGE_EXPORT_DIRECTORY);
-            let functions = module.checked_add(table.AddressOfFunctions as usize)? as *mut u32;
-            let entry = (0..table.NumberOfFunctions as usize)
-                .map(|index| functions.wrapping_add(index))
-                .find(|&entry| ptr::read(entry) == offset)?;
-            let export = Self {
-                entry,
-                #[cfg(test)]
-                original: offset,
-            };
-            QUERY.store(real, Ordering::Release);
-            let stub = allocate_above(module)?;
-            write_jump(stub, replacement);
-            let mut previous = 0;
-            VirtualProtect(stub as *const c_void, JUMP_LEN, PAGE_EXECUTE_READ, &raw mut previous);
-            (previous != 0 && export.write(u32::try_from(stub.checked_sub(module)?).ok()?)).then_some(export)
-        }
-    }
-
-    /// # Safety
-    /// The library must still be loaded.
-    unsafe fn write(&self, offset: u32) -> bool {
-        let mut protection = 0;
-        // SAFETY: an entry of a loaded library (caller); aligned, so other threads see the old or the new value.
-        unsafe {
-            if VirtualProtect(self.entry.cast(), 4, PAGE_READWRITE, &raw mut protection) == 0 {
-                return false;
-            }
-            ptr::write_volatile(self.entry, offset);
-            VirtualProtect(self.entry.cast(), 4, protection, &raw mut protection);
-        }
-        true
-    }
-}
-
-/// Memory an export table of `module` can point at: at most 4 GB above it.
-fn allocate_above(module: usize) -> Option<usize> {
-    (1..0xf000_usize).step_by(16).find_map(|step| {
-        let at = module.checked_add(step.checked_mul(0x1_0000)?)?;
-        // SAFETY: asks for new memory; null if the address is taken.
-        let memory = unsafe { VirtualAlloc(at as *const c_void, JUMP_LEN, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
-        (!memory.is_null()).then_some(memory as usize)
-    })
-}
-
-/// `mov rax, target; jmp rax`
+/// Makes the export table of `nvapi64.dll` return `replacement`. Returns the address of the entry, and its old value.
 ///
 /// # Safety
-/// `at` must be `JUMP_LEN` writable bytes.
-unsafe fn write_jump(at: usize, target: usize) {
-    let mut code = [0xcc_u8; JUMP_LEN];
-    let bytes = [0x48, 0xb8].into_iter().chain(target.to_le_bytes()).chain([0xff, 0xe0]);
-    for (to, byte) in code.iter_mut().zip(bytes) {
-        *to = byte;
+/// `module` must be a loaded library or 0; `replacement` must have the signature of `nvapi_QueryInterface`.
+unsafe fn replace_export(module: usize, replacement: usize) -> Option<(usize, u32)> {
+    if module == 0 {
+        return None;
     }
-    // SAFETY: writable (caller).
-    unsafe { ptr::write_unaligned(at as *mut [u8; JUMP_LEN], code) };
+    // SAFETY: a loaded library has valid headers and tables.
+    unsafe {
+        let real = GetProcAddress(module as *mut c_void, c"nvapi_QueryInterface".as_ptr().cast())? as usize;
+        let offset = u32::try_from(real.checked_sub(module)?).ok()?;
+        let dos = ptr::read(module as *const IMAGE_DOS_HEADER);
+        let headers = module.checked_add(usize::try_from(dos.e_lfanew).ok()?)? as *const IMAGE_NT_HEADERS64;
+        let table = (*headers).OptionalHeader.DataDirectory.first()?.VirtualAddress;
+        let table = ptr::read(module.checked_add(table as usize)? as *const IMAGE_EXPORT_DIRECTORY);
+        let functions = module.checked_add(table.AddressOfFunctions as usize)? as *const u32;
+        let entry = (0..table.NumberOfFunctions as usize)
+            .map(|index| functions.wrapping_add(index))
+            .find(|&entry| ptr::read(entry) == offset)? as usize;
+        QUERY.store(real, Ordering::Release);
+        let jump = patch::jump_above(module, replacement)?;
+        let new = u32::try_from(jump.checked_sub(module)?).ok()?;
+        patch::replace(&[(entry, &offset.to_le_bytes(), &new.to_le_bytes())]).ok()?;
+        Some((entry, offset))
+    }
 }
 
 /// Replaces `nvapi_QueryInterface`.
 unsafe extern "system" fn query(id: u32) -> usize {
     // SAFETY: the driver's own function.
-    let real = unsafe { mem::transmute::<usize, Query>(QUERY.load(Ordering::Acquire))(id) };
+    let real = unsafe { function!(QUERY.load(Ordering::Acquire) => Query)(id) };
     if real == 0 || IN_DRIVER.get() {
         return real;
     }
@@ -318,9 +270,9 @@ fn stop_sharing(id: u32) {
     for (user, own) in &mut sessions.users {
         // SAFETY: the driver's own function, for a session that asked for this and is not destroyed. `load` stored it
         // before it shared anything.
-        *own = driver(|| unsafe { mem::transmute::<usize, Session>(load)(*user) }) == 0;
+        *own = driver(|| unsafe { function!(load => Session)(*user) }) == 0;
     }
-    crate::log(format_args!(
+    crate::log::line(format_args!(
         "dlss: function {id:x} is not known, {} sessions loaded their own settings",
         sessions.users.iter().filter(|user| user.1).count()
     ));
@@ -339,9 +291,8 @@ unsafe extern "system" fn read<const N: usize>(
 ) -> i32 {
     let real = REAL_READS.get(N).map_or(0, |real| real.load(Ordering::Acquire));
     // SAFETY: the driver's own function, with the caller's arguments; `query` stored it before it returned this one.
-    let call = |session| unsafe {
-        mem::transmute::<usize, Read>(real)(session, second, third, fourth, fifth, sixth, seventh, eighth)
-    };
+    let call =
+        |session| unsafe { function!(real => Read)(session, second, third, fourth, fifth, sixth, seventh, eighth) };
     if IN_DRIVER.get() {
         return call(session);
     }
@@ -366,7 +317,7 @@ unsafe extern "system" fn read<const N: usize>(
 /// Replaces `NvAPI_DRS_LoadSettings`.
 unsafe extern "system" fn load(session: usize) -> i32 {
     // SAFETY: the driver's own function.
-    let call = || unsafe { mem::transmute::<usize, Session>(REAL_LOAD.load(Ordering::Acquire))(session) };
+    let call = || unsafe { function!(REAL_LOAD.load(Ordering::Acquire) => Session)(session) };
     if IN_DRIVER.get() {
         return call();
     }
@@ -387,7 +338,7 @@ unsafe extern "system" fn load(session: usize) -> i32 {
 /// Replaces `NvAPI_DRS_DestroySession`. The session the others use stays until the game exits.
 unsafe extern "system" fn destroy(session: usize) -> i32 {
     // SAFETY: the driver's own function.
-    let call = || unsafe { mem::transmute::<usize, Session>(REAL_DESTROY.load(Ordering::Acquire))(session) };
+    let call = || unsafe { function!(REAL_DESTROY.load(Ordering::Acquire) => Session)(session) };
     if IN_DRIVER.get() {
         return call();
     }
@@ -441,10 +392,11 @@ mod tests {
             }
             let find = || GetProcAddress(module, c"nvapi_QueryInterface".as_ptr().cast()).unwrap() as usize;
             let real = find();
-            let export = Export::replace(module as usize, ours as *const () as usize).unwrap();
+            let (entry, original) = replace_export(module as usize, ours as *const () as usize).unwrap();
+            let new = (entry as *const [u8; 4]).read();
             assert_ne!(find(), real);
-            assert_eq!(mem::transmute::<usize, Query>(find())(41), 42);
-            assert!(export.write(export.original));
+            assert_eq!(function!(find() => Query)(41), 42);
+            patch::replace(&[(entry, &new, &original.to_le_bytes())]).unwrap();
             assert_eq!(find(), real);
         }
     }

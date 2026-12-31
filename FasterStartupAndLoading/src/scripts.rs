@@ -6,9 +6,9 @@ use std::{
 };
 
 use crate::{
-    game::Build,
+    Game,
     patch::{self, Splice},
-    state::{client_state, server_works},
+    state::{client_state, fast_travel_waiting, server_works},
 };
 
 /// `mov [rsp+10h], rsi`, first instruction of garbage collection (`void (State*, u8 what, i32 steps)`).
@@ -45,8 +45,9 @@ static FIRST_SKIP: OnceLock<()> = OnceLock::new();
 /// keeps to the normal rate.
 ///
 /// # Safety
-/// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
+/// `game` must be verified.
+pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
+    let Game { base, build, .. } = *game;
     // `push rcx; push rdx; push r8; sub rsp, 20h`: keeps the arguments and aligns the stack.
     let mut code = vec![0x51, 0x52, 0x41, 0x50, 0x48, 0x83, 0xec, 0x20];
     patch::call(&mut code, too_early as *const () as usize);
@@ -66,13 +67,13 @@ pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Er
 }
 
 extern "system" fn too_early(state: usize, what: u8) -> bool {
-    if what != STEPS || !server_works(client_state()) {
+    if what != STEPS || !(server_works(client_state()) || fast_travel_waiting()) {
         return false;
     }
     let mut collected = COLLECTED.lock().unwrap_or_else(PoisonError::into_inner);
     let early = !due(&mut collected, state, Instant::now());
     if early && FIRST_SKIP.set(()).is_ok() {
-        crate::log(format_args!("script_cleanup: at the normal rate"));
+        crate::log::line(format_args!("script_cleanup: at the normal rate"));
     }
     early
 }
@@ -96,8 +97,9 @@ fn due(collected: &mut Vec<(usize, Instant)>, state: usize, now: Instant) -> boo
 /// for later: the game also collects garbage in every tick.
 ///
 /// # Safety
-/// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install_later(base: usize, build: &Build) -> Result<(), patch::Error> {
+/// `game` must be verified.
+pub(crate) unsafe fn install_later(game: &Game) -> Result<(), patch::Error> {
+    let Game { base, build, .. } = *game;
     // `push rcx; sub rsp, 20h`: keeps the argument and aligns the stack.
     let mut code = vec![0x51, 0x48, 0x83, 0xec, 0x20];
     patch::call(&mut code, later as *const () as usize);
@@ -117,7 +119,7 @@ pub(crate) unsafe fn install_later(base: usize, build: &Build) -> Result<(), pat
 /// # Safety
 /// `state` must be a Lua state of the game, on the thread that uses it.
 unsafe extern "system" fn later(state: usize) -> bool {
-    if !server_works(client_state()) {
+    if !(server_works(client_state()) || fast_travel_waiting()) {
         return false;
     }
     // SAFETY: the state is valid and only this thread uses it (caller).

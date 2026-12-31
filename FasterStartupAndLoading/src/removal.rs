@@ -7,7 +7,7 @@ use core::{
 };
 
 use crate::{
-    game::Build,
+    Game,
     patch::{self, Splice},
 };
 
@@ -55,8 +55,9 @@ fn guess(all: &[usize], template: usize, last: usize) -> Option<usize> {
 }
 
 /// # Safety
-/// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
+/// `game` must be verified.
+pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
+    let Game { base, build, .. } = *game;
     // `push r9; sub rsp, 28h; mov rcx, r9; mov rdx, rsi`: keeps the list and aligns the stack.
     let mut code = vec![0x41, 0x51, 0x48, 0x83, 0xec, 0x28, 0x4c, 0x89, 0xc9, 0x48, 0x89, 0xf2];
     patch::call(&mut code, start_of_search as *const () as usize);

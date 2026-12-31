@@ -4,7 +4,7 @@
 use core::{ffi::c_void, slice};
 
 use crate::{
-    game::Build,
+    Game,
     patch::{self, Redirect, Splice},
 };
 
@@ -71,7 +71,8 @@ const MORE_ROWS: [u8; 5] = [0xba, 1, 0, 1, 0]; // 65537, a prime
 /// The game's text: up to 15 bytes in place, more behind a pointer.
 #[repr(C)]
 struct Text {
-    place: [u8; 16],
+    /// The first one, or the text itself.
+    place: [*const u8; 2],
     length: u32,
     capacity: u32,
 }
@@ -81,10 +82,9 @@ impl Text {
     /// A text of the game.
     unsafe fn bytes(&self) -> &[u8] {
         let start = if self.capacity < 16 {
-            self.place.as_ptr()
+            self.place.as_ptr().cast()
         } else {
-            // SAFETY: then it starts with a pointer.
-            unsafe { self.place.as_ptr().cast::<*const u8>().read_unaligned() }
+            self.place[0]
         };
         // SAFETY: that many bytes belong to the text (caller).
         unsafe { slice::from_raw_parts(start, self.length as usize) }
@@ -100,7 +100,8 @@ struct List {
 
 /// # Safety
 /// As [`install`].
-pub(crate) unsafe fn install_search(base: usize, build: &Build) -> Result<(), patch::Error> {
+pub(crate) unsafe fn install_search(game: &Game) -> Result<(), patch::Error> {
+    let Game { base, build, .. } = *game;
     let stats = build.stats;
     let splice = |at: usize, expected: &'static [u8], skip: &[u8]| Splice {
         at: base.wrapping_add(at),
@@ -124,7 +125,8 @@ pub(crate) unsafe fn install_search(base: usize, build: &Build) -> Result<(), pa
 
 /// # Safety
 /// As [`install`].
-pub(crate) unsafe fn install_table(base: usize, build: &Build) -> Result<(), patch::Error> {
+pub(crate) unsafe fn install_table(game: &Game) -> Result<(), patch::Error> {
+    let Game { base, build, .. } = *game;
     // SAFETY: the same instruction with another number.
     unsafe {
         patch::splice(&[Splice {
@@ -156,8 +158,9 @@ unsafe extern "system" fn find(found: *mut *const Text, list: *const List, wante
 }
 
 /// # Safety
-/// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
+/// `game` must be verified.
+pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
+    let Game { base, build, .. } = *game;
     let stats = build.stats;
     // SAFETY: same signature (caller for the rest).
     unsafe {
@@ -182,11 +185,12 @@ unsafe extern "system" fn clear(slots: *mut c_void, _value: i32, size: usize) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::{hint, mem, ptr};
+    use crate::game::Build;
+    use core::{hint, ptr};
     use std::{env, ffi::CStr, fs, os::windows::ffi::OsStrExt, time::Instant};
     use windows_sys::Win32::System::{
         LibraryLoader::{DONT_RESOLVE_DLL_REFERENCES, GetProcAddress, LoadLibraryA, LoadLibraryExW},
-        Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualAlloc, VirtualProtect},
+        Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc},
     };
 
     /// `void (Line*, const char* text, const char* single, ..., const char* separators)`, separators at `[rsp+38h]`.
@@ -203,12 +207,10 @@ mod tests {
             let entry = base
                 .wrapping_add(thunk)
                 .wrapping_add(6)
-                .strict_add_signed(offset as isize) as *mut usize;
+                .strict_add_signed(offset as isize);
             let module = LoadLibraryA(c"VCRUNTIME140.dll".as_ptr().cast());
             let function = GetProcAddress(module, name.as_ptr().cast()).unwrap() as usize;
-            let mut old = 0;
-            assert_ne!(VirtualProtect(entry.cast(), 8, PAGE_READWRITE, &raw mut old), 0);
-            ptr::write(entry, function);
+            patch::replace(&[(entry, &ptr::read(entry as *const [u8; 8]), &function.to_le_bytes())]).unwrap();
         }
     }
 
@@ -234,6 +236,7 @@ mod tests {
 
     /// The skip code, followed by the game's own loop.
     #[test]
+    #[cfg_attr(miri, ignore = "runs machine code")]
     fn search_finds_the_first_match() {
         // `push rbx; push rdi; mov rax, rcx; mov ecx, edx; mov rdx, rax; mov ebx, r8d; xor edi, edi`
         let mut code = vec![
@@ -247,7 +250,7 @@ mod tests {
         unsafe {
             let page = VirtualAlloc(ptr::null(), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
             ptr::copy_nonoverlapping(code.as_ptr(), page.cast(), code.len());
-            let find = mem::transmute::<*mut c_void, unsafe extern "system" fn(*const u32, u32, u32) -> u32>(page);
+            let find = function!(page as usize => unsafe extern "system" fn(*const u32, u32, u32) -> u32);
             for length in 1..70_u32 {
                 // Every value twice, so that only the first one counts.
                 let list: Vec<u32> = (0..length).map(|index| index / 2 + 5).collect();
@@ -262,6 +265,7 @@ mod tests {
 
     /// The skip code, followed by a loop that compares the first 8 bytes instead of calling the game.
     #[test]
+    #[cfg_attr(miri, ignore = "runs machine code")]
     fn text_search_finds_the_first_match() {
         type Find = unsafe extern "system" fn(*const [u32; 4], *const [u32; 4], *const [u32; 4]) -> *const [u32; 4];
         // `push rsi; push r15; push rbp; mov rsi, rcx; mov r15, rdx; lea rbp, [r8+31h]`
@@ -278,7 +282,7 @@ mod tests {
         unsafe {
             let page = VirtualAlloc(ptr::null(), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
             ptr::copy_nonoverlapping(code.as_ptr(), page.cast(), code.len());
-            let find = mem::transmute::<*mut c_void, Find>(page);
+            let find = function!(page as usize => Find);
             for length in 1..40_u32 {
                 // Entries with the same first number and another second one, and every entry twice. Other fields equal
                 // the first number of other entries.
@@ -316,11 +320,12 @@ mod tests {
         .map(Into::into)
         .collect();
         let text = |word: &String| {
-            let mut place = [0; 16];
+            let mut place = [word.as_ptr(), ptr::null()];
             if word.len() < 16 {
-                place[..word.len()].copy_from_slice(word.as_bytes());
-            } else {
-                place[..8].copy_from_slice(&(word.as_ptr() as usize).to_le_bytes());
+                let mut bytes = [0; 16];
+                bytes[..word.len()].copy_from_slice(word.as_bytes());
+                let (parts, _) = bytes.as_chunks::<8>();
+                place = [parts[0], parts[1]].map(|part| ptr::without_provenance(usize::from_le_bytes(part)));
             }
             let length = u32::try_from(word.len()).unwrap();
             let capacity = length.max(15);
@@ -335,7 +340,7 @@ mod tests {
         unsafe {
             let (base, build) = map();
             import(base, build.stats.memcmp, c"memcmp");
-            let game: Find = mem::transmute(base + build.stats.plain_search.1);
+            let game = function!(base + build.stats.plain_search.1 => Find);
             for length in 0..=words.len() {
                 let first = if length == 0 { ptr::null() } else { texts.as_ptr() };
                 let size = u32::try_from(length).unwrap();
@@ -383,12 +388,10 @@ mod tests {
             for (entry, library, name) in imports(build) {
                 let module = LoadLibraryA(library.as_ptr().cast());
                 let function = GetProcAddress(module, name.as_ptr().cast()).unwrap() as usize;
-                let entry = (base + entry) as *mut usize;
-                let mut old = 0;
-                assert_ne!(VirtualProtect(entry.cast(), 8, PAGE_READWRITE, &raw mut old), 0);
-                ptr::write(entry, function);
+                let entry = base + entry;
+                patch::replace(&[(entry, &ptr::read(entry as *const [u8; 8]), &function.to_le_bytes())]).unwrap();
             }
-            let split: Split = mem::transmute(base + build.stats.split);
+            let split = function!(base + build.stats.split => Split);
             let run = |line: &[u8], single: &CStr, separators: *const u8, fill: u8| {
                 let mut out = vec![fill; SIZE];
                 split(
@@ -426,7 +429,8 @@ mod tests {
                 })
                 .collect();
             let old = time();
-            install(base, build).unwrap();
+            let config = crate::config::Config::default();
+            install(&Game { base, build, config }).unwrap();
             let new = time();
             let mut most = 0;
             for ((single, separators), before) in cases.iter().zip(before) {

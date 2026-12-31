@@ -1,8 +1,10 @@
 //! To compare paths, the game makes every letter lower case with a search in a table of 1,414 letters. Of the ASCII
 //! characters, only A to Z are in it.
 
+use mod_core::rel32::with_target;
+
 use crate::{
-    game::Build,
+    Game,
     patch::{self, Splice},
 };
 
@@ -21,12 +23,13 @@ const ASCII: [u8; 19] = [
 ];
 
 /// # Safety
-/// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
+/// `game` must be verified.
+pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
+    let Game { base, build, .. } = *game;
     let (lower, decode) = build.letters;
     let mut code = ASCII.to_vec();
     code.extend([0x48, 0x83, 0xec, 0x28]);
-    let expected = patch::with_target(START, base.wrapping_add(lower), base.wrapping_add(decode));
+    let expected = with_target(START, base.wrapping_add(lower), base.wrapping_add(decode));
     patch::call(&mut code, base.wrapping_add(decode));
     // SAFETY: either the same result as the function, or its first instructions.
     unsafe {
@@ -41,17 +44,18 @@ pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Er
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::{ffi::c_void, mem, ptr};
+    use core::ptr;
     use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc};
 
     #[test]
+    #[cfg_attr(miri, ignore = "runs machine code")]
     fn lowers_ascii_and_leaves_the_rest() {
         // SAFETY: our own code in our own page. `mov eax, -1; ret` stands for the rest of the function.
         unsafe {
             let page = VirtualAlloc(ptr::null(), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
             let code = [&ASCII[..], &[0xb8, 0xff, 0xff, 0xff, 0xff, 0xc3]].concat();
             ptr::copy_nonoverlapping(code.as_ptr(), page.cast(), code.len());
-            let lower = mem::transmute::<*mut c_void, unsafe extern "system" fn(*const u8) -> u32>(page);
+            let lower = function!(page as usize => unsafe extern "system" fn(*const u8) -> u32);
             for byte in 0..=u8::MAX {
                 let expected = if byte.is_ascii() {
                     byte.to_ascii_lowercase().into()

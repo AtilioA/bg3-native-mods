@@ -9,7 +9,7 @@
 //!
 //! Where the game itself goes through the list, `install_loops` gives it a list with only these paks.
 
-use core::{cmp, ffi::c_void, mem, ops, ptr, slice};
+use core::{cmp, ffi::c_void, ops, ptr, slice};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -19,9 +19,10 @@ use std::{
     },
 };
 
+use mod_core::paths::mod_folder;
+
 use crate::{
-    game::{self, Build},
-    lookup,
+    Game, game, lookup,
     patch::{self, Redirect, Splice},
 };
 
@@ -47,7 +48,8 @@ type Lock = unsafe extern "system" fn(*mut c_void);
 /// The game's text: up to 15 bytes in place, more behind a pointer.
 #[repr(C)]
 struct Text {
-    place: [u8; 16],
+    /// The first one, or the text itself.
+    place: [*const u8; 2],
     length: u32,
     capacity: u32,
 }
@@ -184,10 +186,9 @@ impl Text {
     /// A text of the game.
     unsafe fn bytes(&self) -> &[u8] {
         let start = if self.capacity < 16 {
-            self.place.as_ptr()
+            self.place.as_ptr().cast()
         } else {
-            // SAFETY: then it starts with a pointer.
-            unsafe { self.place.as_ptr().cast::<*const u8>().read_unaligned() }
+            self.place[0]
         };
         if start.is_null() {
             return &[];
@@ -244,21 +245,6 @@ impl Manager {
     }
 }
 
-/// The part of a path that decides: two folders after the start, such as `Public/<Mod>`, or three in `Generated`. If
-/// the path is shorter, nothing is gained.
-fn folder<'a>(path: &'a [u8], roots: &[Box<[u8]>]) -> Option<&'a [u8]> {
-    let inside = roots.iter().find_map(|root| {
-        let start = root.len();
-        (path.starts_with(root) && path.get(start) == Some(&b'/')).then_some(start)
-    })?;
-    let rest = path.get(inside.checked_add(1)?..)?;
-    let skipped = usize::from(rest.starts_with(b"Generated/"));
-    let mut slashes = rest.iter().enumerate().filter(|&(_, &c)| c == b'/').map(|(at, _)| at);
-    slashes.nth(skipped)?;
-    let end = slashes.next().unwrap_or(rest.len());
-    path.get(..inside.checked_add(1)?.checked_add(end)?)
-}
-
 /// The paks that may have the path. `None`: ask all.
 ///
 /// # Safety
@@ -286,7 +272,7 @@ unsafe fn owners(manager: *const Manager, path: &[u8], changes: u64, trees: Tree
         drop(new);
         known = KNOWN.read().unwrap_or_else(PoisonError::into_inner);
     }
-    let folder = folder(path, &known.roots)?;
+    let folder = mod_folder(path, &known.roots)?;
     let found = known.folders.get(folder).map(Arc::clone);
     let contents = match known.roots.first() {
         Some(root) if found.is_none() && CONTENTS.load(Ordering::Relaxed) => {
@@ -511,8 +497,8 @@ fn trees() -> Trees {
     // SAFETY: functions of the supported build.
     unsafe {
         Trees {
-            find: mem::transmute::<usize, FindNode>(address(lookup.find_node)),
-            hash: mem::transmute::<usize, Hash>(address(folders.hash)),
+            find: function!(address(lookup.find_node) => FindNode),
+            hash: function!(address(folders.hash) => Hash),
         }
     }
 }
@@ -549,13 +535,13 @@ unsafe fn first(path: &[u8], ask: impl Fn(*const Index) -> Option<bool>) -> bool
     unsafe {
         let manager = manager();
         let lock = (&raw const (*manager).lock).cast_mut().cast::<c_void>();
-        mem::transmute::<usize, Lock>(address(folders.lock))(lock);
+        function!(address(folders.lock) => Lock)(lock);
         let answer = match owners(manager, path, lookup::changes(), trees()) {
             Some(owners) => owners.ordered.iter().find_map(|&index| ask(index as *const Index)),
             None => (*manager).indexes().find_map(&ask),
         };
         let unlock = ptr::read(address(folders.unlock) as *const usize);
-        mem::transmute::<usize, Lock>(unlock)(lock);
+        function!(unlock => Lock)(lock);
         answer.unwrap_or(false)
     }
 }
@@ -565,7 +551,7 @@ unsafe extern "system" fn has_file(path: *const Text) -> u8 {
     // SAFETY: the game's own arguments and functions.
     unsafe {
         let text = (*path).bytes();
-        let find = mem::transmute::<usize, FindFile>(address(addrs().1.find_file));
+        let find = function!(address(addrs().1.find_file) => FindFile);
         let Some(path) = Path::new(text) else { return 0 };
         first(text, |index| {
             let entry = find(index, &raw const path, 1, 0);
@@ -579,7 +565,7 @@ unsafe extern "system" fn has_file(path: *const Text) -> u8 {
 unsafe extern "system" fn has_folder(path: *const Text) -> u8 {
     // SAFETY: as above.
     unsafe {
-        let has = mem::transmute::<usize, HasFolder>(address(addrs().0.has_folder));
+        let has = function!(address(addrs().0.has_folder) => HasFolder);
         first((*path).bytes(), |index| (has(index, path) != 0).then_some(true)).into()
     }
 }
@@ -591,7 +577,7 @@ unsafe fn list(original: usize, index: *const Index, path: *const Text, more: [u
     unsafe {
         if !lacks_text(index, (*path).bytes()) {
             let [a, b, c] = more;
-            mem::transmute::<usize, List>(address(original))(index, path, a, b, c);
+            function!(address(original) => List)(index, path, a, b, c);
         }
     }
 }
@@ -612,7 +598,7 @@ unsafe extern "system" fn pak_has_file(pak: *const Pak, path: *const Path) -> u8
         if lacks((*pak).index, path) {
             return 0;
         }
-        mem::transmute::<usize, HasFile>(address(addrs().0.in_pak.1))(pak, path)
+        function!(address(addrs().0.in_pak.1) => HasFile)(pak, path)
     }
 }
 
@@ -685,7 +671,8 @@ fn loop_start(at: &Loop, path: &[u8], function: usize) -> Vec<u8> {
 ///
 /// # Safety
 /// As [`install`].
-pub(crate) unsafe fn install_loops(base: usize, build: &Build) -> Result<(), patch::Error> {
+pub(crate) unsafe fn install_loops(game: &Game) -> Result<(), patch::Error> {
+    let Game { base, build, .. } = *game;
     let places: Vec<Splice<'_>> = LOOPS
         .iter()
         .zip(build.pak_loops)
@@ -703,9 +690,10 @@ pub(crate) unsafe fn install_loops(base: usize, build: &Build) -> Result<(), pat
 /// Needs `lookup`, which counts changes of the list.
 ///
 /// # Safety
-/// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, build: &'static Build, contents: bool) -> Result<(), patch::Error> {
-    CONTENTS.store(contents, Ordering::Relaxed);
+/// `game` must be verified.
+pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
+    let Game { base, build, .. } = *game;
+    CONTENTS.store(game.config.pak_contents, Ordering::Relaxed);
     BASE.store(base, Ordering::Relaxed);
     let folders = &build.folders;
     let _ = ADDRS.set((folders, &build.lookup));
@@ -744,6 +732,7 @@ pub(crate) unsafe fn install(base: usize, build: &'static Build, contents: bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::mem;
     use std::cell::Cell;
     use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc};
 
@@ -760,10 +749,8 @@ mod tests {
     }
 
     fn text(value: &str) -> Text {
-        let mut place = [0; 16];
-        place[..8].copy_from_slice(&(value.as_ptr() as usize).to_le_bytes());
         Text {
-            place,
+            place: [value.as_ptr(), ptr::null()],
             length: value.len().try_into().unwrap(),
             capacity: 16,
         }
@@ -870,25 +857,7 @@ mod tests {
     }
 
     #[test]
-    fn cuts_paths_after_the_mod() {
-        let roots = [Box::from(ROOT.as_bytes())];
-        let cut = |path: &'static str| {
-            let path = format!("{ROOT}{path}");
-            folder(path.as_bytes(), &roots).map(|found| String::from_utf8_lossy(&found[ROOT.len()..]).into_owned())
-        };
-        assert_eq!(cut("/Public/A/Races/Races.lsx").as_deref(), Some("/Public/A"));
-        assert_eq!(cut("/Public/A/").as_deref(), Some("/Public/A"));
-        assert_eq!(cut("/Public/A").as_deref(), Some("/Public/A"));
-        assert_eq!(cut("/Generated/Public/A/x").as_deref(), Some("/Generated/Public/A"));
-        assert_eq!(cut("/Generated/Public"), None);
-        assert_eq!(cut("/Public"), None);
-        assert_eq!(cut("/"), None);
-        assert_eq!(cut(""), None);
-        assert_eq!(cut("2/Public/A/x"), None, "another folder that starts alike");
-        assert_eq!(folder(b"Public/A/x", &roots), None);
-    }
-
-    #[test]
+    #[cfg_attr(miri, ignore = "runs machine code")]
     fn loops_start_with_the_given_paks() {
         static LIST: [usize; 2] = [0x1111, 0x2222];
         unsafe extern "system" fn given(path: *const Text) -> *const [usize; 2] {
@@ -918,10 +887,8 @@ mod tests {
             unsafe {
                 let page = VirtualAlloc(ptr::null(), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
                 ptr::copy_nonoverlapping(code.as_ptr(), page.cast(), code.len());
-                let sum = mem::transmute::<
-                    *mut c_void,
-                    unsafe extern "system" fn(*const Manager, *const Manager) -> usize,
-                >(page);
+                let sum =
+                    function!(page as usize => unsafe extern "system" fn(*const Manager, *const Manager) -> usize);
                 assert_eq!(sum(&raw const manager, &raw const manager), 0x3333);
                 assert_eq!(sum(ptr::null(), &raw const manager), 0x4000 + 0x4000 + 3 * 8);
             }

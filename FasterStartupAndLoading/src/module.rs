@@ -33,8 +33,13 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
 };
 
+use mod_core::{
+    rel32::with_target,
+    steps::{Progress, STEP_BANKS},
+};
+
 use crate::{
-    game::{self, Build},
+    Game, game,
     patch::{self, Redirect, Splice},
 };
 
@@ -56,11 +61,6 @@ const MODS: usize = 0x158;
 const BANK_JOB_CODE: [u8; 9] = [0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8b, 0xd9];
 /// The other jobs: `add rcx, 18h; jmp`, before the 4 bytes that say where to.
 const OTHER_JOB_CODE: [u8; 5] = [0x48, 0x83, 0xc1, 0x18, 0xe9];
-
-const STEP_LOCALIZATION: i32 = 0;
-const STEP_BANKS: i32 = 1;
-const STEP_STATS: i32 = 2;
-const STEP_AFTER: i32 = 3;
 
 /// `(job data or manager, ...)`; nothing here looks at the arguments.
 type Function = unsafe extern "system" fn(usize, usize, usize) -> usize;
@@ -92,102 +92,6 @@ struct Inside {
     other: bool,
 }
 
-/// Jobs queued and finished, since the game started: it can load a module more than once.
-#[derive(Clone, Copy, Default)]
-struct Jobs {
-    queued: usize,
-    done: usize,
-}
-
-impl Jobs {
-    const fn new() -> Self {
-        Self { queued: 0, done: 0 }
-    }
-
-    const fn all_done(self) -> bool {
-        self.done >= self.queued
-    }
-}
-
-struct Progress {
-    localization: Jobs,
-    sound: Jobs,
-    banks: Jobs,
-    /// Those of them in `SLOW`.
-    slow: Jobs,
-    /// Banks to load, the next one last.
-    waiting: Vec<usize>,
-    /// `done` counts the times the tags were loaded.
-    tags: Jobs,
-    /// Content and templates.
-    other: Jobs,
-    /// `done` counts started ones.
-    stats: Jobs,
-    /// How many of the three jobs of step 2 a worker has taken.
-    taken: usize,
-    /// Voices read early and not asked for yet.
-    voices: bool,
-    /// The same for icon atlases.
-    atlases: bool,
-    order: usize,
-}
-
-impl Progress {
-    const fn new() -> Self {
-        Self {
-            localization: Jobs::new(),
-            sound: Jobs::new(),
-            banks: Jobs::new(),
-            slow: Jobs::new(),
-            waiting: Vec::new(),
-            tags: Jobs::new(),
-            other: Jobs::new(),
-            stats: Jobs::new(),
-            taken: 0,
-            voices: false,
-            atlases: false,
-            order: 0,
-        }
-    }
-
-    /// Whether all banks but the slow ones are loaded.
-    const fn formula_banks_done(&self) -> bool {
-        self.banks.done.wrapping_sub(self.slow.done) >= self.banks.queued.wrapping_sub(self.slow.queued)
-    }
-
-    /// The step to run now instead of `step`, or `None` to wait. `jobs`: how many are not done yet.
-    ///
-    /// Each step sets the next number when it starts, so what follows the two swapped steps is corrected here as well.
-    fn next(&mut self, step: i32, jobs: u32) -> Option<i32> {
-        match (self.order, step) {
-            (0, STEP_BANKS) => {
-                self.order = 1;
-                self.other.queued = self.other.queued.wrapping_add(2);
-                self.stats.queued = self.stats.queued.wrapping_add(1);
-                self.taken = 0;
-                self.tags.queued = self.tags.queued.wrapping_add(1);
-                Some(STEP_STATS)
-            }
-            (1, STEP_AFTER) if self.taken >= 3 && self.sound.all_done() => {
-                self.order = 2;
-                Some(STEP_BANKS)
-            }
-            (2, STEP_STATS) if jobs == 0 => {
-                self.order = 0;
-                Some(STEP_AFTER)
-            }
-            (0, _) if jobs == 0 => {
-                if step == STEP_LOCALIZATION {
-                    self.localization.queued = self.localization.queued.wrapping_add(1);
-                    self.sound.queued = self.sound.queued.wrapping_add(1);
-                }
-                Some(step)
-            }
-            _ => None,
-        }
-    }
-}
-
 fn progress() -> MutexGuard<'static, Progress> {
     PROGRESS.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -210,8 +114,9 @@ fn job(at: usize, expected: &[u8], function: Function) -> Splice<'_> {
 }
 
 /// # Safety
-/// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, build: &'static Build, atlas_overlap: bool) -> Result<(), patch::Error> {
+/// `game` must be verified.
+pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
+    let Game { base, build, .. } = *game;
     if std::thread::available_parallelism().map_or(1, usize::from) < CPUS {
         return Err(patch::Error::TooFewCpus);
     }
@@ -220,7 +125,7 @@ pub(crate) unsafe fn install(base: usize, build: &'static Build, atlas_overlap: 
         return Err(patch::Error::TooFewCpus);
     }
     BASE.store(base, Ordering::Relaxed);
-    ATLAS_OVERLAP.store(atlas_overlap, Ordering::Relaxed);
+    ATLAS_OVERLAP.store(game.config.atlas_overlap, Ordering::Relaxed);
     let _ = ADDRS.set(&build.module);
     let m = &build.module;
     let calls = [
@@ -261,7 +166,7 @@ pub(crate) unsafe fn install(base: usize, build: &'static Build, atlas_overlap: 
     check.extend([0x41, 0x5b, 0x41, 0x5a, 0x41, 0x59, 0x41, 0x58]); // pop r11, r10, r9, r8
     check.extend([0x49, 0x63, 0x54, 0x24, 0x20]); // movsxd rdx, [r12+20h]
 
-    let other = |at: usize, to: usize| patch::with_target(OTHER_JOB_CODE, base.wrapping_add(at), base.wrapping_add(to));
+    let other = |at: usize, to: usize| with_target(OTHER_JOB_CODE, base.wrapping_add(at), base.wrapping_add(to));
     let templates_code = other(m.templates_job, m.templates);
     let stats_code = other(m.stats_job, m.stats);
 
@@ -391,7 +296,7 @@ unsafe fn load_bank(bank: usize) {
 unsafe fn original(at: usize, a: usize, b: usize, c: usize) -> usize {
     let function = BASE.load(Ordering::Relaxed).wrapping_add(at);
     // SAFETY: a function of the supported build (caller for the rest).
-    unsafe { mem::transmute::<usize, Function>(function)(a, b, c) }
+    unsafe { function!(function => Function)(a, b, c) }
 }
 
 unsafe extern "system" fn localization(a: usize, b: usize, c: usize) -> usize {
@@ -441,8 +346,7 @@ unsafe extern "system" fn sound_end(
 ) -> usize {
     let function = BASE.load(Ordering::Relaxed).wrapping_add(addrs().sound_end.1);
     // SAFETY: the game's own call.
-    let result =
-        unsafe { mem::transmute::<usize, PlayEvent>(function)(manager, object, name, kind, seconds, first, second) };
+    let result = unsafe { function!(function => PlayEvent)(manager, object, name, kind, seconds, first, second) };
     change(|progress| progress.sound.done = progress.sound.queued);
     result
 }
@@ -504,7 +408,7 @@ unsafe fn step_2(counted: bool) -> usize {
     let outer = INSIDE.get();
     if outer.sound {
         // The sound job waits for this one, which may wait for step 1. Rather a few silent sounds than waiting forever.
-        crate::log(format_args!("module_overlap: step 2 inside the sound job"));
+        crate::log::line(format_args!("module_overlap: step 2 inside the sound job"));
         change(|progress| progress.sound.done = progress.sound.queued);
     }
     // SAFETY: the game's own calls: content gets the module, the others a pointer to the address of the loader, which
@@ -567,7 +471,7 @@ unsafe extern "system" fn formulas(a: usize, b: usize, c: usize) -> usize {
             && (inside.localization || progress.localization.all_done())
     });
     if inside.localization {
-        crate::log(format_args!("module_overlap: stats inside the localization job"));
+        crate::log::line(format_args!("module_overlap: stats inside the localization job"));
     }
     // SAFETY: the game's own call.
     let result = unsafe { original(m.formulas.1, a, b, c) };
@@ -579,7 +483,7 @@ unsafe extern "system" fn formulas(a: usize, b: usize, c: usize) -> usize {
 unsafe extern "system" fn stats_end(a: usize, b: usize, c: usize) -> usize {
     if INSIDE.get().other {
         // The normal game has no guarantee here either.
-        crate::log(format_args!(
+        crate::log::line(format_args!(
             "module_overlap: stats inside the content or templates job"
         ));
     } else {
@@ -592,39 +496,6 @@ unsafe extern "system" fn stats_end(a: usize, b: usize, c: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn runs_every_step_once() {
-        let mut progress = Progress::new();
-        for round in 1..3 {
-            let (mut step, mut ran) = (0, Vec::new());
-            while step < 6 {
-                // Steps after the swapped ones have to wait for all jobs, and the banks for the jobs of step 2.
-                if matches!(ran.len(), 3..) || ran.is_empty() {
-                    assert_eq!(progress.next(step, 1), None, "{ran:?}");
-                }
-                if ran.len() == 2 {
-                    assert_eq!(progress.next(step, 0), None, "banks before step 2");
-                    progress.taken = 3;
-                    assert_eq!(progress.next(step, 0), None, "banks before sound");
-                    progress.sound.done = round;
-                }
-                let jobs = u32::from(matches!(ran.len(), 1 | 2));
-                let now = progress.next(step, jobs).unwrap();
-                ran.push(now);
-                step = now + 1; // what the game does
-            }
-            assert_eq!(ran, [0, 2, 1, 3, 4, 5]);
-            assert_eq!(
-                [
-                    progress.localization.queued,
-                    progress.sound.queued,
-                    progress.stats.queued
-                ],
-                [round; 3]
-            );
-        }
-    }
 
     #[test]
     fn tags_and_slow_banks_come_first() {

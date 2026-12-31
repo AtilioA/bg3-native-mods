@@ -2,7 +2,7 @@
 //! a file, deletes the story engine and loads the file into a new one. The same source always gives the same file, except
 //! for the date in its header, which the game never reads. So this keeps the file.
 
-use core::{ffi::c_void, mem, ptr, slice};
+use core::{ffi::c_void, ptr, slice};
 use std::{
     env,
     ffi::OsString,
@@ -21,7 +21,7 @@ use windows_sys::Win32::System::{
 };
 
 use crate::{
-    game::Build,
+    Game,
     patch::{self, Redirect},
 };
 
@@ -44,8 +44,9 @@ static COMPILE_AT: AtomicUsize = AtomicUsize::new(0);
 static BUILD_ID: OnceLock<[u32; 2]> = OnceLock::new();
 
 /// # Safety
-/// `base` must be the executable matching `build`, and its code must not have started.
-pub(crate) unsafe fn install(base: usize, build: &Build) -> Result<(), patch::Error> {
+/// `game` must be verified.
+pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
+    let Game { base, build, .. } = *game;
     let (call, compile_fn) = build.story;
     COMPILE_AT.store(base.wrapping_add(compile_fn), Ordering::Relaxed);
     let _ = BUILD_ID.set([build.timestamp, build.image_size]);
@@ -192,7 +193,7 @@ fn cached(folder: &Path, source: &Path, compiler: [u32; 2], original: impl FnOnc
     let _lock = match lock(folder) {
         Ok(lock) => lock,
         Err(error) => {
-            crate::log(format_args!("story: cannot lock the kept ones: {error}"));
+            crate::log::line(format_args!("story: cannot lock the kept ones: {error}"));
             return original();
         }
     };
@@ -200,27 +201,27 @@ fn cached(folder: &Path, source: &Path, compiler: [u32; 2], original: impl FnOnc
     let before = match key(source, compiler) {
         Ok(key) => key,
         Err(error) => {
-            crate::log(format_args!("story: compiled, not kept: {error}"));
+            crate::log::line(format_args!("story: compiled, not kept: {error}"));
             return original();
         }
     };
     match restore(folder, &before, &target) {
         Ok(true) => {
-            crate::log(format_args!("story: reused in {} ms", started.elapsed().as_millis()));
+            crate::log::line(format_args!("story: reused in {} ms", started.elapsed().as_millis()));
             return 1;
         }
         Ok(false) => {}
-        Err(error) => crate::log(format_args!("story: cannot use the kept one: {error}")),
+        Err(error) => crate::log::line(format_args!("story: cannot use the kept one: {error}")),
     }
     let old = modified(&target);
     let result = original();
     // Keep it only if the compiler wrote a new file, and nothing edited the source while it ran.
     if result == 0 || modified(&target) == old || key(source, compiler).ok() != Some(before) {
-        crate::log(format_args!("story: compiled, not kept"));
+        crate::log::line(format_args!("story: compiled, not kept"));
         return result;
     }
     let kept = keep(folder, &before, &target);
-    crate::log(format_args!(
+    crate::log::line(format_args!(
         "story: compiled in {} ms, kept: {kept:?}",
         started.elapsed().as_millis()
     ));
@@ -236,7 +237,7 @@ fn in_game_temp(path: &Path) -> bool {
 unsafe extern "system" fn compile(story: *const c_void, source: *const c_void, log: *const c_void) -> u8 {
     let function = COMPILE_AT.load(Ordering::Relaxed);
     // SAFETY: the unmodified function of the supported build, with the game's arguments.
-    let original = || unsafe { mem::transmute::<usize, Compile>(function)(story, source, log) };
+    let original = || unsafe { function!(function => Compile)(story, source, log) };
     // SAFETY: the first argument is a story, the second a string.
     let (osiris, source) = unsafe { (ptr::read(story.byte_add(OSIRIS).cast::<usize>()), read_path(source)) };
     // The same function also builds stories for mod authors. There the result stays in use, so leave it alone.
@@ -325,18 +326,12 @@ mod tests {
     #[test]
     fn reads_game_strings() {
         let long: Vec<u16> = r"C:\Temp\Story\s.div".encode_utf16().collect();
-        let mut string = [0_u8; 24];
-        string[..8].copy_from_slice(&(long.as_ptr() as usize).to_le_bytes());
-        string[16] = u8::try_from(long.len()).unwrap();
-        string[20] = 23;
+        let string = (long.as_ptr(), 0_usize, [u32::try_from(long.len()).unwrap(), 23]);
+        assert_eq!(core::mem::offset_of!((*const u16, usize, [u32; 2]), 2), 0x10);
         // SAFETY: built as the game lays them out.
-        let path = unsafe { read_path(string.as_ptr().cast()) };
+        let path = unsafe { read_path((&raw const string).cast()) };
         assert_eq!(path, Path::new(r"C:\Temp\Story\s.div"));
-        let mut string = [0_u8; 24];
-        string[0] = b'a';
-        string[2] = b'b';
-        string[16] = 2;
-        string[20] = 7;
+        let string = [u32::from_le_bytes(*b"a\0b\0"), 0, 0, 0, 2, 7];
         // SAFETY: as above.
         let path = unsafe { read_path(string.as_ptr().cast()) };
         assert_eq!(path, Path::new("ab"));

@@ -30,9 +30,9 @@ use windows_sys::{
 };
 
 use crate::{
-    game::Build,
+    Game, hot,
     image::{self, Import},
-    paks,
+    paks, patch,
     state::{RUNNING, STARTED, client_state, server_works},
 };
 
@@ -58,11 +58,11 @@ static READS: Mutex<Vec<(usize, u64, u32)>> = Mutex::new(Vec::new());
 ///
 /// # Safety
 /// As [`image::replace`].
-pub(crate) unsafe fn install(base: usize, build: &Build) -> bool {
+pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
     // SAFETY: same signature (caller for the rest).
-    let done = unsafe { image::replace(base, build, Import::ReadFile, read as *const () as usize) };
-    ON.store(done, Ordering::Relaxed);
-    done
+    unsafe { image::replace(game, &[(Import::ReadFile, read as *const () as usize)])? };
+    ON.store(true, Ordering::Relaxed);
+    Ok(())
 }
 
 unsafe extern "system" fn read(
@@ -84,6 +84,11 @@ unsafe extern "system" fn read(
             if let (Ok(at), true) = (u64::try_from(at), reads.len() < MOST_READS) {
                 reads.push((file as usize, at, length));
             }
+            drop(reads);
+            // After a reload, a newer copy sees the end of loading screens, but this one still sees the reads.
+            if hot::retired() {
+                loading_ends();
+            }
         }
     }
     // SAFETY: the original call.
@@ -96,6 +101,7 @@ pub(crate) fn loading_ends() {
     if !ON.load(Ordering::Relaxed) || BUSY.swap(true, Ordering::AcqRel) {
         return;
     }
+    // hot: read_ahead stays active across reloads, and the thread ends after the loading screen.
     let _ = thread::Builder::new().spawn(|| {
         let state = loop {
             thread::sleep(Duration::from_millis(200));
@@ -124,7 +130,7 @@ fn note(list: &Path, reads: &[(usize, u64, u32)]) {
             .filter_map(|&(file, at, length)| Some((paks::path(file)?, at, at.checked_add(length.into())?))),
     );
     let saved = save(list, &parts);
-    crate::log(format_args!("read_ahead: {} MB noted, {saved:?}", size(&parts) >> 20));
+    crate::log::line(format_args!("read_ahead: {} MB noted, {saved:?}", size(&parts) >> 20));
 }
 
 fn fetch_noted(list: &Path) {
@@ -135,7 +141,7 @@ fn fetch_noted(list: &Path) {
     } else {
         0
     };
-    crate::log(format_args!(
+    crate::log::line(format_args!(
         "read_ahead: {} MB read in {} ms",
         done >> 20,
         start.elapsed().as_millis()

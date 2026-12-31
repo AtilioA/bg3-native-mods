@@ -53,6 +53,8 @@ passive_table = true
 tile_waits = true
 # Remove cached object templates faster when a level loads.
 template_cleanup = true
+# Do not keep a processor core busy while nothing is left to do.
+worker_spin = true
 # Compare paths faster.
 letter_case = true
 # Prevent errors when a thread of another native mod ends while the game starts.
@@ -76,3 +78,11 @@ story_cache = true
 read_ahead = true
 # Do not wait for background textures. Surfaces may be blurry very briefly.
 skip_textures = true
+
+# --- Fast travel ---
+
+# End the wait soon after everything has loaded, instead of about half a second later.
+fast_travel = true
+# The screen stays black until everything has loaded, then fades in this many milliseconds. You can move after
+# that. 0 cuts straight to the destination. "off" keeps the game's own fade.
+fast_travel_fade_ms = 200

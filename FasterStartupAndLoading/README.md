@@ -65,6 +65,7 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 | `passive_table` | `true` | Expands the game's table of passives from 37 to 8,191 rows, so that it finds a passive without going through hundreds. |
 | `tile_waits` | `true` | While the game starts, it waits for the first tiles of each set of virtual textures in naps that last 10 ms instead of 1 ms. This makes them short. Helps with large texture mods. |
 | `template_cleanup` | `true` | When a level loads, the game removes tens of thousands of cached object templates and searches a long list for each. This finds them directly. |
+| `worker_spin` | `true` | Lets the first worker thread sleep as soon as it has nothing to do, like the others, instead of looking for work without a pause for 500 µs. |
 | `letter_case` | `true` | Fast path for ASCII lowercase conversion in file paths. |
 | `early_threads` | `true` | Prevents errors when a thread of another DLL ends before the game has created its memory allocator. |
 | `uncap` | `true` | Lifts the 30 ticks/s limit up to 500 during loading waits. Also accepts `"server"` or `"client"`. |
@@ -74,6 +75,8 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 | `story_cache` | `true` | Keeps the last 3 compiled story results (about 32 MB each) in `%LOCALAPPDATA%\FasterStartupAndLoading`. |
 | `read_ahead` | `true` | In the main menu, reads the parts of paks that the last load used, if enough memory is free. Needs `keep_paks`. Turn it off if saves load slowly from a hard disk when you load right away. |
 | `skip_textures` | `true` | Does not wait for background virtual textures on loading screens. Surfaces may look blurry for a moment. |
+| `fast_travel` | `true` | Ends the wait of fast travel after two checks in a row that find nothing left to load, instead of seven, and after at least 0.2 s instead of 0.5 s. With `uncap`, also checks more often. The log gets the time of each wait. |
+| `fast_travel_fade_ms` | `200` | Fades the black screen of fast travel out in this many milliseconds once everything has loaded, and lets you move after that. The game's own fade lets you move about 1.2 s later. `0` cuts without a fade. `"off"` keeps the game's own fade. |
 
 ## Verify
 
@@ -84,7 +87,7 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 [FasterStartupAndLoading] active for bg3_dx11.exe 4.78.54.485
 ```
 
-(or `bg3.exe 4.78.54.485` on Vulkan), followed by the requested settings and one line for each patch (`Ok(())` or `true` if it works). An option that is on in the settings can still stay off; its line says why.
+(or `bg3.exe 4.78.54.485` on Vulkan), followed by the requested settings and one line for each patch (`Ok(())` if it works) and the number of active groups. An option that is on in the settings can still stay off; its line says why.
 
 ## Compatibility
 
@@ -93,13 +96,21 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 
 ## Build from source
 
-Requires Rust 1.94+ with the MSVC toolchain.
+Requires Rust with the MSVC toolchain (`rust-toolchain.toml` selects the version) and Python 3.11+ for the structure check.
 
 ```powershell
 .\build.ps1            # checks, tests, and builds
 .\build.ps1 -Install   # also copies the DLL to the game (close it first)
 .\release.ps1          # packages reproducible user and core source zips in dist\
+.\verify.ps1           # optional: Loom, Miri and Kani (Kani needs WSL)
 ```
+
+To try a change without restarting the game:
+
+1. Close the game. Copy `dist\FasterStartupAndLoading_debug.dll` to `bin\NativeMods\FasterStartupAndLoading.dll`, then start the game.
+2. Edit the code and run `.\reload.ps1`. It builds the change, replaces the running copy, and lists the groups that need a restart. Saving `FasterStartupAndLoading.toml` also reloads.
+
+Do not play with the debug DLL. Put the normal one back afterwards.
 
 ## License
 
