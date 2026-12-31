@@ -63,7 +63,7 @@ def main():
             return "?"
         base, _, mod = modules[i]
         rva = pc - base
-        if table and mod.lower().startswith("bg3"):
+        if table and mod.lower() in ("bg3_dx11.exe", "bg3.exe"):
             j = bisect.bisect_right(table[0], rva) - 1
             if j >= 0 and rva < table[1][j]:
                 return f"{table[2][j]:x}"
