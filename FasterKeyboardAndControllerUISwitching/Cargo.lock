@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "faster-keyboard-and-controller-ui-switching"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "mod_core",
  "quick-xml",

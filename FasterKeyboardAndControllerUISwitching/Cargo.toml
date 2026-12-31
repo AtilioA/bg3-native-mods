@@ -10,7 +10,7 @@ faster-keyboard-and-controller-ui-switching = ["mod_core", "quick-xml", "windows
 
 [package]
 name = "faster-keyboard-and-controller-ui-switching"
-version = "1.2.0"
+version = "1.2.1"
 authors = ["Volitio"]
 edition = "2024"
 rust-version = "1.94"
