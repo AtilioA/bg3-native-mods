@@ -1173,7 +1173,7 @@ pub mod se2d {
 
     /// Plans 2D bins for the sources whose `usable` flag is true.
     pub fn plan(sources: &[Source], usable: &[bool]) -> Vec<Bin> {
-        pack_2d(sources, Order2D::Input, Some(usable))
+        pack_2d(sources, Order2D::HeightDesc, Some(usable))
             .into_iter()
             .map(|bin| {
                 let (width, height) = bin.dimensions();
@@ -3635,7 +3635,8 @@ pub mod se2d {
             sources.push(source);
         }
         assert!(!sources.is_empty(), "no real mods loaded");
-        let bins = pack_2d(&sources, Order2D::Input, None);
+        let usable = vec![true; sources.len()];
+        let bins = plan(&sources, &usable);
         println!("real mods={} 2d_bins={}", sources.len(), bins.len());
         let baseline_groups = groups(&sources);
         let baseline_started = std::time::Instant::now();
@@ -3669,7 +3670,7 @@ pub mod se2d {
         let mut total_tiles = 0_usize;
         for (bin_index, bin) in bins.iter().enumerate() {
             let placement: Vec<(usize, u32, u32)> = bin.members.clone();
-            let (width, height) = bin.dimensions();
+            let (width, height) = (bin.width, bin.height);
             let merge_started = std::time::Instant::now();
             let merge_result = merge_2d(
                 &sources,
