@@ -179,6 +179,7 @@ fn install(folder: &Path) -> Result<String, String> {
     if !cfg.enabled {
         return Ok("nothing, disabled in the configuration".into());
     }
+    slots::set_force_2d(cfg.force_2d);
     // SAFETY: null requests the host executable, which stays mapped for the DLL lifetime.
     let base = unsafe { GetModuleHandleW(ptr::null()) } as usize;
     // SAFETY: as above. A reload undoes or hides earlier edits before this scan.
@@ -227,8 +228,86 @@ extern "C" fn Init() {
 }
 
 #[cfg(test)]
+pub(crate) mod alloc_stats {
+    #![allow(
+        clippy::arithmetic_side_effects,
+        reason = "test-only allocator accounting uses allocation sizes"
+    )]
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    pub(crate) struct Counting;
+
+    static CURRENT: AtomicUsize = AtomicUsize::new(0);
+    static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+    fn add(size: usize) {
+        let now = CURRENT.fetch_add(size, Ordering::Relaxed) + size;
+        let mut peak = PEAK.load(Ordering::Relaxed);
+        while now > peak {
+            match PEAK.compare_exchange_weak(peak, now, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(actual) => peak = actual,
+            }
+        }
+    }
+
+    fn sub(size: usize) {
+        CURRENT.fetch_sub(size, Ordering::Relaxed);
+    }
+
+    pub(crate) fn start() -> usize {
+        let live = CURRENT.load(Ordering::Relaxed);
+        PEAK.store(live, Ordering::Relaxed);
+        live
+    }
+
+    pub(crate) fn finish(live_at_start: usize) -> (usize, usize) {
+        let peak = PEAK.load(Ordering::Relaxed);
+        let live = CURRENT.load(Ordering::Relaxed);
+        (peak.saturating_sub(live_at_start), live.saturating_sub(live_at_start))
+    }
+
+    // SAFETY: each method forwards to the system allocator unchanged and only adjusts counters.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: the caller of GlobalAlloc::alloc provides a valid layout.
+            let ptr = unsafe { System.alloc(layout) };
+            if !ptr.is_null() {
+                add(layout.size());
+            }
+            ptr
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            sub(layout.size());
+            // SAFETY: ptr and layout come from the caller of GlobalAlloc::dealloc.
+            unsafe { System.dealloc(ptr, layout) };
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            // SAFETY: ptr, layout and new_size come from the caller of GlobalAlloc::realloc.
+            let new_ptr = unsafe { System.realloc(ptr, layout, new_size) };
+            if !new_ptr.is_null() {
+                if new_size >= layout.size() {
+                    add(new_size - layout.size());
+                } else {
+                    sub(layout.size() - new_size);
+                }
+            }
+            new_ptr
+        }
+    }
+}
+
+#[cfg(test)]
+#[global_allocator]
+static GLOBAL_ALLOCATOR: alloc_stats::Counting = alloc_stats::Counting;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::LibraryLoader::{DONT_RESOLVE_DLL_REFERENCES, LoadLibraryExW};
 
@@ -275,5 +354,171 @@ mod tests {
         }
         #[cfg(not(feature = "debug-tools"))]
         install();
+    }
+
+    fn load_bench_mod(
+        dir: &Path,
+        sources: &mut Vec<mod_core::gts::Source>,
+        page_paths: &mut HashMap<String, PathBuf>,
+        available: &mut Vec<bool>,
+    ) -> bool {
+        let mut gts = None;
+        let mut pages = HashMap::new();
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(folder) = pending.pop() {
+            let Ok(entries) = std::fs::read_dir(&folder) else {
+                return false;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "gts") && gts.is_none() {
+                    gts = Some(path);
+                } else if path.extension().is_some_and(|ext| ext == "gtp")
+                    && let Some(name) = path.file_name().and_then(|name| name.to_str())
+                {
+                    pages.insert(name.to_owned(), path);
+                }
+            }
+        }
+        let Some(gts) = gts else {
+            return false;
+        };
+        let Ok(bytes) = std::fs::read(&gts) else {
+            return false;
+        };
+        let folder = format!("{}/", dir.file_name().and_then(|name| name.to_str()).unwrap_or("mod"));
+        let Ok(source) = mod_core::gts::Source::read(&folder, |offset, size| {
+            let start = usize::try_from(offset).ok()?;
+            let end = start.checked_add(size)?;
+            Some(bytes.get(start..end)?.to_vec())
+        }) else {
+            return false;
+        };
+        let usable = mod_core::gts::se2d::page_files(&source).iter().all(|(name, _)| {
+            let base = name.rsplit('/').next().unwrap_or(name);
+            if let Some(path) = pages.get(base) {
+                page_paths.insert(name.clone(), path.clone());
+                true
+            } else {
+                false
+            }
+        });
+        sources.push(source);
+        available.push(usable);
+        true
+    }
+
+    #[test]
+    #[ignore = "needs VTLF_REAL_MODS set to extracted real mod folders"]
+    #[allow(clippy::too_many_lines, reason = "benchmark keeps 1D and 2D measurements comparable")]
+    fn compares_1d_and_2d_on_real_mods() {
+        let root = PathBuf::from(std::env::var_os("VTLF_REAL_MODS").expect("set VTLF_REAL_MODS"));
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                path.is_dir().then_some(path)
+            })
+            .collect();
+        if let Some(extra) = std::env::var_os("VTLF_REAL_MODS_EXTRA")
+            && let Ok(entries) = std::fs::read_dir(extra)
+        {
+            dirs.extend(entries.filter_map(|entry| {
+                let path = entry.ok()?.path();
+                path.is_dir().then_some(path)
+            }));
+        }
+        dirs.sort();
+        let mut sources = Vec::new();
+        let mut page_paths = HashMap::new();
+        let mut available = Vec::new();
+        for dir in &dirs {
+            load_bench_mod(dir, &mut sources, &mut page_paths, &mut available);
+        }
+        assert!(!sources.is_empty());
+
+        let baseline_groups = mod_core::gts::groups(&sources);
+        let live = alloc_stats::start();
+        let started = std::time::Instant::now();
+        let mut baseline_outputs = Vec::new();
+        let mut baseline_gts_bytes = 0_usize;
+        for group in &baseline_groups {
+            if group.len() > 1 {
+                let members: Vec<_> = group.iter().map(|&index| &sources[index]).collect();
+                let merged = mod_core::gts::merge(&members).unwrap();
+                baseline_gts_bytes += merged.len();
+                baseline_outputs.push(merged);
+            }
+        }
+        let baseline_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let (baseline_peak, baseline_live) = alloc_stats::finish(live);
+        let baseline_slots = baseline_groups.len();
+
+        let live = alloc_stats::start();
+        let started = std::time::Instant::now();
+        let bins = mod_core::gts::se2d::plan(&sources, &available);
+        let mut outputs: Vec<Vec<u8>> = Vec::new();
+        let mut generated_pages: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut merged_2d = vec![false; sources.len()];
+        let mut slots = 0_usize;
+        let mut gts_bytes = 0_usize;
+        let mut page_bytes = 0_usize;
+        let mut generated_tiles = 0_usize;
+        for (bin_index, bin) in bins.iter().enumerate() {
+            if bin.members.len() < 2 {
+                continue;
+            }
+            let Ok(output) = mod_core::gts::se2d::merge_bin(
+                &sources,
+                &bin.members,
+                bin.width,
+                bin.height,
+                u64::try_from(bin_index + 1).unwrap(),
+                |name, size| {
+                    let bytes = std::fs::read(page_paths.get(name)?).ok()?;
+                    (bytes.len() == size).then_some(bytes)
+                },
+            ) else {
+                continue;
+            };
+            slots += 1;
+            gts_bytes += output.gts.len();
+            page_bytes += output.generated_page.as_ref().map_or(0, |(_, bytes)| bytes.len());
+            generated_tiles += output.generated_tiles;
+            for &(index, _, _) in &bin.members {
+                merged_2d[index] = true;
+            }
+            outputs.push(output.gts);
+            if let Some(page) = output.generated_page {
+                generated_pages.push(page);
+            }
+        }
+        let mut leftover = Vec::new();
+        for (source, was_merged) in sources.into_iter().zip(merged_2d) {
+            if !was_merged {
+                leftover.push(source);
+            }
+        }
+        let leftover_groups = mod_core::gts::groups(&leftover);
+        let leftover_slots = leftover_groups.len();
+        slots += leftover_slots;
+        for group in &leftover_groups {
+            if group.len() > 1 {
+                let members: Vec<_> = group.iter().map(|&index| &leftover[index]).collect();
+                let merged = mod_core::gts::merge(&members).unwrap();
+                gts_bytes += merged.len();
+                outputs.push(merged);
+            }
+        }
+        let two_d_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let (two_d_peak, two_d_live) = alloc_stats::finish(live);
+        println!(
+            "REAL_PROD files={} usable={} baseline_slots={} baseline_ms={baseline_ms:.2} baseline_peak_bytes={baseline_peak} baseline_live_bytes={baseline_live} baseline_gts_bytes={baseline_gts_bytes} 2d_slots={slots} leftover_1d_slots={leftover_slots} 2d_ms={two_d_ms:.2} 2d_peak_bytes={two_d_peak} 2d_live_bytes={two_d_live} 2d_gts_bytes={gts_bytes} 2d_page_bytes={page_bytes} generated_tiles={generated_tiles}",
+            available.len(),
+            available.iter().filter(|&&usable| usable).count(),
+            baseline_slots,
+        );
     }
 }

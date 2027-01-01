@@ -10,7 +10,10 @@ use core::slice;
 use std::{
     collections::{HashMap, HashSet},
     mem, ptr,
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
 
@@ -23,6 +26,15 @@ const NO_SLOT: i8 = -1;
 /// The arguments of the postponed call, the same for every mod.
 const LAYERS: u32 = 3;
 const CHUNKED: u8 = 0;
+/// Mod slots left after the 16 files of the base game and one for Script Extender.
+const FREE_MOD_SLOTS: usize = 47;
+
+static FORCE_2D: AtomicBool = AtomicBool::new(false);
+
+/// Forces the 2D merge path for validation even when 1D slots fit.
+pub(crate) fn set_force_2d(force: bool) {
+    FORCE_2D.store(force, Ordering::Relaxed);
+}
 
 /// The game's string: up to 15 bytes in place, otherwise a pointer.
 #[repr(C)]
@@ -149,6 +161,48 @@ fn open(game: &Functions, manager: usize, path: &str) -> bool {
     slot != NO_SLOT
 }
 
+fn next_merged(files: &mut Files) -> (u64, String) {
+    files.count = files.count.wrapping_add(1);
+    let merge_id = u64::try_from(files.count).unwrap_or(u64::MAX);
+    (merge_id, format!("VirtualTextureLimitFix_{}.gts", files.count))
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "registration needs the game hooks, file table, source group, path, contents and page"
+)]
+fn open_merged_contents(
+    game: &Functions,
+    manager: usize,
+    files: &mut Files,
+    group: &[(&String, &gts::Source)],
+    root: &str,
+    name: &str,
+    contents: Vec<u8>,
+    generated_page: Option<(String, Vec<u8>)>,
+) -> bool {
+    if let Some((page_name, page_bytes)) = generated_page {
+        files::add(page_name, page_bytes);
+    }
+    let path = format!("{root}{name}");
+    files::add(name.to_owned(), contents);
+    if !open(game, manager, &path) {
+        return false;
+    }
+    let names = group.iter().flat_map(|(_, source)| source.names());
+    let names = Arc::new(names.map(str::to_owned).collect::<HashSet<_>>());
+    let mut originals = ORIGINALS.lock().unwrap_or_else(PoisonError::into_inner);
+    let originals = originals.get_or_insert_default();
+    for (path_of_mod, source) in group {
+        files.merged.insert(key(path_of_mod), path.clone());
+        if let Some(first) = source.names().next() {
+            let (first, names) = (format!("{first}\0"), Arc::clone(&names));
+            originals.insert(stem(path_of_mod), Box::leak(Box::new(Original { first, names })));
+        }
+    }
+    true
+}
+
 /// Merges and opens the files of one group. Returns false if they must be opened one by one.
 fn open_merged(game: &Functions, manager: usize, files: &mut Files, group: &[(&String, &gts::Source)]) -> bool {
     // A single file gains nothing.
@@ -161,25 +215,123 @@ fn open_merged(game: &Functions, manager: usize, files: &mut Files, group: &[(&S
         log::line(format_args!("could not merge {} files", group.len()));
         return false;
     };
-    files.count = files.count.wrapping_add(1);
-    let name = format!("VirtualTextureLimitFix_{}.gts", files.count);
-    let path = format!("{root}{name}");
-    files::add(name, contents);
-    if !open(game, manager, &path) {
+    let (_, name) = next_merged(files);
+    open_merged_contents(game, manager, files, group, root, &name, contents, None)
+}
+
+fn source_pages_available(path: &str, source: &gts::Source) -> bool {
+    let Some((root, _)) = split(path) else {
+        return false;
+    };
+    gts::se2d::page_files(source).iter().all(|(name, _)| {
+        let full_path = format!("{root}{name}");
+        files::with(&full_path, |read| read(0, 4)).flatten().is_some()
+    })
+}
+
+fn read_page(root: &str, name: &str, size: usize) -> Option<Vec<u8>> {
+    let full_path = format!("{root}{name}");
+    files::with(&full_path, |read| read(0, size)).flatten()
+}
+
+fn open_2d_bin(
+    game: &Functions,
+    manager: usize,
+    files: &mut Files,
+    paths: &[String],
+    sources: &[gts::Source],
+    bin: &gts::se2d::Bin,
+    merged_2d: &mut [bool],
+) -> bool {
+    if bin.members.len() < 2 {
         return false;
     }
-    let names = sources.iter().flat_map(|source| source.names());
-    let names = Arc::new(names.map(str::to_owned).collect::<HashSet<_>>());
-    let mut originals = ORIGINALS.lock().unwrap_or_else(PoisonError::into_inner);
-    let originals = originals.get_or_insert_default();
-    for (path_of_mod, source) in group {
-        files.merged.insert(key(path_of_mod), path.clone());
-        if let Some(first) = source.names().next() {
-            let (first, names) = (format!("{first}\0"), Arc::clone(&names));
-            originals.insert(stem(path_of_mod), Box::leak(Box::new(Original { first, names })));
+    let Some(&(first_index, _, _)) = bin.members.first() else {
+        return false;
+    };
+    let Some(first_path) = paths.get(first_index) else {
+        return false;
+    };
+    let Some((root, _)) = split(first_path) else {
+        return false;
+    };
+    let mut group = Vec::with_capacity(bin.members.len());
+    for &(index, _, _) in &bin.members {
+        let (Some(path), Some(source)) = (paths.get(index), sources.get(index)) else {
+            return false;
+        };
+        group.push((path, source));
+    }
+    let (merge_id, name) = next_merged(files);
+    let result = gts::se2d::merge_bin(
+        sources,
+        &bin.members,
+        bin.width,
+        bin.height,
+        merge_id,
+        |page_name, page_size| read_page(root, page_name, page_size),
+    );
+    let (opened, generated_tiles) = match result {
+        Ok(output) => (
+            open_merged_contents(
+                game,
+                manager,
+                files,
+                &group,
+                root,
+                &name,
+                output.gts,
+                output.generated_page,
+            ),
+            output.generated_tiles,
+        ),
+        Err(error) => {
+            log::line(format_args!(
+                "2D merge failed, using 1D for {} files: {error}",
+                group.len()
+            ));
+            (false, 0)
+        }
+    };
+    if !opened {
+        return false;
+    }
+    for &(index, _, _) in &bin.members {
+        if let Some(flag) = merged_2d.get_mut(index) {
+            *flag = true;
         }
     }
+    log::line(format_args!(
+        "2D bin: {} files, {generated_tiles} generated mips, {}x{}",
+        group.len(),
+        bin.width,
+        bin.height
+    ));
     true
+}
+
+fn open_2d(
+    game: &Functions,
+    manager: usize,
+    files: &mut Files,
+    paths: &[String],
+    sources: &[gts::Source],
+    merged_2d: &mut [bool],
+) -> usize {
+    let usable: Vec<bool> = paths
+        .iter()
+        .zip(sources)
+        .map(|(path, source)| source_pages_available(path, source))
+        .collect();
+    let bins = gts::se2d::plan(sources, &usable);
+    log::line(format_args!(
+        "2D plan: {} bins for {} usable files",
+        bins.len(),
+        usable.iter().filter(|&&usable| usable).count()
+    ));
+    bins.iter()
+        .filter(|bin| open_2d_bin(game, manager, files, paths, sources, bin, merged_2d))
+        .count()
 }
 
 fn open_waiting(game: &Functions, manager: usize, files: &mut Files) {
@@ -199,10 +351,25 @@ fn open_waiting(game: &Functions, manager: usize, files: &mut Files) {
             }
         }
     }
-    for group in gts::groups(&sources) {
+    let groups = gts::groups(&sources);
+    let free = FREE_MOD_SLOTS.saturating_sub(slots);
+    let use_2d = FORCE_2D.load(Ordering::Relaxed) || gts::se2d::should_merge_2d(groups.len(), free);
+    let mut merged_2d = vec![false; sources.len()];
+    if use_2d {
+        slots = slots.wrapping_add(open_2d(game, manager, files, &paths, &sources, &mut merged_2d));
+    }
+    let mut leftover_paths = Vec::new();
+    let mut leftover_sources = Vec::new();
+    for ((path, source), was_merged) in paths.into_iter().zip(sources).zip(merged_2d) {
+        if !was_merged {
+            leftover_paths.push(path);
+            leftover_sources.push(source);
+        }
+    }
+    for group in gts::groups(&leftover_sources) {
         let group: Vec<_> = group
             .iter()
-            .filter_map(|&i| Some((paths.get(i)?, sources.get(i)?)))
+            .filter_map(|&i| Some((leftover_paths.get(i)?, leftover_sources.get(i)?)))
             .collect();
         if open_merged(game, manager, files, &group) {
             slots = slots.wrapping_add(1);
@@ -417,6 +584,8 @@ mod tests {
         let mut file = include_bytes!("../core/tests/small.gts").to_vec();
         let at = file.windows(4).position(|part| part == b"NAME").unwrap();
         file[at + 8] = name;
+        let pages = usize::try_from(u64::from_le_bytes(file[136..144].try_into().unwrap())).unwrap();
+        file[pages + 512..pages + 516].copy_from_slice(&1_u32.to_le_bytes());
         file
     }
 
@@ -433,6 +602,7 @@ mod tests {
 
     /// One test, because the hooks share the list of files.
     #[test]
+    #[allow(clippy::too_many_lines, reason = "one test owns the shared hook state")]
     fn files_of_mods_share_a_slot() {
         const A: &str = "C:/Game/Data/Generated/Public/ModA/VirtualTextures/A.gts";
         const B: &str = "C:/Game/Data/Generated/Public/ModB/VirtualTextures/B.gts";
@@ -442,6 +612,10 @@ mod tests {
             "C:/Game/Data/Generated/Public/ModE/VirtualTextures/E.gts",
             "C:/Game/Data/Generated/Public/ModF/VirtualTextures/F.gts",
         ];
+        const G: &str = "C:/Game/Data/Generated/Public/ModG/VirtualTextures/G.gts";
+        const H: &str = "C:/Game/Data/Generated/Public/ModH/VirtualTextures/H.gts";
+        const I: &str = "C:/Game/Data/Generated/Public/ModI/VirtualTextures/I.gts";
+        const J: &str = "C:/Game/Data/Generated/Public/ModJ/VirtualTextures/J.gts";
         const GAME: &str = "Game.gts";
         const MERGED: &str = "C:/Game/Data/VirtualTextureLimitFix_1.gts";
         fake::install(vec![
@@ -527,5 +701,66 @@ mod tests {
         }
         expect(&open);
         assert_eq!(call(texture, A), 1);
+
+        // Production 2D path loads original page files and registers one merged file.
+        OPEN.lock().unwrap().clear();
+        fake::install(vec![
+            ("G.gts", small(b'g')),
+            ("H.gts", small(b'h')),
+            ("a.gtp", vec![0; 1024 * 1024]),
+        ]);
+        let paths = [G.to_owned(), H.to_owned()];
+        let sources = [read(G).unwrap(), read(H).unwrap()];
+        let mut merged = [false; 2];
+        let mut files_guard = FILES.lock().unwrap_or_else(PoisonError::into_inner);
+        let opened = open_2d(
+            FUNCTIONS.get().unwrap(),
+            0,
+            files_guard.get_or_insert_default(),
+            &paths,
+            &sources,
+            &mut merged,
+        );
+        assert_eq!(opened, 1);
+        assert_eq!(merged, [true, true]);
+        let open_now = OPEN.lock().unwrap().clone();
+        assert_eq!(open_now.len(), 1);
+        assert!(open_now[0].0.contains("VirtualTextureLimitFix_"));
+        let files = files_guard.as_ref().unwrap();
+        assert_eq!(files.merged.get(&key(G)), Some(&open_now[0].0));
+        assert_eq!(files.merged.get(&key(H)), Some(&open_now[0].0));
+        drop(files_guard);
+
+        // A mod with missing pages is skipped by 2D and falls back to the 1D grouping.
+        OPEN.lock().unwrap().clear();
+        fake::install(vec![("I.gts", small(b'i')), ("J.gts", small(b'j'))]);
+        for path in [I, J] {
+            assert_eq!(call(preload, path), NO_SLOT);
+        }
+        set_force_2d(true);
+        let mut files_guard = FILES.lock().unwrap_or_else(PoisonError::into_inner);
+        let files = files_guard.get_or_insert_default();
+        open_waiting(FUNCTIONS.get().unwrap(), 0, files);
+        set_force_2d(false);
+        let open_now = OPEN.lock().unwrap().clone();
+        assert_eq!(open_now.len(), 1);
+        assert_eq!(files.merged.get(&key(I)), Some(&open_now[0].0));
+        assert_eq!(files.merged.get(&key(J)), Some(&open_now[0].0));
+        drop(files_guard);
+
+        // Async reads of virtual files copy bytes, zero the operation and set status.
+        files::add("VTFL2D_async.gtp".to_owned(), vec![1, 2, 3, 4, 5, 6, 7, 8]);
+        let (bytes, status, zeroed) = fake::library_async_read("C:/Game/Data/VTFL2D_async.gtp", 2, 4).unwrap();
+        assert_eq!(bytes, [3, 4, 5, 6]);
+        assert_eq!(status, 0);
+        assert!(zeroed);
+        let (bytes, status, zeroed) = fake::library_async_read("C:/Game/Data/VTFL2D_async.gtp", 6, 4).unwrap();
+        assert_eq!(bytes, [0; 4]);
+        assert_eq!(status, 3);
+        assert!(zeroed);
+        fake::install(vec![("Async.gtp", vec![1, 2, 3, 4])]);
+        let (calls, same) = fake::library_async_original("Async.gtp").unwrap();
+        assert_eq!(calls, 1);
+        assert!(same);
     }
 }

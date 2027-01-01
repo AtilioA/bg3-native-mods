@@ -863,8 +863,8 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod se2d {
+/// SE-style 2D merge: places files in a power-of-two grid and generates missing mip levels.
+pub mod se2d {
     #![allow(
         dead_code,
         clippy::all,
@@ -874,7 +874,7 @@ pub(crate) mod se2d {
         clippy::panic,
         clippy::indexing_slicing,
         clippy::arithmetic_side_effects,
-        reason = "experimental SE-style 2D merge prototype; checkpoint for review"
+        reason = "SE-style 2D merge module keeps its verified format arithmetic in one place"
     )]
     use super::*;
     use std::collections::HashMap;
@@ -1074,7 +1074,7 @@ pub(crate) mod se2d {
         }
     }
 
-    fn pack_2d(sources: &[Source], order: Order2D) -> Vec<Bin2D> {
+    fn pack_2d(sources: &[Source], order: Order2D, usable: Option<&[bool]>) -> Vec<Bin2D> {
         let mut indices: Vec<usize> = (0..sources.len()).collect();
         match order {
             Order2D::AreaDesc => indices.sort_by(|&a, &b| {
@@ -1103,6 +1103,9 @@ pub(crate) mod se2d {
         }
         let mut bins: Vec<Bin2D> = Vec::new();
         for position in indices {
+            if usable.is_some_and(|usable| !usable.get(position).copied().unwrap_or(false)) {
+                continue;
+            }
             let source = &sources[position];
             let mut placed = false;
             for bin in &mut bins {
@@ -1127,6 +1130,65 @@ pub(crate) mod se2d {
             }
         }
         bins
+    }
+
+    /// One 2D merge placement.
+    pub struct Bin {
+        /// Source index, tile column and tile row of each placed file.
+        pub members: Vec<(usize, u32, u32)>,
+        /// Merged tile-width.
+        pub width: u32,
+        /// Merged tile-height.
+        pub height: u32,
+    }
+
+    /// The result of a 2D merge of one bin.
+    pub struct Output {
+        /// The merged GTS file.
+        pub gts: Vec<u8>,
+        /// Name and bytes of the generated mip page file, when mip tiles were generated.
+        pub generated_page: Option<(String, Vec<u8>)>,
+        /// Number of generated mip tiles.
+        pub generated_tiles: usize,
+    }
+
+    /// Returns the page file names and byte sizes that `source` uses, in source order.
+    pub fn page_files(source: &Source) -> Vec<(String, usize)> {
+        source
+            .page_files
+            .chunks_exact(PAGE_FILE)
+            .filter_map(|entry| {
+                let units: Vec<u16> = entry[..512]
+                    .chunks_exact(2)
+                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                    .take_while(|&unit| unit != 0)
+                    .collect();
+                let name = String::from_utf16_lossy(&units);
+                let pages = u32::from_le_bytes(entry.get(512..516)?.try_into().ok()?) as usize;
+                let size = pages.checked_mul(PAGE_SIZE as usize)?;
+                Some((name, size))
+            })
+            .collect()
+    }
+
+    /// Plans 2D bins for the sources whose `usable` flag is true.
+    pub fn plan(sources: &[Source], usable: &[bool]) -> Vec<Bin> {
+        pack_2d(sources, Order2D::Input, Some(usable))
+            .into_iter()
+            .map(|bin| {
+                let (width, height) = bin.dimensions();
+                Bin {
+                    members: bin.members,
+                    width,
+                    height,
+                }
+            })
+            .collect()
+    }
+
+    /// Returns true when the 1D grouping needs more slots than are free for mod files.
+    pub fn should_merge_2d(one_d_slots: usize, free_mod_slots: usize) -> bool {
+        one_d_slots > free_mod_slots
     }
 
     #[cfg(test)]
@@ -1163,7 +1225,7 @@ pub(crate) mod se2d {
                 Order2D::Input,
             ] {
                 let start = std::time::Instant::now();
-                let bins = pack_2d(&sources, order);
+                let bins = pack_2d(&sources, order, None);
                 let elapsed = start.elapsed().as_secs_f64() * 1000.0;
                 let assigned: usize = bins.iter().map(|bin| bin.members.len()).sum();
                 assert_eq!(assigned, sources.len(), "{label} lost files");
@@ -1351,7 +1413,62 @@ pub(crate) mod se2d {
     }
 
     fn lz4_compress(data: &[u8]) -> Vec<u8> {
-        lz4_flex::block::compress(data)
+        fn write_length(out: &mut Vec<u8>, mut length: usize) {
+            while length >= 255 {
+                out.push(255);
+                length -= 255;
+            }
+            out.push(length as u8);
+        }
+
+        const MIN_MATCH: usize = 4;
+        const LAST_LITERALS: usize = 5;
+        const MFLIMIT: usize = 12;
+        let mut out = Vec::with_capacity(data.len());
+        let mut table: HashMap<u32, usize> = HashMap::new();
+        let mut anchor = 0_usize;
+        let mut pos = 0_usize;
+        let max_match_end = data.len().saturating_sub(LAST_LITERALS);
+        while pos.checked_add(MIN_MATCH).is_some_and(|end| end <= max_match_end)
+            && pos.checked_add(MFLIMIT).is_some_and(|limit| limit <= data.len())
+        {
+            let key = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
+            if let Some(previous) = table.insert(key, pos) {
+                let offset = pos.saturating_sub(previous);
+                if offset > 0 && offset <= 65_535 {
+                    let mut match_len = MIN_MATCH;
+                    while pos.checked_add(match_len).is_some_and(|end| end < max_match_end)
+                        && data.get(previous + match_len) == data.get(pos + match_len)
+                    {
+                        match_len += 1;
+                    }
+                    let literals = &data[anchor..pos];
+                    let literal_code = literals.len().min(15);
+                    let match_code = match_len - MIN_MATCH;
+                    out.push(((literal_code as u8) << 4) | match_code.min(15) as u8);
+                    if literals.len() >= 15 {
+                        write_length(&mut out, literals.len() - 15);
+                    }
+                    out.extend_from_slice(literals);
+                    out.extend_from_slice(&(offset as u16).to_le_bytes());
+                    if match_code >= 15 {
+                        write_length(&mut out, match_code - 15);
+                    }
+                    pos += match_len;
+                    anchor = pos;
+                    continue;
+                }
+            }
+            pos += 1;
+        }
+        let literals = &data[anchor..];
+        let literal_code = literals.len().min(15);
+        out.push((literal_code as u8) << 4);
+        if literals.len() >= 15 {
+            write_length(&mut out, literals.len() - 15);
+        }
+        out.extend_from_slice(literals);
+        out
     }
 
     fn lz4_decompress(data: &[u8], max_out: usize) -> std::result::Result<Vec<u8>, String> {
@@ -2576,6 +2693,41 @@ pub(crate) mod se2d {
         })
     }
 
+    /// Merges one planned bin, reading only the page files of its members.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "2D merge helpers take one argument per placement field"
+    )]
+    pub fn merge_bin(
+        sources: &[Source],
+        members: &[(usize, u32, u32)],
+        width: u32,
+        height: u32,
+        merge_id: u64,
+        mut read_page: impl FnMut(&str, usize) -> Option<Vec<u8>>,
+    ) -> std::result::Result<Output, String> {
+        let mut pages = HashMap::new();
+        for &(source_index, _, _) in members {
+            let source = sources.get(source_index).ok_or("bad source index")?;
+            for (name, size) in page_files(source) {
+                if pages.contains_key(&name) {
+                    continue;
+                }
+                let bytes = read_page(&name, size).ok_or_else(|| format!("missing page file '{name}'"))?;
+                if bytes.len() != size {
+                    return Err(format!("page file '{name}' has {} bytes, expected {size}", bytes.len()));
+                }
+                pages.insert(name, bytes);
+            }
+        }
+        let merged = merge_2d(sources, members, width, height, merge_id, &pages)?;
+        Ok(Output {
+            gts: merged.gts,
+            generated_page: merged.generated_page_name.map(|name| (name, merged.generated_pages)),
+            generated_tiles: merged.generated_tiles,
+        })
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "decode/write helpers take one argument per format field"
@@ -2969,7 +3121,6 @@ pub(crate) mod se2d {
         }
 
         let baseline_groups = groups(&sources);
-        let (start_live, _) = crate::alloc_stats::start();
         let started = std::time::Instant::now();
         let mut baseline_outputs: Vec<Vec<u8>> = Vec::new();
         let mut baseline_bytes = 0_usize;
@@ -2985,11 +3136,9 @@ pub(crate) mod se2d {
             }
         }
         let baseline_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let (baseline_peak, baseline_live) = crate::alloc_stats::finish(start_live);
         drop(baseline_outputs);
 
-        let bins = pack_2d(&sources, order);
-        let (start_live2, _) = crate::alloc_stats::start();
+        let bins = pack_2d(&sources, order, None);
         let started = std::time::Instant::now();
         let mut merged_outputs = Vec::new();
         for (bin_index, bin) in bins.iter().enumerate() {
@@ -3008,12 +3157,11 @@ pub(crate) mod se2d {
             );
         }
         let merged_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let (merged_peak, merged_live) = crate::alloc_stats::finish(start_live2);
         let gts_bytes: usize = merged_outputs.iter().map(|m| m.gts.len()).sum();
         let page_bytes: usize = merged_outputs.iter().map(|m| m.generated_pages.len()).sum();
         let generated_tiles: usize = merged_outputs.iter().map(|m| m.generated_tiles).sum();
         println!(
-            "BENCH {label} files={} baseline_slots={} 2d_slots={} baseline_ms={baseline_ms:.2} 2d_ms={merged_ms:.2} baseline_peak_bytes={baseline_peak} baseline_live_bytes={baseline_live} 2d_peak_bytes={merged_peak} 2d_live_bytes={merged_live} baseline_gts_bytes={baseline_bytes} 2d_gts_bytes={gts_bytes} 2d_mip_pages_bytes={page_bytes} 2d_generated_tiles={generated_tiles} 2d_generated_bc_bytes={}",
+            "BENCH {label} files={} baseline_slots={} 2d_slots={} baseline_ms={baseline_ms:.2} 2d_ms={merged_ms:.2} baseline_gts_bytes={baseline_bytes} 2d_gts_bytes={gts_bytes} 2d_mip_pages_bytes={page_bytes} 2d_generated_tiles={generated_tiles} 2d_generated_bc_bytes={}",
             shapes.len(),
             baseline_groups.len(),
             bins.len(),
@@ -3085,10 +3233,6 @@ pub(crate) mod se2d {
         Some((gts, pages))
     }
 
-    fn should_merge_2d(one_d_slots: usize, free_mod_slots: usize) -> bool {
-        one_d_slots > free_mod_slots
-    }
-
     #[test]
     fn se2d_decode_failure_falls_back_to_1d() {
         let high = make_fixture(0, 8, 8, "high");
@@ -3130,6 +3274,51 @@ pub(crate) mod se2d {
         assert!(!should_merge_2d(47, 47));
         assert!(should_merge_2d(48, 47));
         assert!(should_merge_2d(77, 47));
+    }
+
+    #[test]
+    fn se2d_public_plan_and_merge_bin_load_pages() {
+        let high = make_fixture(0, 8, 8, "high");
+        let low = make_fixture(1, 4, 4, "low");
+        let mut pages = high.pages;
+        pages.extend(low.pages);
+        let sources = vec![open_bytes(&high.gts).unwrap(), open_bytes(&low.gts).unwrap()];
+        let listed = page_files(&sources[0]);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].0, "fixture_0.gtp");
+        assert_eq!(listed[0].1, GTP_PAGE);
+        let bins = plan(&sources, &[true, true]);
+        assert_eq!(bins.len(), 1);
+        assert_eq!(bins[0].members.len(), 2);
+        let mut reads = 0;
+        let output = merge_bin(
+            &sources,
+            &bins[0].members,
+            bins[0].width,
+            bins[0].height,
+            7,
+            |name, size| {
+                reads += 1;
+                let bytes = pages.get(name)?;
+                assert_eq!(bytes.len(), size);
+                Some(bytes.clone())
+            },
+        )
+        .unwrap();
+        assert_eq!(reads, 2);
+        assert!(output.generated_tiles > 0);
+        assert!(output.generated_page.is_some());
+        let parsed = open_bytes(&output.gts).unwrap();
+        assert_eq!(parsed.names().count(), 2);
+
+        let missing = merge_bin(&sources, &bins[0].members, bins[0].width, bins[0].height, 8, |_, _| {
+            None
+        });
+        let error = missing.err().expect("merge_bin must reject a missing page");
+        assert!(error.contains("missing page file"), "{error}");
+        let excluded = plan(&sources, &[false, true]);
+        assert_eq!(excluded.len(), 1);
+        assert_eq!(excluded[0].members.len(), 1);
     }
 
     #[test]
@@ -3262,10 +3451,9 @@ pub(crate) mod se2d {
             sources.push(source);
         }
         assert!(!sources.is_empty(), "no real mods loaded");
-        let bins = pack_2d(&sources, Order2D::Input);
+        let bins = pack_2d(&sources, Order2D::Input, None);
         println!("real mods={} 2d_bins={}", sources.len(), bins.len());
         let baseline_groups = groups(&sources);
-        let (baseline_live, _) = crate::alloc_stats::start();
         let baseline_started = std::time::Instant::now();
         let mut baseline_outputs = Vec::new();
         for group in &baseline_groups {
@@ -3275,9 +3463,8 @@ pub(crate) mod se2d {
             }
         }
         let baseline_ms = baseline_started.elapsed().as_secs_f64() * 1000.0;
-        let (baseline_peak, _) = crate::alloc_stats::finish(baseline_live);
         println!(
-            "REAL BENCH baseline groups={} merged_groups={} ms={baseline_ms:.3} peak_bytes={baseline_peak}",
+            "REAL BENCH baseline groups={} merged_groups={} ms={baseline_ms:.3}",
             baseline_groups.len(),
             baseline_outputs.len()
         );
@@ -3299,7 +3486,6 @@ pub(crate) mod se2d {
         for (bin_index, bin) in bins.iter().enumerate() {
             let placement: Vec<(usize, u32, u32)> = bin.members.clone();
             let (width, height) = bin.dimensions();
-            let (merge_live, _) = crate::alloc_stats::start();
             let merge_started = std::time::Instant::now();
             let merge_result = merge_2d(
                 &sources,
@@ -3310,7 +3496,6 @@ pub(crate) mod se2d {
                 &input_pages,
             );
             let merge_ms = merge_started.elapsed().as_secs_f64() * 1000.0;
-            let (merge_peak, _) = crate::alloc_stats::finish(merge_live);
             let merged = match merge_result {
                 Ok(merged) => merged,
                 Err(error) => {
@@ -3319,7 +3504,7 @@ pub(crate) mod se2d {
                 }
             };
             println!(
-                "REAL 2D bin {bin_index}: {}x{} ms={merge_ms:.3} peak_bytes={merge_peak} gts_bytes={} page_bytes={}",
+                "REAL 2D bin {bin_index}: {}x{} ms={merge_ms:.3} gts_bytes={} page_bytes={}",
                 width,
                 height,
                 merged.gts.len(),
