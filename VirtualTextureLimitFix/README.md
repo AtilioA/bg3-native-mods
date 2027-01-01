@@ -6,7 +6,7 @@ This mod merges the files of all mods in memory while the game starts. Many mods
 
 The mod does not change PAKs, game files or saves. A file that it cannot merge gets a slot of its own, as without the mod.
 
-**If you use Script Extender, use v34 or newer.** With v33, skin from body texture mods can be black from a distance.
+**If you use Script Extender, try to use v34 or newer.** With v33, skin from body texture mods can be black from a distance.
 
 ## Install
 
@@ -19,4 +19,4 @@ To uninstall, remove `VirtualTextureLimitFix.dll`, `VirtualTextureLimitFix.ini` 
 
 ## Build
 
-Use Rust and Python 3.11+ with `pefile` and `capstone`. Run `.\build.ps1 -GameExe <bg3_dx11.exe> -RequireExe`, or `.\release.ps1 -GameExe <bg3_dx11.exe>` for the ZIPs. Neither starts the game. The repository's `TESTED_BUILDS.md` lists the game builds that pass the offline test.
+Use Rust and Python 3.11+ with `pefile` and `capstone`. Run `.\build.ps1 -GameExe <bg3_dx11.exe> -RequireExe`, or `.\release.ps1 -GameExe <bg3_dx11.exe>` for the ZIP. Neither starts the game. The repository's `TESTED_BUILDS.md` lists the game builds that pass the offline test.

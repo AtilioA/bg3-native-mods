@@ -1,6 +1,5 @@
-# Builds Release and packages distribution zips into dist\.
+# Builds Release and packages the distribution zip into dist\.
 # - IGMMDisabler-<version>-bin.zip  : DLL + README + LICENSE
-# - IGMMDisabler-<version>-src.zip  : minimal buildable source (main.cpp, CMake, build script, LICENSE)
 param(
     [string]$Version = '1.0.0',
     # Skip the build step and repackage from the existing DLL.
@@ -39,14 +38,6 @@ New-Package "IGMMDisabler-$Version-bin" @{
     $dll                        = 'IGMMDisabler'
     "$root\README.md"           = 'IGMMDisabler'
     "$root\LICENSE"             = 'IGMMDisabler'
-}
-
-New-Package "IGMMDisabler-$Version-src" @{
-    "$root\CMakeLists.txt"      = 'IGMMDisabler'
-    "$root\build.ps1"           = 'IGMMDisabler'
-    "$root\README.md"           = 'IGMMDisabler'
-    "$root\LICENSE"             = 'IGMMDisabler'
-    "$root\src\main.cpp"        = 'IGMMDisabler\src'
 }
 
 Remove-Item (Join-Path $dist 'stage') -Recurse -Force

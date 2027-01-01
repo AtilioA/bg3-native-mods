@@ -1,4 +1,4 @@
-"""Package the current build or verify a player/source ZIP pair against this checkout."""
+"""Package the current build or verify a player ZIP against this checkout."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import tomllib
 import zipfile
 from pathlib import Path
@@ -72,40 +71,24 @@ def write_zip(path: Path, files: dict[str, Path]) -> None:
             archive.writestr(zipfile.ZipInfo(name, (2026, 1, 1, 0, 0, 0)), file.read_bytes(), compress_type=zipfile.ZIP_DEFLATED)
 
 
-def source_files() -> list[str]:
-    sources = [
-        *SHARED, "Cargo.toml", "Cargo.lock", ".cargo/config.toml", ".gitignore", "rustfmt.toml", "clippy.toml", "rust-toolchain.toml",
-        "build.ps1", "release.ps1", "reload.ps1", "verify.ps1", "tools/verify_release.py",
-        "tools/check_architecture.py", "tools/check_coverage.py", "tools/add_core.py",
-        "verification/loom/Cargo.toml", "verification/loom/Cargo.lock", "verification/loom/checks.rs",
-    ]
-    if (ROOT / "core").exists():
-        sources.append("core/Cargo.toml")
-    for folder in ("src", "core/src"):
-        sources.extend(file.relative_to(ROOT).as_posix() for file in (ROOT / folder).rglob("*.rs"))
-    return sources
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--package", action="store_true", help="Build ZIPs in dist and test source rebuild")
+    parser.add_argument("--package", action="store_true", help="Build the player ZIP in dist")
     parser.add_argument("--player-zip", type=Path)
-    parser.add_argument("--src-zip", type=Path)
     parser.add_argument("--debug-dll", type=Path)
     parser.add_argument("--debug-marker", action="append", default=[], help="Marker expected only in debug DLL")
     parser.add_argument("--check-build", type=Path, help="Optional build check script")
     parser.add_argument("--exe", type=Path, help="Executable passed to --check-build")
     args = parser.parse_args()
-    if args.package and (args.player_zip or args.src_zip):
-        parser.error("choose --package or an existing --player-zip and --src-zip pair")
-    if not args.package and not (args.player_zip and args.src_zip):
-        parser.error("provide --package or both --player-zip and --src-zip")
+    if args.package and args.player_zip:
+        parser.error("choose --package or an existing --player-zip")
+    if not args.package and not args.player_zip:
+        parser.error("provide --package or --player-zip")
 
     name = PACKAGE["name"]
     root = f"{name}-{PACKAGE['version']}"
     player = {f"{name}/{file}": ROOT / file for file in SHARED}
     player[f"{name}/{name}.dll"] = DIST / f"{name}.dll"
-    source = {f"{root}/{file}": ROOT / file for file in source_files()}
 
     markers = args.debug_marker or DEBUG_MARKERS
     if args.debug_dll or args.package:
@@ -118,24 +101,12 @@ def main() -> None:
 
     if not args.package:
         check_zip(args.player_zip, player, markers)
-        check_zip(args.src_zip, source, markers)
         return
 
-    with tempfile.TemporaryDirectory(dir=DIST) as temp:
-        player_zip, src_zip = Path(temp) / f"{root}.zip", Path(temp) / f"{root}-src.zip"
-        write_zip(player_zip, player)
-        write_zip(src_zip, source)
-        check_zip(player_zip, player, markers)
-        check_zip(src_zip, source, markers)
-        with zipfile.ZipFile(src_zip) as archive:
-            archive.extractall(temp)
-        # A fresh target directory: the rebuild must not reuse or replace the DLL that was checked.
-        subprocess.run(
-            ["cargo", "build", "--release", "--locked"], cwd=Path(temp) / root, check=True,
-            env=dict(os.environ, CARGO_TARGET_DIR=str(Path(temp).resolve() / "target")),
-        )
-        for path in (player_zip, src_zip):
-            print(f"Published locally: {path.replace(DIST / path.name)}")
+    player_zip = DIST / f"{root}.zip"
+    write_zip(player_zip, player)
+    check_zip(player_zip, player, markers)
+    print(f"Published locally: dist/{player_zip.name}")
 
 
 if __name__ == "__main__":
