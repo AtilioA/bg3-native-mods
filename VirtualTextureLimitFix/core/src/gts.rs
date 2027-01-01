@@ -126,7 +126,6 @@ fn parent(tag: [u8; 4], value: &[u8]) -> Result<Vec<u8>> {
 }
 
 struct Texture {
-    /// Lower-case name.
     name: String,
     node: Vec<u8>,
     /// Where `node` has the column of the texture's first pixel.
@@ -146,8 +145,9 @@ impl Texture {
             match &part.tag {
                 b"NAME" => {
                     let (units, _) = part.value.as_chunks();
-                    let units: Vec<_> = units.iter().map(|unit| u16::from_le_bytes(*unit)).collect();
-                    name = Some(String::from_utf16_lossy(&units).to_lowercase());
+                    let units = units.iter().map(|unit| u16::from_le_bytes(*unit));
+                    let units: Vec<_> = units.take_while(|unit| *unit != 0).collect();
+                    name = Some(String::from_utf16_lossy(&units));
                 }
                 b"XXXX" if part.value.len() == 4 => column = Some(place(part.value)),
                 // The merged file has no thumbnails.
@@ -201,6 +201,11 @@ pub struct Source {
 }
 
 impl Source {
+    /// The names of the textures, in the order of the file.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.textures.iter().map(|texture| texture.name.as_str())
+    }
+
     /// Reads a file with `read(offset, size)`. `folder` leads from the merged file to this one and ends with a slash.
     /// # Errors
     /// If the file is damaged or has a format that this module does not know.
@@ -337,14 +342,15 @@ fn rename(folder: &str, mut page_files: Vec<u8>) -> Result<Vec<u8>> {
 
 /// Files that fit into one merged file.
 #[derive(Default)]
-struct Group<'a> {
+struct Group {
     width: u32,
     pages: usize,
-    names: HashSet<&'a str>,
+    /// In lower case.
+    names: HashSet<String>,
     members: Vec<usize>,
 }
 
-impl<'a> Group<'a> {
+impl Group {
     fn accepts(&self, source: &Source, sources: &[Source]) -> bool {
         let Some(first) = self.members.first().and_then(|first| sources.get(*first)) else {
             return true;
@@ -359,16 +365,15 @@ impl<'a> Group<'a> {
             && self.width.saturating_add(source.width) <= MAX_WIDTH
             && self.pages.saturating_add(source.page_files.len()) <= usize::from(u16::MAX) * PAGE_FILE
             // The game finds a texture by its name in the file.
-            && !source.textures.iter().any(|texture| self.names.contains(texture.name.as_str()))
+            && !source.names().any(|name| self.names.contains(&name.to_lowercase()))
             // The page files name their codec by its number.
             && codecs.all(|a| source.codecs.iter().all(|b| a.id != b.id || a == b))
     }
 
-    fn insert(&mut self, position: usize, source: &'a Source) {
+    fn insert(&mut self, position: usize, source: &Source) {
         self.width = self.width.saturating_add(source.width);
         self.pages = self.pages.saturating_add(source.page_files.len());
-        self.names
-            .extend(source.textures.iter().map(|texture| texture.name.as_str()));
+        self.names.extend(source.names().map(str::to_lowercase));
         self.members.push(position);
     }
 }
@@ -376,7 +381,7 @@ impl<'a> Group<'a> {
 /// Divides `sources` into as few merged files as possible. Returns their positions in `sources`.
 #[must_use]
 pub fn groups(sources: &[Source]) -> Vec<Vec<usize>> {
-    let mut groups: Vec<Group<'_>> = Vec::new();
+    let mut groups: Vec<Group> = Vec::new();
     for (position, source) in sources.iter().enumerate() {
         if let Some(group) = groups.iter_mut().find(|group| group.accepts(source, sources)) {
             group.insert(position, source);

@@ -8,9 +8,9 @@
 
 use core::slice;
 use std::{
-    collections::HashMap,
-    mem,
-    sync::{Mutex, OnceLock, PoisonError},
+    collections::{HashMap, HashSet},
+    mem, ptr,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
     time::Instant,
 };
 
@@ -36,9 +36,32 @@ const _: () = assert!(size_of::<GameString>() == 0x18);
 type Open = unsafe extern "system" fn(manager: usize, layers: u32, path: &GameString, chunked: u8) -> i8;
 type Close = unsafe extern "system" fn(manager: usize, unused: usize, path: &GameString);
 
+/// Writes the text of a name to `text` and returns `text`.
+type ReadName = unsafe extern "system" fn(name: usize, text: *mut Text) -> *mut Text;
+
+/// The text of a name. It also ends with a zero.
+#[repr(C)]
+struct Text {
+    start: *const u8,
+    length: u32,
+}
+const _: () = assert!(size_of::<Text>() == 0x10);
+
+/// From the name of a texture to the name of its file, in a texture resource.
+const FILE_NAME: usize = 4;
+
 struct Functions {
     open: Open,
     close: Close,
+    name: ReadName,
+}
+
+/// What the game would find in a merged file without this mod.
+struct Original {
+    /// The first texture of the mod's own file, with a zero at the end.
+    first: String,
+    /// All textures of the merged file.
+    names: Arc<HashSet<String>>,
 }
 
 #[derive(Default)]
@@ -53,6 +76,9 @@ struct Files {
 static FUNCTIONS: OnceLock<Functions> = OnceLock::new();
 /// Held while the game opens the files, so that other textures wait for them, as they do for the game's own lock.
 static FILES: Mutex<Option<Files>> = Mutex::new(None);
+/// By the lower-case name of the mod's file, without folder and extension. Entries are never freed.
+/// Never call the game with this lock: the game holds a lock of its own when it asks for a name.
+static ORIGINALS: Mutex<Option<HashMap<String, &'static Original>>> = Mutex::new(None);
 
 impl GameString {
     /// Borrows `text`. The game copies what it keeps.
@@ -85,6 +111,13 @@ impl GameString {
 /// The same text for every spelling of a path.
 fn key(path: &str) -> String {
     path.replace('\\', "/").to_ascii_lowercase()
+}
+
+/// The name of a file without folder and extension.
+fn stem(path: &str) -> String {
+    let path = key(path);
+    let name = path.rsplit('/').next().unwrap_or_default();
+    name.strip_suffix(".gts").unwrap_or(name).to_owned()
 }
 
 fn text(path: &GameString) -> String {
@@ -135,8 +168,16 @@ fn open_merged(game: &Functions, manager: usize, files: &mut Files, group: &[(&S
     if !open(game, manager, &path) {
         return false;
     }
-    for (source, _) in group {
-        files.merged.insert(key(source), path.clone());
+    let names = sources.iter().flat_map(|source| source.names());
+    let names = Arc::new(names.map(str::to_owned).collect::<HashSet<_>>());
+    let mut originals = ORIGINALS.lock().unwrap_or_else(PoisonError::into_inner);
+    let originals = originals.get_or_insert_default();
+    for (path_of_mod, source) in group {
+        files.merged.insert(key(path_of_mod), path.clone());
+        if let Some(first) = source.names().next() {
+            let (first, names) = (format!("{first}\0"), Arc::clone(&names));
+            originals.insert(stem(path_of_mod), Box::leak(Box::new(Original { first, names })));
+        }
     }
     true
 }
@@ -233,16 +274,55 @@ unsafe extern "system" fn unload(manager: usize, unused: usize, path: &GameStrin
     }
 }
 
+/// Replaces the calls that read a texture's name to find it in its file. If the file has no such texture, the game takes
+/// the first one. In a merged file, that is one of another mod, so this gives the name of the first one of the mod's file.
+unsafe extern "system" fn texture_name(name: usize, text: *mut Text) -> *mut Text {
+    let Some(game) = FUNCTIONS.get() else {
+        return text;
+    };
+    let read = |name| {
+        let mut text = Text {
+            start: ptr::null(),
+            length: 0,
+        };
+        // SAFETY: both names are in the texture resource. Their text stays as long as the resource.
+        let bytes = unsafe {
+            (game.name)(name, &raw mut text);
+            slice::from_raw_parts(text.start, text.length as usize)
+        };
+        String::from_utf8_lossy(bytes)
+    };
+    let file = read(name.wrapping_sub(FILE_NAME)).to_ascii_lowercase();
+    let original = {
+        let originals = ORIGINALS.lock().unwrap_or_else(PoisonError::into_inner);
+        originals.as_ref().and_then(|files| files.get(&file).copied())
+    };
+    if let Some(original) = original
+        && !original.names.contains(&*read(name))
+        && let Ok(length) = u32::try_from(original.first.len().saturating_sub(1))
+    {
+        let start = original.first.as_ptr();
+        // SAFETY: the game has room for the text there.
+        unsafe { text.write(Text { start, length }) };
+        return text;
+    }
+    // SAFETY: the original call.
+    unsafe { (game.name)(name, text) }
+}
+
 pub(crate) fn install(game: &Game) -> Result<(), String> {
-    let (open, close) = (game.at("open")?, game.at("close")?);
+    let (open, close, name) = (game.at("open")?, game.at("close")?, game.at("string")?);
     let (preload, texture, texture_close, unload): (Open, Open, Close, Close) =
         (preload, texture, texture_close, unload);
+    let texture_name: ReadName = texture_name;
     let mut calls = Vec::new();
     for (site, expected, replacement) in [
         ("preload_open", open, preload as usize),
         ("texture_open", open, texture as usize),
         ("texture_close", close, texture_close as usize),
         ("unload_close", close, unload as usize),
+        ("draw_name", name, texture_name as usize),
+        ("size_name", name, texture_name as usize),
     ] {
         calls.push(patch::Redirect {
             at: game.at(site)?,
@@ -250,11 +330,12 @@ pub(crate) fn install(game: &Game) -> Result<(), String> {
             replacement,
         });
     }
-    // SAFETY: both addresses are the functions that the verified calls use.
+    // SAFETY: the addresses are the functions that the verified calls use.
     FUNCTIONS.get_or_init(|| unsafe {
         Functions {
             open: function!(open => Open),
             close: function!(close => Close),
+            name: function!(name => ReadName),
         }
     });
     files::install(game)?;
@@ -297,6 +378,38 @@ mod tests {
         let mut open = OPEN.lock().unwrap();
         let file = open.iter_mut().find(|(name, _)| *name == text(path));
         file.expect("the game crashes on a file that is not open").1 -= 1;
+    }
+
+    /// The names of a texture resource: its file, then its texture.
+    type Names = [u32; 2];
+    const TEXTS: [&str; 6] = ["A\0", "b\0", "Odd\0", "a\0", "missing\0", "\0"];
+
+    /// A name is a position in `TEXTS`.
+    unsafe extern "system" fn game_name(name: usize, out: *mut Text) -> *mut Text {
+        // SAFETY: the test passes names and room for a text.
+        unsafe {
+            let text = TEXTS[*(name as *const u32) as usize];
+            out.write(Text {
+                start: text.as_ptr(),
+                length: u32::try_from(text.len() - 1).unwrap(),
+            });
+        }
+        out
+    }
+
+    /// The name that the game looks for, read up to its zero.
+    fn looked_up(names: &Names) -> String {
+        let mut out = Text {
+            start: ptr::null(),
+            length: 0,
+        };
+        // SAFETY: the names and the text outlive the call, and every text ends with a zero.
+        unsafe {
+            let text = &*texture_name(ptr::from_ref(names) as usize + FILE_NAME, &raw mut out);
+            let name = core::ffi::CStr::from_ptr(text.start.cast());
+            assert_eq!(name.count_bytes(), text.length as usize);
+            name.to_str().unwrap().to_owned()
+        }
     }
 
     /// A real file format with one tile and the texture `name`, one letter long.
@@ -343,6 +456,7 @@ mod tests {
         let _ = FUNCTIONS.set(Functions {
             open: game_open,
             close: game_close,
+            name: game_name,
         });
         let call = |hook: Open, path: &str| {
             // SAFETY: the stand-ins ignore the manager.
@@ -374,6 +488,17 @@ mod tests {
             close(texture_close, path);
         }
         expect(&[(ODD, 1), (MERGED, 1), (GAME, 0)]);
+
+        // File A, B or the odd one, with the texture of A, a wrong name or an empty one.
+        for (names, expected) in [
+            ([0, 3], "a"),
+            ([0, 4], "a"),
+            ([1, 4], "b"),
+            ([1, 5], "b"),
+            ([2, 4], "missing"),
+        ] {
+            assert_eq!(looked_up(&names), expected);
+        }
 
         let merged = fake::library_reads(MERGED, 0, 0xc0).unwrap();
         assert!(merged.starts_with(b"GRPG"));

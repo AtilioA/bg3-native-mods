@@ -47,7 +47,7 @@ A slot is never freed while the game runs. `CloseVirtualTextureFile` (`0x20a0320
 
 ## The patch
 
-Four `call rel32` instructions and three entries of one function table are redirected. No game function is overwritten.
+Six `call rel32` instructions and three entries of one function table are redirected. No game function is overwritten.
 
 | Call | DX11 | Vulkan | New behaviour |
 |---|---|---|---|
@@ -55,12 +55,16 @@ Four `call rel32` instructions and three entries of one function table are redir
 | Texture loads: open | `0x3db0723` | `0x3daf683` | The first one after mods loaded merges and opens the remembered files. Then: open the merged file instead of the mod's file |
 | Texture unloads: close | `0x3db081e` | `0x3daf77e` | Close the merged file instead of the mod's file |
 | Mod unloads: close | `0x3cb85d5` | `0x3cb8de5` | Do nothing for a merged file. The game would crash on a file that it did not open |
+| Texture drawn: read its name | `0x20a0890` | `0x20a1eb0` | Replace a name that no texture of the merged file has, see below |
+| Texture size asked: read its name | `0x20a25fa` | `0x20a3a6a` | The same |
 
 The game function that opens a file is `0x3d281e0` (Vulkan `0x3d28630`), and the one that closes it is `0x3d282c0` (`0x3d28710`).
 
 **Files in memory.** Granite reads files through an object of the game at `0x5ef1a70` (Vulkan `0x617ad10`). Its table has the functions to read (`+0`, `0x20a8f10`), open (`+0x18`, `0x20a90c0`) and close (`+0x20`, `0x20a9230`). The mod answers for its own files and passes on all other calls. It also uses the original functions to read the mods' files, so PAKs work.
 
 **Finding a texture.** The game looks up the path of a texture's file, opens it, and searches the texture by name in it. So only the path has to change. Texture resources stay as they are.
+
+**Wrong texture names.** If a file has no texture with the wanted name, the game takes the first one of the file. Many files have only one texture, so a wrong name in a mod can go unnoticed. In a merged file, the first texture is one of another mod. So the mod then gives the name of the first texture of the mod's own file. Two rare cases remain: a wrong name that a texture of another merged mod has, and the same wrong name in two merged mods, because the game remembers results by name.
 
 **Why the first texture is the right moment.** A probe of the unmodified game showed that Script Extender loads the first texture about 2.2 s after the last mod file, and no other texture loads in between. Nothing streams yet.
 

@@ -19,6 +19,10 @@ ADDRESSES = {
     "close": {"at": 0x3CB85D5, "target": True, "expected": 0x3D282C0},
     # Closes the file of a VirtualTextureResource, in its Unload function.
     "texture_close": call(0x3DB081E, 0x3DB0817),
+    # Read the texture name of a VirtualTextureResource. If its file has no such texture, they take the first one.
+    "draw_name": call(0x20A0890, 0x20A0888),
+    "size_name": call(0x20A25FA, 0x20A25F1),
+    "string": {"at": 0x20A0890, "target": True, "expected": 0x40F7EA0},
     # The object that opens and reads .gts files. The game passes it to its texture library.
     # The compiler built that function differently for bg3.exe (Vulkan), so it has a pattern of its own.
     "files": {
