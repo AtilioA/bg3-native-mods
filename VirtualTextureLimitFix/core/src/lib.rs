@@ -6,6 +6,10 @@ pub mod gts;
 
 #[cfg(test)]
 pub(crate) mod alloc_stats {
+    #![allow(
+        clippy::arithmetic_side_effects,
+        reason = "test-only allocator accounting uses allocation sizes"
+    )]
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -41,8 +45,10 @@ pub(crate) mod alloc_stats {
         (peak.saturating_sub(live_at_start), live.saturating_sub(live_at_start))
     }
 
+    // SAFETY: each method forwards to the system allocator unchanged and only adjusts counters.
     unsafe impl GlobalAlloc for Counting {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: the caller of GlobalAlloc::alloc provides a valid layout.
             let ptr = unsafe { System.alloc(layout) };
             if !ptr.is_null() {
                 add(layout.size());
@@ -52,10 +58,12 @@ pub(crate) mod alloc_stats {
 
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
             sub(layout.size());
+            // SAFETY: ptr and layout come from the caller of GlobalAlloc::dealloc.
             unsafe { System.dealloc(ptr, layout) };
         }
 
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            // SAFETY: ptr, layout and new_size come from the caller of GlobalAlloc::realloc.
             let new_ptr = unsafe { System.realloc(ptr, layout, new_size) };
             if !new_ptr.is_null() {
                 if new_size >= layout.size() {

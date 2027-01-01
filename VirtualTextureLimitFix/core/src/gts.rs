@@ -131,7 +131,7 @@ struct Texture {
     /// Where `node` has the column of the texture's first pixel.
     column: usize,
     /// Where `node` has the row of the texture's first pixel.
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "kept to mirror the texture XXXX/YYYY layout when copying nodes")]
     row: usize,
 }
 
@@ -969,10 +969,7 @@ pub(crate) mod se2d {
                 .checked_add(source.page_files.len() / PAGE_FILE)
                 .and_then(|pages| pages.checked_add(1))
                 .is_some_and(|pages| pages <= usize::from(u16::MAX))
-                && self
-                    .layers
-                    .as_ref()
-                    .is_none_or(|layers| *layers == source.layers)
+                && self.layers.as_ref().is_none_or(|layers| *layers == source.layers)
                 && !source.names().any(|name| self.names.contains(&name.to_lowercase()))
                 && codecs_compatible(&self.codecs, &source.codecs)
         }
@@ -1136,9 +1133,7 @@ pub(crate) mod se2d {
     #[test]
     #[ignore = "SE-style 2D packing experiment; run with --ignored --nocapture"]
     fn packing_eval_2d() {
-        let root = std::path::PathBuf::from(
-            std::env::var_os("VTLF_EVAL_TESTBED").expect("set VTLF_EVAL_TESTBED"),
-        );
+        let root = std::path::PathBuf::from(std::env::var_os("VTLF_EVAL_TESTBED").expect("set VTLF_EVAL_TESTBED"));
         let mut cases = vec![
             ("real-41", root.join("d/corpus"), None),
             ("realistic-100", root.join("c/gts/realistic"), Some(100)),
@@ -1183,1801 +1178,1567 @@ pub(crate) mod se2d {
                         area == u64::from(SLOT_W) * u64::from(SLOT_H)
                     })
                     .count();
-                println!(
-                    "2D {},{},{},{:.3} ms",
-                    order.name(),
-                    bins.len(),
-                    full,
-                    elapsed
-                );
+                println!("2D {},{},{},{:.3} ms", order.name(), bins.len(), full, elapsed);
             }
         }
     }
 
-        const SIDE: usize = PIXELS as usize;
-        const PAD_SIDE: usize = TILE as usize;
-        const MIP_SIDE: usize = PAD_SIDE / 2;
-        const BC_TILE: usize = PAD_SIDE * PAD_SIDE;
-        const BC_MIP: usize = MIP_SIDE * MIP_SIDE;
-        const GTP_HEADER: usize = 24;
-        const GTP_PAGE: usize = PAGE_SIZE as usize;
-        const MIPS_NAME: &str = "VTFL2D_Mips.gtp";
-        const GTP_MAGIC: u32 = 0x5041_5247;
+    const SIDE: usize = PIXELS as usize;
+    const PAD_SIDE: usize = TILE as usize;
+    const MIP_SIDE: usize = PAD_SIDE / 2;
+    const BC_TILE: usize = PAD_SIDE * PAD_SIDE;
+    const BC_MIP: usize = MIP_SIDE * MIP_SIDE;
+    const GTP_HEADER: usize = 24;
+    const GTP_PAGE: usize = PAGE_SIZE as usize;
+    const MIPS_NAME: &str = "VTFL2D_Mips.gtp";
+    const GTP_MAGIC: u32 = 0x5041_5247;
 
-        fn read_u32(data: &[u8], at: usize) -> Option<u32> {
-            data.get(at..at + 4)
-                .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
+    fn read_u32(data: &[u8], at: usize) -> Option<u32> {
+        data.get(at..at + 4)
+            .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
+    }
+
+    fn read_u16(data: &[u8], at: usize) -> Option<u16> {
+        data.get(at..at + 2)
+            .map(|bytes| u16::from_le_bytes(bytes.try_into().unwrap()))
+    }
+
+    fn c_string(bytes: &[u8]) -> String {
+        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+        String::from_utf8_lossy(&bytes[..end]).into_owned()
+    }
+
+    fn page_file_names(page_files: &[u8]) -> Vec<String> {
+        page_files
+            .chunks_exact(PAGE_FILE)
+            .map(|entry| {
+                let units: Vec<u16> = entry[..512]
+                    .chunks_exact(2)
+                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                    .take_while(|&unit| unit != 0)
+                    .collect();
+                String::from_utf16_lossy(&units)
+            })
+            .collect()
+    }
+
+    fn page_entry(name: &str, num_pages: u32, checksum: [u8; 16]) -> Vec<u8> {
+        let mut entry = vec![0_u8; PAGE_FILE];
+        let units: Vec<u16> = name.encode_utf16().collect();
+        assert!(units.len() < 256);
+        for (i, unit) in units.iter().enumerate() {
+            entry[i * 2..i * 2 + 2].copy_from_slice(&unit.to_le_bytes());
         }
+        entry[512..516].copy_from_slice(&num_pages.to_le_bytes());
+        entry[516..532].copy_from_slice(&checksum);
+        entry[532..536].copy_from_slice(&2_u32.to_le_bytes());
+        entry
+    }
 
-        fn read_u16(data: &[u8], at: usize) -> Option<u16> {
-            data.get(at..at + 2)
-                .map(|bytes| u16::from_le_bytes(bytes.try_into().unwrap()))
-        }
+    struct GtpPage {
+        chunks: Vec<u8>,
+        offsets: Vec<u32>,
+        budget: usize,
+    }
 
-        fn c_string(bytes: &[u8]) -> String {
-            let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-            String::from_utf8_lossy(&bytes[..end]).into_owned()
-        }
+    struct GtpWriter {
+        guid: [u8; 16],
+        pages: Vec<GtpPage>,
+    }
 
-        fn page_file_names(page_files: &[u8]) -> Vec<String> {
-            page_files
-                .chunks_exact(PAGE_FILE)
-                .map(|entry| {
-                    let units: Vec<u16> = entry[..512]
-                        .chunks_exact(2)
-                        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-                        .take_while(|&unit| unit != 0)
-                        .collect();
-                    String::from_utf16_lossy(&units)
-                })
-                .collect()
-        }
-
-        fn page_entry(name: &str, num_pages: u32, checksum: [u8; 16]) -> Vec<u8> {
-            let mut entry = vec![0_u8; PAGE_FILE];
-            let units: Vec<u16> = name.encode_utf16().collect();
-            assert!(units.len() < 256);
-            for (i, unit) in units.iter().enumerate() {
-                entry[i * 2..i * 2 + 2].copy_from_slice(&unit.to_le_bytes());
+    impl GtpWriter {
+        fn new(seed: u64) -> Self {
+            let mut state = seed ^ 0x9e37_79b9_7f4a_7c15;
+            let mut guid = [0_u8; 16];
+            for chunk in guid.chunks_exact_mut(8) {
+                state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let mut value = state;
+                value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                value ^= value >> 31;
+                chunk.copy_from_slice(&value.to_le_bytes());
             }
-            entry[512..516].copy_from_slice(&num_pages.to_le_bytes());
-            entry[516..532].copy_from_slice(&checksum);
-            entry[532..536].copy_from_slice(&2_u32.to_le_bytes());
-            entry
+            guid[0] |= 1;
+            Self {
+                guid,
+                pages: Vec::new(),
+            }
         }
 
-        struct GtpPage {
-            chunks: Vec<u8>,
-            offsets: Vec<u32>,
-            budget: usize,
-        }
-
-        struct GtpWriter {
-            guid: [u8; 16],
-            pages: Vec<GtpPage>,
-        }
-
-        impl GtpWriter {
-            fn new(seed: u64) -> Self {
-                let mut state = seed ^ 0x9e37_79b9_7f4a_7c15;
-                let mut guid = [0_u8; 16];
-                for chunk in guid.chunks_exact_mut(8) {
-                    state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-                    let mut value = state;
-                    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-                    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-                    value ^= value >> 31;
-                    chunk.copy_from_slice(&value.to_le_bytes());
+        fn add(&mut self, codec: u32, parameter_block: u32, data: &[u8]) -> std::result::Result<(u16, u16), String> {
+            let chunk_size = 4_usize
+                .checked_add(12)
+                .and_then(|size| size.checked_add(data.len()))
+                .ok_or_else(|| "chunk size overflow".to_string())?;
+            let need_new = self
+                .pages
+                .last()
+                .is_none_or(|page| page.budget.saturating_add(chunk_size) > GTP_PAGE);
+            if need_new {
+                let budget = 4 + if self.pages.is_empty() { GTP_HEADER } else { 0 };
+                if budget.saturating_add(chunk_size) > GTP_PAGE {
+                    return Err("chunk does not fit a page".to_string());
                 }
-                guid[0] |= 1;
-                Self {
-                    guid,
-                    pages: Vec::new(),
-                }
+                self.pages.push(GtpPage {
+                    chunks: Vec::new(),
+                    offsets: Vec::new(),
+                    budget,
+                });
             }
-
-            fn add(
-                &mut self,
-                codec: u32,
-                parameter_block: u32,
-                data: &[u8],
-            ) -> std::result::Result<(u16, u16), String> {
-                let chunk_size = 4_usize
-                    .checked_add(12)
-                    .and_then(|size| size.checked_add(data.len()))
-                    .ok_or_else(|| "chunk size overflow".to_string())?;
-                let need_new = self
-                    .pages
-                    .last()
-                    .is_none_or(|page| page.budget.saturating_add(chunk_size) > GTP_PAGE);
-                if need_new {
-                    let budget = 4 + if self.pages.is_empty() { GTP_HEADER } else { 0 };
-                    if budget.saturating_add(chunk_size) > GTP_PAGE {
-                        return Err("chunk does not fit a page".to_string());
-                    }
-                    self.pages.push(GtpPage {
-                        chunks: Vec::new(),
-                        offsets: Vec::new(),
-                        budget,
-                    });
-                }
-                let page_number = self.pages.len().checked_sub(1).ok_or("no page")?;
-                let page_index = u16::try_from(page_number).map_err(|_| "too many pages")?;
-                let page = self.pages.get_mut(page_number).ok_or("no page")?;
-                let chunk_index =
-                    u16::try_from(page.offsets.len()).map_err(|_| "too many chunks")?;
-                let offset = u32::try_from(page.chunks.len()).map_err(|_| "page too large")?;
-                let size = u32::try_from(data.len()).map_err(|_| "chunk too large")?;
-                page.offsets.push(offset);
-                let start = page.chunks.len();
-                let needed = start
-                    .checked_add(12)
-                    .and_then(|len| len.checked_add(data.len()))
-                    .ok_or("page size overflow")?;
-                page.chunks.resize(needed, 0);
-                let mut at = start;
-                page.chunks[at..at + 4].copy_from_slice(&codec.to_le_bytes());
-                page.chunks[at + 4..at + 8].copy_from_slice(&parameter_block.to_le_bytes());
-                page.chunks[at + 8..at + 12].copy_from_slice(&size.to_le_bytes());
-                at += 12;
-                page.chunks[at..at + data.len()].copy_from_slice(data);
-                page.budget = page.budget.saturating_add(chunk_size);
-                Ok((page_index, chunk_index))
-            }
-
-            fn write(&self) -> Vec<u8> {
-                let mut out = Vec::with_capacity(self.pages.len() * GTP_PAGE);
-                for (page_index, page) in self.pages.iter().enumerate() {
-                    let mut buf = vec![0_u8; GTP_PAGE];
-                    let mut at = 0;
-                    if page_index == 0 {
-                        buf[0..4].copy_from_slice(&GTP_MAGIC.to_le_bytes());
-                        buf[4..8].copy_from_slice(&4_u32.to_le_bytes());
-                        buf[8..24].copy_from_slice(&self.guid);
-                        at = GTP_HEADER;
-                    }
-                    let num = page.offsets.len() as u32;
-                    buf[at..at + 4].copy_from_slice(&num.to_le_bytes());
-                    at += 4;
-                    let chunks_start = at + 4 * page.offsets.len();
-                    for (number, offset) in page.offsets.iter().enumerate() {
-                        let position = chunks_start + *offset as usize;
-                        buf[at + number * 4..at + number * 4 + 4]
-                            .copy_from_slice(&u32::try_from(position).unwrap().to_le_bytes());
-                    }
-                    buf[chunks_start..chunks_start + page.chunks.len()]
-                        .copy_from_slice(&page.chunks);
-                    out.extend_from_slice(&buf);
-                }
-                out
-            }
+            let page_number = self.pages.len().checked_sub(1).ok_or("no page")?;
+            let page_index = u16::try_from(page_number).map_err(|_| "too many pages")?;
+            let page = self.pages.get_mut(page_number).ok_or("no page")?;
+            let chunk_index = u16::try_from(page.offsets.len()).map_err(|_| "too many chunks")?;
+            let offset = u32::try_from(page.chunks.len()).map_err(|_| "page too large")?;
+            let size = u32::try_from(data.len()).map_err(|_| "chunk too large")?;
+            page.offsets.push(offset);
+            let start = page.chunks.len();
+            let needed = start
+                .checked_add(12)
+                .and_then(|len| len.checked_add(data.len()))
+                .ok_or("page size overflow")?;
+            page.chunks.resize(needed, 0);
+            let mut at = start;
+            page.chunks[at..at + 4].copy_from_slice(&codec.to_le_bytes());
+            page.chunks[at + 4..at + 8].copy_from_slice(&parameter_block.to_le_bytes());
+            page.chunks[at + 8..at + 12].copy_from_slice(&size.to_le_bytes());
+            at += 12;
+            page.chunks[at..at + data.len()].copy_from_slice(data);
+            page.budget = page.budget.saturating_add(chunk_size);
+            Ok((page_index, chunk_index))
         }
 
-        fn read_gtp_chunk(
-            file: &[u8],
-            page_index: u16,
-            chunk_index: u16,
-        ) -> Option<(u32, u32, Vec<u8>)> {
-            let page_start = usize::from(page_index) * GTP_PAGE;
-            let table = page_start + if page_index == 0 { GTP_HEADER } else { 0 };
-            let num = read_u32(file, table)? as usize;
-            if usize::from(chunk_index) >= num {
-                return None;
+        fn write(&self) -> Vec<u8> {
+            let mut out = Vec::with_capacity(self.pages.len() * GTP_PAGE);
+            for (page_index, page) in self.pages.iter().enumerate() {
+                let mut buf = vec![0_u8; GTP_PAGE];
+                let mut at = 0;
+                if page_index == 0 {
+                    buf[0..4].copy_from_slice(&GTP_MAGIC.to_le_bytes());
+                    buf[4..8].copy_from_slice(&4_u32.to_le_bytes());
+                    buf[8..24].copy_from_slice(&self.guid);
+                    at = GTP_HEADER;
+                }
+                let num = page.offsets.len() as u32;
+                buf[at..at + 4].copy_from_slice(&num.to_le_bytes());
+                at += 4;
+                let chunks_start = at + 4 * page.offsets.len();
+                for (number, offset) in page.offsets.iter().enumerate() {
+                    let position = chunks_start + *offset as usize;
+                    buf[at + number * 4..at + number * 4 + 4]
+                        .copy_from_slice(&u32::try_from(position).unwrap().to_le_bytes());
+                }
+                buf[chunks_start..chunks_start + page.chunks.len()].copy_from_slice(&page.chunks);
+                out.extend_from_slice(&buf);
             }
-            let position = page_start
-                + read_u32(file, table + 4 + usize::from(chunk_index) * 4)? as usize;
-            let codec = read_u32(file, position)?;
-            let parameter = read_u32(file, position + 4)?;
-            let size = read_u32(file, position + 8)? as usize;
-            let data = file.get(position + 12..position + 12 + size)?.to_vec();
-            Some((codec, parameter, data))
+            out
         }
+    }
 
-        fn lz4_compress(data: &[u8]) -> Vec<u8> {
-            lz4_flex::block::compress(data)
+    fn read_gtp_chunk(file: &[u8], page_index: u16, chunk_index: u16) -> Option<(u32, u32, Vec<u8>)> {
+        let page_start = usize::from(page_index) * GTP_PAGE;
+        let table = page_start + if page_index == 0 { GTP_HEADER } else { 0 };
+        let num = read_u32(file, table)? as usize;
+        if usize::from(chunk_index) >= num {
+            return None;
         }
+        let position = page_start + read_u32(file, table + 4 + usize::from(chunk_index) * 4)? as usize;
+        let codec = read_u32(file, position)?;
+        let parameter = read_u32(file, position + 4)?;
+        let size = read_u32(file, position + 8)? as usize;
+        let data = file.get(position + 12..position + 12 + size)?.to_vec();
+        Some((codec, parameter, data))
+    }
 
-        fn lz4_decompress(data: &[u8], max_out: usize) -> std::result::Result<Vec<u8>, String> {
-            let mut at = 0_usize;
-            let mut out = Vec::new();
-            if data.is_empty() {
-                return Err("empty lz4 block".to_string());
-            }
-            loop {
-                let token = *data.get(at).ok_or("truncated lz4 token")?;
-                at += 1;
-                let mut literal = usize::from(token >> 4);
-                if literal == 15 {
-                    loop {
-                        let extra = usize::from(*data.get(at).ok_or("truncated lz4 literal length")?);
-                        at += 1;
-                        literal = literal.checked_add(extra).ok_or("lz4 literal overflow")?;
-                        if extra != 255 {
-                            break;
-                        }
+    fn lz4_compress(data: &[u8]) -> Vec<u8> {
+        lz4_flex::block::compress(data)
+    }
+
+    fn lz4_decompress(data: &[u8], max_out: usize) -> std::result::Result<Vec<u8>, String> {
+        let mut at = 0_usize;
+        let mut out = Vec::new();
+        if data.is_empty() {
+            return Err("empty lz4 block".to_string());
+        }
+        loop {
+            let token = *data.get(at).ok_or("truncated lz4 token")?;
+            at += 1;
+            let mut literal = usize::from(token >> 4);
+            if literal == 15 {
+                loop {
+                    let extra = usize::from(*data.get(at).ok_or("truncated lz4 literal length")?);
+                    at += 1;
+                    literal = literal.checked_add(extra).ok_or("lz4 literal overflow")?;
+                    if extra != 255 {
+                        break;
                     }
                 }
-                let literal_end = at.checked_add(literal).ok_or("lz4 literal overflow")?;
-                let literals = data.get(at..literal_end).ok_or("truncated lz4 literals")?;
-                out.extend_from_slice(literals);
-                if out.len() > max_out {
-                    return Err("lz4 output too large".to_string());
-                }
-                at = literal_end;
-                if at >= data.len() {
-                    break;
-                }
-                let low = data.get(at..at + 2).ok_or("truncated lz4 offset")?;
-                let offset = usize::from(u16::from_le_bytes([low[0], low[1]]));
-                at += 2;
-                if offset == 0 || offset > out.len() {
-                    return Err("invalid lz4 match offset".to_string());
-                }
-                let mut match_len = usize::from(token & 0x0f) + 4;
-                if token & 0x0f == 15 {
-                    loop {
-                        let extra = usize::from(*data.get(at).ok_or("truncated lz4 match length")?);
-                        at += 1;
-                        match_len = match_len.checked_add(extra).ok_or("lz4 match overflow")?;
-                        if extra != 255 {
-                            break;
-                        }
+            }
+            let literal_end = at.checked_add(literal).ok_or("lz4 literal overflow")?;
+            let literals = data.get(at..literal_end).ok_or("truncated lz4 literals")?;
+            out.extend_from_slice(literals);
+            if out.len() > max_out {
+                return Err("lz4 output too large".to_string());
+            }
+            at = literal_end;
+            if at >= data.len() {
+                break;
+            }
+            let low = data.get(at..at + 2).ok_or("truncated lz4 offset")?;
+            let offset = usize::from(u16::from_le_bytes([low[0], low[1]]));
+            at += 2;
+            if offset == 0 || offset > out.len() {
+                return Err("invalid lz4 match offset".to_string());
+            }
+            let mut match_len = usize::from(token & 0x0f) + 4;
+            if token & 0x0f == 15 {
+                loop {
+                    let extra = usize::from(*data.get(at).ok_or("truncated lz4 match length")?);
+                    at += 1;
+                    match_len = match_len.checked_add(extra).ok_or("lz4 match overflow")?;
+                    if extra != 255 {
+                        break;
                     }
                 }
-                if out.len().checked_add(match_len).is_none_or(|len| len > max_out) {
-                    return Err("lz4 match output too large".to_string());
+            }
+            if out.len().checked_add(match_len).is_none_or(|len| len > max_out) {
+                return Err("lz4 match output too large".to_string());
+            }
+            let mut source = out.len() - offset;
+            for _ in 0..match_len {
+                let byte = *out.get(source).ok_or("lz4 match before output")?;
+                out.push(byte);
+                source += 1;
+            }
+        }
+        Ok(out)
+    }
+
+    fn fastlz1_decompress(data: &[u8], max_out: usize) -> std::result::Result<Vec<u8>, String> {
+        if data.len() < 2 {
+            return Err("truncated fastlz1 block".to_string());
+        }
+        let ip_limit = data.len();
+        let ip_bound = ip_limit - 2;
+        let mut ip = 1_usize;
+        let mut ctrl = u32::from(data[0] & 31);
+        let mut out = Vec::new();
+        loop {
+            if ctrl >= 32 {
+                let mut len = (ctrl >> 5) - 1;
+                let ofs = (ctrl & 31) << 8;
+                let base = out.len();
+                let mut ref_pos = base
+                    .checked_sub(ofs as usize + 1)
+                    .ok_or("fastlz1 match before output")?;
+                if len == 6 {
+                    if ip > ip_bound {
+                        return Err("truncated fastlz1 length".to_string());
+                    }
+                    len += u32::from(data[ip]);
+                    ip += 1;
                 }
-                let mut source = out.len() - offset;
-                for _ in 0..match_len {
-                    let byte = *out.get(source).ok_or("lz4 match before output")?;
+                if ip > ip_bound {
+                    return Err("truncated fastlz1 offset".to_string());
+                }
+                let code = usize::from(data[ip]);
+                ip += 1;
+                ref_pos = ref_pos.checked_sub(code).ok_or("fastlz1 match before output")?;
+                len += 3;
+                let len = usize::try_from(len).map_err(|_| "fastlz1 length overflow")?;
+                if out.len().checked_add(len).is_none_or(|end| end > max_out) {
+                    return Err("fastlz1 output too large".to_string());
+                }
+                if ref_pos >= base {
+                    return Err("fastlz1 invalid distance".to_string());
+                }
+                let mut source = ref_pos;
+                for _ in 0..len {
+                    let byte = *out.get(source).ok_or("fastlz1 match before output")?;
                     out.push(byte);
                     source += 1;
                 }
+            } else {
+                let count = ctrl as usize + 1;
+                if ip.checked_add(count).is_none_or(|end| end > ip_limit) {
+                    return Err("truncated fastlz1 literals".to_string());
+                }
+                if out.len().checked_add(count).is_none_or(|end| end > max_out) {
+                    return Err("fastlz1 output too large".to_string());
+                }
+                out.extend_from_slice(&data[ip..ip + count]);
+                ip += count;
             }
-            Ok(out)
+            if ip > ip_bound {
+                break;
+            }
+            ctrl = u32::from(data[ip]);
+            ip += 1;
         }
+        Ok(out)
+    }
 
-        fn fastlz1_decompress(data: &[u8], max_out: usize) -> std::result::Result<Vec<u8>, String> {
-            if data.len() < 2 {
-                return Err("truncated fastlz1 block".to_string());
-            }
-            let ip_limit = data.len();
-            let ip_bound = ip_limit - 2;
-            let mut ip = 1_usize;
-            let mut ctrl = u32::from(data[0] & 31);
-            let mut out = Vec::new();
-            loop {
-                if ctrl >= 32 {
-                    let mut len = (ctrl >> 5) - 1;
-                    let ofs = (ctrl & 31) << 8;
-                    let base = out.len();
-                    let mut ref_pos = base
-                        .checked_sub(ofs as usize + 1)
-                        .ok_or("fastlz1 match before output")?;
-                    if len == 6 {
+    fn fastlz2_decompress(data: &[u8], max_out: usize) -> std::result::Result<Vec<u8>, String> {
+        if data.len() < 2 {
+            return Err("truncated fastlz2 block".to_string());
+        }
+        let ip_limit = data.len();
+        let ip_bound = ip_limit - 2;
+        let mut ip = 1_usize;
+        let mut ctrl = u32::from(data[0] & 31);
+        let mut out = Vec::new();
+        loop {
+            if ctrl >= 32 {
+                let mut len = (ctrl >> 5) - 1;
+                let mut ofs = (ctrl & 31) << 8;
+                let base = out.len();
+                let mut ref_pos = base
+                    .checked_sub(ofs as usize + 1)
+                    .ok_or("fastlz2 match before output")?;
+                let mut code: u8;
+                if len == 6 {
+                    loop {
                         if ip > ip_bound {
-                            return Err("truncated fastlz1 length".to_string());
+                            return Err("truncated fastlz2 length".to_string());
                         }
-                        len += u32::from(data[ip]);
+                        code = data[ip];
                         ip += 1;
+                        len += u32::from(code);
+                        if code != 255 {
+                            break;
+                        }
                     }
-                    if ip > ip_bound {
-                        return Err("truncated fastlz1 offset".to_string());
-                    }
-                    let code = usize::from(data[ip]);
-                    ip += 1;
-                    ref_pos = ref_pos.checked_sub(code).ok_or("fastlz1 match before output")?;
-                    len += 3;
-                    let len = usize::try_from(len).map_err(|_| "fastlz1 length overflow")?;
-                    if out.len().checked_add(len).is_none_or(|end| end > max_out) {
-                        return Err("fastlz1 output too large".to_string());
-                    }
-                    if ref_pos >= base {
-                        return Err("fastlz1 invalid distance".to_string());
-                    }
-                    let mut source = ref_pos;
-                    for _ in 0..len {
-                        let byte = *out.get(source).ok_or("fastlz1 match before output")?;
-                        out.push(byte);
-                        source += 1;
-                    }
-                } else {
-                    let count = ctrl as usize + 1;
-                    if ip.checked_add(count).is_none_or(|end| end > ip_limit) {
-                        return Err("truncated fastlz1 literals".to_string());
-                    }
-                    if out.len().checked_add(count).is_none_or(|end| end > max_out) {
-                        return Err("fastlz1 output too large".to_string());
-                    }
-                    out.extend_from_slice(&data[ip..ip + count]);
-                    ip += count;
                 }
                 if ip > ip_bound {
-                    break;
+                    return Err("truncated fastlz2 offset".to_string());
                 }
-                ctrl = u32::from(data[ip]);
+                code = data[ip];
                 ip += 1;
-            }
-            Ok(out)
-        }
-
-        fn fastlz2_decompress(data: &[u8], max_out: usize) -> std::result::Result<Vec<u8>, String> {
-            if data.len() < 2 {
-                return Err("truncated fastlz2 block".to_string());
-            }
-            let ip_limit = data.len();
-            let ip_bound = ip_limit - 2;
-            let mut ip = 1_usize;
-            let mut ctrl = u32::from(data[0] & 31);
-            let mut out = Vec::new();
-            loop {
-                if ctrl >= 32 {
-                    let mut len = (ctrl >> 5) - 1;
-                    let mut ofs = (ctrl & 31) << 8;
-                    let base = out.len();
-                    let mut ref_pos = base
-                        .checked_sub(ofs as usize + 1)
-                        .ok_or("fastlz2 match before output")?;
-                    let mut code: u8;
-                    if len == 6 {
-                        loop {
-                            if ip > ip_bound {
-                                return Err("truncated fastlz2 length".to_string());
-                            }
-                            code = data[ip];
-                            ip += 1;
-                            len += u32::from(code);
-                            if code != 255 {
-                                break;
-                            }
-                        }
+                ref_pos = ref_pos
+                    .checked_sub(usize::from(code))
+                    .ok_or("fastlz2 match before output")?;
+                len += 3;
+                if code == 255 && ofs == (31 << 8) {
+                    if ip >= ip_bound {
+                        return Err("truncated fastlz2 far offset".to_string());
                     }
-                    if ip > ip_bound {
-                        return Err("truncated fastlz2 offset".to_string());
-                    }
-                    code = data[ip];
-                    ip += 1;
-                    ref_pos = ref_pos
-                        .checked_sub(usize::from(code))
-                        .ok_or("fastlz2 match before output")?;
-                    len += 3;
-                    if code == 255 && ofs == (31 << 8) {
-                        if ip >= ip_bound {
-                            return Err("truncated fastlz2 far offset".to_string());
-                        }
-                        ofs = (u32::from(data[ip]) << 8) + u32::from(data[ip + 1]);
-                        ip += 2;
-                        ref_pos = base
-                            .checked_sub(ofs as usize + 8191 + 1)
-                            .ok_or("fastlz2 far match before output")?;
-                    }
-                    let len = usize::try_from(len).map_err(|_| "fastlz2 length overflow")?;
-                    if out.len().checked_add(len).is_none_or(|end| end > max_out) {
-                        return Err("fastlz2 output too large".to_string());
-                    }
-                    if ref_pos >= base {
-                        return Err("fastlz2 invalid distance".to_string());
-                    }
-                    let mut source = ref_pos;
-                    for _ in 0..len {
-                        let byte = *out.get(source).ok_or("fastlz2 match before output")?;
-                        out.push(byte);
-                        source += 1;
-                    }
-                } else {
-                    let count = ctrl as usize + 1;
-                    if ip.checked_add(count).is_none_or(|end| end > ip_limit) {
-                        return Err("truncated fastlz2 literals".to_string());
-                    }
-                    if out.len().checked_add(count).is_none_or(|end| end > max_out) {
-                        return Err("fastlz2 output too large".to_string());
-                    }
-                    out.extend_from_slice(&data[ip..ip + count]);
-                    ip += count;
+                    ofs = (u32::from(data[ip]) << 8) + u32::from(data[ip + 1]);
+                    ip += 2;
+                    ref_pos = base
+                        .checked_sub(ofs as usize + 8191 + 1)
+                        .ok_or("fastlz2 far match before output")?;
                 }
-                if ip >= ip_limit {
-                    break;
+                let len = usize::try_from(len).map_err(|_| "fastlz2 length overflow")?;
+                if out.len().checked_add(len).is_none_or(|end| end > max_out) {
+                    return Err("fastlz2 output too large".to_string());
                 }
-                ctrl = u32::from(data[ip]);
-                ip += 1;
-            }
-            Ok(out)
-        }
-
-        fn fastlz_decompress(data: &[u8], max_out: usize) -> std::result::Result<Vec<u8>, String> {
-            let first = *data.first().ok_or("empty fastlz block")?;
-            match (first >> 5) + 1 {
-                1 => fastlz1_decompress(data, max_out),
-                2 => fastlz2_decompress(data, max_out),
-                level => Err(format!("unsupported fastlz level {level}")),
-            }
-        }
-
-        fn rgb565(pixel: u16) -> [u8; 3] {
-            let r = (pixel >> 11) & 31;
-            let g = (pixel >> 5) & 63;
-            let b = pixel & 31;
-            [
-                ((u32::from(r) * 255 + 15) / 31) as u8,
-                ((u32::from(g) * 255 + 31) / 63) as u8,
-                ((u32::from(b) * 255 + 15) / 31) as u8,
-            ]
-        }
-
-        fn to_rgb565(rgb: [u8; 3]) -> u16 {
-            let r = (u16::from(rgb[0]) * 31 + 127) / 255;
-            let g = (u16::from(rgb[1]) * 63 + 127) / 255;
-            let b = (u16::from(rgb[2]) * 31 + 127) / 255;
-            (r << 11) | (g << 5) | b
-        }
-
-        fn decode_bc3_block(block: &[u8], out: &mut [u8], stride: usize, ox: usize, oy: usize) {
-            let a0 = i32::from(block[0]);
-            let a1 = i32::from(block[1]);
-            let mut alpha_bits = 0_u64;
-            for (i, &byte) in block[2..8].iter().enumerate() {
-                alpha_bits |= u64::from(byte) << (i * 8);
-            }
-            let mut alpha = [0_u8; 8];
-            alpha[0] = a0 as u8;
-            alpha[1] = a1 as u8;
-            if a0 > a1 {
-                for i in 1..=6 {
-                    alpha[i + 1] =
-                        (((7 - i as i32) * a0 + i as i32 * a1) / 7).clamp(0, 255) as u8;
+                if ref_pos >= base {
+                    return Err("fastlz2 invalid distance".to_string());
+                }
+                let mut source = ref_pos;
+                for _ in 0..len {
+                    let byte = *out.get(source).ok_or("fastlz2 match before output")?;
+                    out.push(byte);
+                    source += 1;
                 }
             } else {
-                for i in 1..=4 {
-                    alpha[i + 1] =
-                        (((5 - i as i32) * a0 + i as i32 * a1) / 5).clamp(0, 255) as u8;
+                let count = ctrl as usize + 1;
+                if ip.checked_add(count).is_none_or(|end| end > ip_limit) {
+                    return Err("truncated fastlz2 literals".to_string());
                 }
-                alpha[6] = 0;
-                alpha[7] = 255;
-            }
-            let c0 = u16::from_le_bytes([block[8], block[9]]);
-            let c1 = u16::from_le_bytes([block[10], block[11]]);
-            let mut color = [[0_u8; 3]; 4];
-            color[0] = rgb565(c0);
-            color[1] = rgb565(c1);
-            // BC3 always interpolates four colours; the three-colour mode is BC1-only.
-            for ch in 0..3 {
-                color[2][ch] = ((2 * u16::from(color[0][ch]) + u16::from(color[1][ch])) / 3) as u8;
-                color[3][ch] = ((u16::from(color[0][ch]) + 2 * u16::from(color[1][ch])) / 3) as u8;
-            }
-            let color_bits =
-                u32::from_le_bytes([block[12], block[13], block[14], block[15]]);
-            for py in 0..4 {
-                for px in 0..4 {
-                    let pixel = px + py * 4;
-                    let ai = ((alpha_bits >> (pixel * 3)) & 7) as usize;
-                    let ci = ((color_bits >> (pixel * 2)) & 3) as usize;
-                    let at = ((oy + py) * stride + (ox + px)) * 4;
-                    out[at] = color[ci][0];
-                    out[at + 1] = color[ci][1];
-                    out[at + 2] = color[ci][2];
-                    out[at + 3] = alpha[ai];
+                if out.len().checked_add(count).is_none_or(|end| end > max_out) {
+                    return Err("fastlz2 output too large".to_string());
                 }
+                out.extend_from_slice(&data[ip..ip + count]);
+                ip += count;
+            }
+            if ip >= ip_limit {
+                break;
+            }
+            ctrl = u32::from(data[ip]);
+            ip += 1;
+        }
+        Ok(out)
+    }
+
+    fn fastlz_decompress(data: &[u8], max_out: usize) -> std::result::Result<Vec<u8>, String> {
+        let first = *data.first().ok_or("empty fastlz block")?;
+        match (first >> 5) + 1 {
+            1 => fastlz1_decompress(data, max_out),
+            2 => fastlz2_decompress(data, max_out),
+            level => Err(format!("unsupported fastlz level {level}")),
+        }
+    }
+
+    fn rgb565(pixel: u16) -> [u8; 3] {
+        let r = (pixel >> 11) & 31;
+        let g = (pixel >> 5) & 63;
+        let b = pixel & 31;
+        [
+            ((u32::from(r) * 255 + 15) / 31) as u8,
+            ((u32::from(g) * 255 + 31) / 63) as u8,
+            ((u32::from(b) * 255 + 15) / 31) as u8,
+        ]
+    }
+
+    fn to_rgb565(rgb: [u8; 3]) -> u16 {
+        let r = (u16::from(rgb[0]) * 31 + 127) / 255;
+        let g = (u16::from(rgb[1]) * 63 + 127) / 255;
+        let b = (u16::from(rgb[2]) * 31 + 127) / 255;
+        (r << 11) | (g << 5) | b
+    }
+
+    fn decode_bc3_block(block: &[u8], out: &mut [u8], stride: usize, ox: usize, oy: usize) {
+        let a0 = i32::from(block[0]);
+        let a1 = i32::from(block[1]);
+        let mut alpha_bits = 0_u64;
+        for (i, &byte) in block[2..8].iter().enumerate() {
+            alpha_bits |= u64::from(byte) << (i * 8);
+        }
+        let mut alpha = [0_u8; 8];
+        alpha[0] = a0 as u8;
+        alpha[1] = a1 as u8;
+        if a0 > a1 {
+            for i in 1..=6 {
+                alpha[i + 1] = (((7 - i as i32) * a0 + i as i32 * a1) / 7).clamp(0, 255) as u8;
+            }
+        } else {
+            for i in 1..=4 {
+                alpha[i + 1] = (((5 - i as i32) * a0 + i as i32 * a1) / 5).clamp(0, 255) as u8;
+            }
+            alpha[6] = 0;
+            alpha[7] = 255;
+        }
+        let c0 = u16::from_le_bytes([block[8], block[9]]);
+        let c1 = u16::from_le_bytes([block[10], block[11]]);
+        let mut color = [[0_u8; 3]; 4];
+        color[0] = rgb565(c0);
+        color[1] = rgb565(c1);
+        // BC3 always interpolates four colours; the three-colour mode is BC1-only.
+        for ch in 0..3 {
+            color[2][ch] = ((2 * u16::from(color[0][ch]) + u16::from(color[1][ch])) / 3) as u8;
+            color[3][ch] = ((u16::from(color[0][ch]) + 2 * u16::from(color[1][ch])) / 3) as u8;
+        }
+        let color_bits = u32::from_le_bytes([block[12], block[13], block[14], block[15]]);
+        for py in 0..4 {
+            for px in 0..4 {
+                let pixel = px + py * 4;
+                let ai = ((alpha_bits >> (pixel * 3)) & 7) as usize;
+                let ci = ((color_bits >> (pixel * 2)) & 3) as usize;
+                let at = ((oy + py) * stride + (ox + px)) * 4;
+                out[at] = color[ci][0];
+                out[at + 1] = color[ci][1];
+                out[at + 2] = color[ci][2];
+                out[at + 3] = alpha[ai];
             }
         }
+    }
 
-        fn decode_bc3(bytes: &[u8], side: usize) -> Vec<u8> {
-            let mut out = vec![0_u8; side * side * 4];
-            let blocks = side / 4;
-            for by in 0..blocks {
-                for bx in 0..blocks {
-                    let at = (bx + by * blocks) * 16;
-                    decode_bc3_block(&bytes[at..at + 16], &mut out, side, bx * 4, by * 4);
-                }
-            }
-            out
-        }
-
-        fn crop_tile(padded: &[u8]) -> Vec<u8> {
-            let mut out = vec![0_u8; SIDE * SIDE * 4];
-            for y in 0..SIDE {
-                let src = ((y + BORDER as usize) * PAD_SIDE + BORDER as usize) * 4;
-                out[y * SIDE * 4..(y + 1) * SIDE * 4]
-                    .copy_from_slice(&padded[src..src + SIDE * 4]);
-            }
-            out
-        }
-
-        fn nearest_color(palette: &[[u8; 3]; 4], rgb: [u8; 3], count: usize) -> (usize, i32) {
-            let mut best = (0, i32::MAX);
-            for (i, entry) in palette.iter().take(count).enumerate() {
-                let error: i32 = (0..3)
-                    .map(|ch| {
-                        let d = i32::from(rgb[ch]) - i32::from(entry[ch]);
-                        d * d
-                    })
-                    .sum();
-                if error < best.1 {
-                    best = (i, error);
-                }
-            }
-            best
-        }
-
-        fn encode_bc3_block(rgba: &[[u8; 4]; 16]) -> [u8; 16] {
-            let mut out = [0_u8; 16];
-            let mut amin = 255_u8;
-            let mut amax = 0_u8;
-            let mut rmin = 255_u8;
-            let mut rmax = 0_u8;
-            let mut gmin = 255_u8;
-            let mut gmax = 0_u8;
-            let mut bmin = 255_u8;
-            let mut bmax = 0_u8;
-            for pixel in rgba {
-                amin = amin.min(pixel[3]);
-                amax = amax.max(pixel[3]);
-                rmin = rmin.min(pixel[0]);
-                rmax = rmax.max(pixel[0]);
-                gmin = gmin.min(pixel[1]);
-                gmax = gmax.max(pixel[1]);
-                bmin = bmin.min(pixel[2]);
-                bmax = bmax.max(pixel[2]);
-            }
-            let (a0, a1, alpha_palette) = if amax > amin {
-                let mut palette = [0_i32; 8];
-                palette[0] = i32::from(amax);
-                palette[1] = i32::from(amin);
-                for i in 1..=6 {
-                    palette[i + 1] =
-                        (((7 - i as i32) * i32::from(amax) + i as i32 * i32::from(amin)) / 7)
-                            .clamp(0, 255);
-                }
-                (amax, amin, palette)
-            } else {
-                let mut palette = [i32::from(amin); 8];
-                palette[6] = 0;
-                palette[7] = 255;
-                (amin, amin, palette)
-            };
-            out[0] = a0;
-            out[1] = a1;
-            let mut alpha_bits = 0_u64;
-            for (i, pixel) in rgba.iter().enumerate() {
-                let mut best = (0_u8, i32::MAX);
-                for (index, &value) in alpha_palette.iter().enumerate() {
-                    let diff = i32::from(pixel[3]) - value;
-                    let error = diff * diff;
-                    if error < best.1 {
-                        best = (index as u8, error);
-                    }
-                }
-                alpha_bits |= u64::from(best.0) << (i * 3);
-            }
-            for i in 0..6 {
-                out[2 + i] = ((alpha_bits >> (i * 8)) & 0xff) as u8;
-            }
-
-            let (mut black_marker, mut white_marker) = (0_usize, 0_usize);
-            let mut best_distance = -1_i32;
-            for i in 0..rgba.len() {
-                for j in i + 1..rgba.len() {
-                    let mut distance = 0_i32;
-                    for ch in 0..3 {
-                        let diff = i32::from(rgba[i][ch]) - i32::from(rgba[j][ch]);
-                        distance += diff * diff;
-                    }
-                    if distance > best_distance {
-                        best_distance = distance;
-                        black_marker = i;
-                        white_marker = j;
-                    }
-                }
-            }
-            let c0 = to_rgb565([rgba[black_marker][0], rgba[black_marker][1], rgba[black_marker][2]]);
-            let c1 = to_rgb565([rgba[white_marker][0], rgba[white_marker][1], rgba[white_marker][2]]);
-            out[8..10].copy_from_slice(&c0.to_le_bytes());
-            out[10..12].copy_from_slice(&c1.to_le_bytes());
-            let base0 = rgb565(c0);
-            let base1 = rgb565(c1);
-            let mut palette = [[0_u8; 3]; 4];
-            palette[0] = base0;
-            palette[1] = base1;
-            // BC3 always uses four interpolated colours.
-            for ch in 0..3 {
-                palette[2][ch] = ((2 * u16::from(base0[ch]) + u16::from(base1[ch])) / 3) as u8;
-                palette[3][ch] = ((u16::from(base0[ch]) + 2 * u16::from(base1[ch])) / 3) as u8;
-            }
-            let mut color_bits = 0_u32;
-            for (i, pixel) in rgba.iter().enumerate() {
-                let (index, _) = nearest_color(&palette, [pixel[0], pixel[1], pixel[2]], 4);
-                color_bits |= (index as u32) << (i * 2);
-            }
-            out[12..16].copy_from_slice(&color_bits.to_le_bytes());
-            out
-        }
-
-        fn encode_bc3(pixels: &[u8], side: usize) -> Vec<u8> {
-            let mut out = Vec::with_capacity(side * side);
-            let blocks = side / 4;
-            for by in 0..blocks {
-                for bx in 0..blocks {
-                    let mut block = [[0_u8; 4]; 16];
-                    for py in 0..4 {
-                        for px in 0..4 {
-                            let at = ((by * 4 + py) * side + (bx * 4 + px)) * 4;
-                            block[px + py * 4].copy_from_slice(&pixels[at..at + 4]);
-                        }
-                    }
-                    out.extend_from_slice(&encode_bc3_block(&block));
-                }
-            }
-            out
-        }
-
-        fn downsample_into(src: &[u8], width: usize, height: usize, out: &mut [u8]) {
-            let (dw, dh) = (width / 2, height / 2);
-            let needed = dw * dh * 4;
-            for y in 0..dh {
-                for x in 0..dw {
-                    for ch in 0..4 {
-                        let mut sum = 2_u32;
-                        for dy in 0..2 {
-                            for dx in 0..2 {
-                                let at = ((y * 2 + dy) * width + (x * 2 + dx)) * 4 + ch;
-                                sum += u32::from(src[at]);
-                            }
-                        }
-                        out[(y * dw + x) * 4 + ch] = (sum >> 2) as u8;
-                    }
-                }
-            }
-            debug_assert!(out.len() >= needed);
-        }
-
-        fn downsample(src: &[u8], width: usize, height: usize) -> Vec<u8> {
-            let mut out = vec![0_u8; (width / 2) * (height / 2) * 4];
-            downsample_into(src, width, height, &mut out);
-            out
-        }
-
-        fn lz4_bc_parameter(data_type: u32) -> Vec<u8> {
-            let mut settings = vec![0_u8; 56];
-            settings[0..2].copy_from_slice(&0x238e_u16.to_le_bytes());
-            settings[2..6].copy_from_slice(b"lz4\0");
-            settings[18..27].copy_from_slice(b"lz40.1.0\0");
-            settings[41] = data_type as u8;
-            settings[44..48].copy_from_slice(&0x2033_4342_u32.to_le_bytes());
-            settings[49] = 1;
-            settings
-        }
-
-        fn uniform_parameter() -> Vec<u8> {
-            let mut settings = vec![0_u8; 16];
-            settings[0..2].copy_from_slice(&0x42_u16.to_le_bytes());
-            settings[4..8].copy_from_slice(&4_u32.to_le_bytes());
-            settings[8..12].copy_from_slice(&1_u32.to_le_bytes());
-            settings[12..16].copy_from_slice(&8_u32.to_le_bytes());
-            settings
-        }
-
-        fn codec_settings<'a>(codecs: &'a [Codec], id: u32) -> Option<&'a [u8]> {
-            codecs
-                .iter()
-                .find(|codec| codec.id == id)
-                .map(|codec| codec.settings.as_slice())
-        }
-
-        fn decode_chunk_tile(
-            codec: u32,
-            parameter: u32,
-            data: &[u8],
-            codecs: &[Codec],
-        ) -> std::result::Result<Vec<u8>, String> {
-            match codec {
-                0 => {
-                    if data.len() != 4 {
-                        return Err("uniform chunk is not four bytes".to_string());
-                    }
-                    let mut out = vec![0_u8; SIDE * SIDE * 4];
-                    for pixel in out.chunks_exact_mut(4) {
-                        pixel.copy_from_slice(data);
-                    }
-                    Ok(out)
-                }
-                9 => {
-                    let settings =
-                        codec_settings(codecs, parameter).ok_or("unknown codec parameter block")?;
-                    let method = c_string(
-                        settings
-                            .get(2..18)
-                            .ok_or("short codec parameter block")?,
-                    );
-                    let bc = match method.as_str() {
-                        "raw" => data.to_vec(),
-                        "lz4" => lz4_decompress(data, BC_TILE + BC_MIP)?,
-                        "lz77" | "fastlz" => fastlz_decompress(data, BC_TILE + BC_MIP)?,
-                        other => return Err(format!("unsupported tile compression '{other}'")),
-                    };
-                    if bc.len() < BC_TILE {
-                        return Err("decompressed tile is too short".to_string());
-                    }
-                    let padded = decode_bc3(&bc[..BC_TILE], PAD_SIDE);
-                    Ok(crop_tile(&padded))
-                }
-                other => Err(format!("unsupported tile codec {other}")),
+    fn decode_bc3(bytes: &[u8], side: usize) -> Vec<u8> {
+        let mut out = vec![0_u8; side * side * 4];
+        let blocks = side / 4;
+        for by in 0..blocks {
+            for bx in 0..blocks {
+                let at = (bx + by * blocks) * 16;
+                decode_bc3_block(&bytes[at..at + 16], &mut out, side, bx * 4, by * 4);
             }
         }
+        out
+    }
 
-        #[cfg(test)]
-        struct Fixture {
-            gts: Vec<u8>,
-            pages: HashMap<String, Vec<u8>>,
+    fn crop_tile(padded: &[u8]) -> Vec<u8> {
+        let mut out = vec![0_u8; SIDE * SIDE * 4];
+        for y in 0..SIDE {
+            let src = ((y + BORDER as usize) * PAD_SIDE + BORDER as usize) * 4;
+            out[y * SIDE * 4..(y + 1) * SIDE * 4].copy_from_slice(&padded[src..src + SIDE * 4]);
         }
+        out
+    }
 
-        #[cfg(test)]
-        fn make_fixture(index: usize, width: u32, height: u32, name: &str) -> Fixture {
-            assert!(width >= height && width % height == 0);
-            let levels = height.trailing_zeros() + 1;
-            let mut gtp = GtpWriter::new(index as u64 + 1);
-            let mut flat = Vec::new();
-            let mut packed = Vec::new();
-            let mut level_tiles: Vec<Vec<u32>> = Vec::new();
-            for level in 0..levels {
-                let lw = width >> level;
-                let lh = height >> level;
-                let mut indices = vec![NO_TILE; (lw * lh * LAYERS) as usize];
-                for y in 0..lh {
-                    for x in 0..lw {
-                        for layer in 0..LAYERS {
-                            let seed = (index as u32)
-                                .wrapping_mul(0x9e37_79b9)
-                                .wrapping_add(level.wrapping_mul(0x85eb_ca6b))
-                                .wrapping_add(x.wrapping_mul(0xc2b2_ae35))
-                                .wrapping_add(y.wrapping_mul(0x27d4_eb2f))
-                                .wrapping_add(layer.wrapping_mul(0x1656_67b1));
-                            let color = [
-                                (seed & 0xff) as u8,
-                                ((seed >> 8) & 0xff) as u8,
-                                ((seed >> 16) & 0xff) as u8,
-                                255,
-                            ];
-                            let (page, chunk) = gtp.add(0, 1, &color).unwrap();
-                            let flat_index = (flat.len() / FLAT_TILE) as u32;
-                            let packed_index = packed.len() as u32;
-                            let at = (layer + (x + y * lw) * LAYERS) as usize;
-                            indices[at] = flat_index;
-                            flat.extend_from_slice(&0_u16.to_le_bytes());
-                            flat.extend_from_slice(&page.to_le_bytes());
-                            flat.extend_from_slice(&chunk.to_le_bytes());
-                            flat.extend_from_slice(&1_u16.to_le_bytes());
-                            flat.extend_from_slice(&packed_index.to_le_bytes());
-                            let packed_id = layer | (level << 4) | (y << 8) | (x << 20);
-                            packed.push(packed_id);
-                        }
-                    }
-                }
-                level_tiles.push(indices);
-            }
-
-            let page_bytes = gtp.write();
-            let page_name = format!("fixture_{index}.gtp");
-            let mut pages = HashMap::new();
-            pages.insert(page_name.clone(), page_bytes);
-            let page_files = page_entry(&page_name, 1, gtp.guid);
-            let layers = [1_u32, 8, 8]
-                .into_iter()
-                .flat_map(|kind| {
-                    let mut bytes = kind.to_le_bytes().to_vec();
-                    bytes.extend_from_slice(&0xffff_ffff_u32.to_le_bytes());
-                    bytes
+    fn nearest_color(palette: &[[u8; 3]; 4], rgb: [u8; 3], count: usize) -> (usize, i32) {
+        let mut best = (0, i32::MAX);
+        for (i, entry) in palette.iter().take(count).enumerate() {
+            let error: i32 = (0..3)
+                .map(|ch| {
+                    let d = i32::from(rgb[ch]) - i32::from(entry[ch]);
+                    d * d
                 })
-                .collect::<Vec<_>>();
-            let codecs = vec![Codec {
-                id: 1,
-                kind: 0,
-                settings: uniform_parameter(),
-            }];
-            let texture = [
-                node(*b"NAME", 2, &utf16(name)),
-                node(
-                    *b"WDTH",
-                    3,
-                    &(width.wrapping_mul(PIXELS).wrapping_sub(64)).to_le_bytes(),
-                ),
-                node(*b"HGHT", 3, &(height.wrapping_mul(PIXELS)).to_le_bytes()),
-                node(*b"XXXX", 3, &64_u32.to_le_bytes()),
-                node(*b"YYYY", 3, &0_u32.to_le_bytes()),
-                node(*b"THMB", 13, &[5_u8; 16]),
-            ]
-            .concat();
-            let textures = parent(*b"TXTR", &texture).unwrap();
-            let atlas = parent(*b"ATLS", &parent(*b"TXTS", &textures).unwrap()).unwrap();
-            let meta = parent(*b"META", &[atlas, node(*b"PROJ", 2, &utf16(""))].concat()).unwrap();
-            let gts = write_merged(
-                &layers,
-                width,
-                height,
-                &level_tiles,
-                &codecs,
-                &page_files,
-                &meta,
-                &packed,
-                &flat,
-                &first_guid(index),
-            )
-            .unwrap();
-            Fixture { gts, pages }
-        }
-
-        fn first_guid(index: usize) -> Vec<u8> {
-            let mut guid = vec![0_u8; 12];
-            guid[..8].copy_from_slice(&(index as u64 + 1).to_le_bytes());
-            guid
-        }
-
-        fn page_name(page_files: &[u8], index: u16) -> Option<String> {
-            let start = usize::from(index) * PAGE_FILE;
-            let entry = page_files.get(start..start + PAGE_FILE)?;
-            let units: Vec<u16> = entry[..512]
-                .chunks_exact(2)
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-                .take_while(|&unit| unit != 0)
-                .collect();
-            Some(String::from_utf16_lossy(&units))
-        }
-
-        #[allow(clippy::too_many_arguments)]
-        fn decode_flat_tile(
-            flat_index: usize,
-            flat: &[u8],
-            packed: &[u32],
-            page_files: &[u8],
-            codecs: &[Codec],
-            pages: &HashMap<String, Vec<u8>>,
-            cache: &mut HashMap<usize, TilePixels>,
-        ) -> std::result::Result<TilePixels, String> {
-            if let Some(pixels) = cache.get(&flat_index) {
-                return Ok(Rc::clone(pixels));
+                .sum();
+            if error < best.1 {
+                best = (i, error);
             }
-            let entry = flat
-                .get(flat_index * FLAT_TILE..flat_index * FLAT_TILE + FLAT_TILE)
-                .ok_or("flat tile index out of range")?;
-            let page_file = read_u16(entry, 0).ok_or("short flat tile entry")?;
-            let page_index = read_u16(entry, 2).ok_or("short flat tile entry")?;
-            let chunk_index = read_u16(entry, 4).ok_or("short flat tile entry")?;
-            let packed_index = usize::try_from(read_u32(entry, 8).ok_or("short flat tile entry")?)
-                .map_err(|_| "packed index overflow")?;
-            let packed_id = *packed.get(packed_index).ok_or("packed tile index out of range")?;
-            if packed_id & 0xf >= LAYERS || ((packed_id >> 4) & 0xf) >= MAX_LEVELS {
-                return Err("packed tile id is invalid".to_string());
+        }
+        best
+    }
+
+    fn encode_bc3_block(rgba: &[[u8; 4]; 16]) -> [u8; 16] {
+        let mut out = [0_u8; 16];
+        let mut amin = 255_u8;
+        let mut amax = 0_u8;
+        let mut rmin = 255_u8;
+        let mut rmax = 0_u8;
+        let mut gmin = 255_u8;
+        let mut gmax = 0_u8;
+        let mut bmin = 255_u8;
+        let mut bmax = 0_u8;
+        for pixel in rgba {
+            amin = amin.min(pixel[3]);
+            amax = amax.max(pixel[3]);
+            rmin = rmin.min(pixel[0]);
+            rmax = rmax.max(pixel[0]);
+            gmin = gmin.min(pixel[1]);
+            gmax = gmax.max(pixel[1]);
+            bmin = bmin.min(pixel[2]);
+            bmax = bmax.max(pixel[2]);
+        }
+        let (a0, a1, alpha_palette) = if amax > amin {
+            let mut palette = [0_i32; 8];
+            palette[0] = i32::from(amax);
+            palette[1] = i32::from(amin);
+            for i in 1..=6 {
+                palette[i + 1] = (((7 - i as i32) * i32::from(amax) + i as i32 * i32::from(amin)) / 7).clamp(0, 255);
             }
-            let name = page_name(page_files, page_file).ok_or("page file index out of range")?;
-            let file = pages
-                .get(&name)
-                .ok_or_else(|| format!("missing page file '{name}'"))?;
-            let (codec, parameter, data) =
-                read_gtp_chunk(file, page_index, chunk_index).ok_or("page chunk index out of range")?;
-            let pixels = Rc::new(decode_chunk_tile(codec, parameter, &data, codecs)?);
-            cache.insert(flat_index, Rc::clone(&pixels));
-            Ok(pixels)
+            (amax, amin, palette)
+        } else {
+            let mut palette = [i32::from(amin); 8];
+            palette[6] = 0;
+            palette[7] = 255;
+            (amin, amin, palette)
+        };
+        out[0] = a0;
+        out[1] = a1;
+        let mut alpha_bits = 0_u64;
+        for (i, pixel) in rgba.iter().enumerate() {
+            let mut best = (0_u8, i32::MAX);
+            for (index, &value) in alpha_palette.iter().enumerate() {
+                let diff = i32::from(pixel[3]) - value;
+                let error = diff * diff;
+                if error < best.1 {
+                    best = (index as u8, error);
+                }
+            }
+            alpha_bits |= u64::from(best.0) << (i * 3);
+        }
+        for i in 0..6 {
+            out[2 + i] = ((alpha_bits >> (i * 8)) & 0xff) as u8;
         }
 
-        fn next_codec_id(codecs: &[Codec]) -> std::result::Result<u32, String> {
-            codecs
-                .iter()
-                .map(|codec| codec.id)
-                .max()
-                .unwrap_or(0)
-                .checked_add(1)
-                .ok_or_else(|| "codec id overflow".to_string())
+        let (mut black_marker, mut white_marker) = (0_usize, 0_usize);
+        let mut best_distance = -1_i32;
+        for i in 0..rgba.len() {
+            for j in i + 1..rgba.len() {
+                let mut distance = 0_i32;
+                for ch in 0..3 {
+                    let diff = i32::from(rgba[i][ch]) - i32::from(rgba[j][ch]);
+                    distance += diff * diff;
+                }
+                if distance > best_distance {
+                    best_distance = distance;
+                    black_marker = i;
+                    white_marker = j;
+                }
+            }
         }
+        let c0 = to_rgb565([rgba[black_marker][0], rgba[black_marker][1], rgba[black_marker][2]]);
+        let c1 = to_rgb565([rgba[white_marker][0], rgba[white_marker][1], rgba[white_marker][2]]);
+        out[8..10].copy_from_slice(&c0.to_le_bytes());
+        out[10..12].copy_from_slice(&c1.to_le_bytes());
+        let base0 = rgb565(c0);
+        let base1 = rgb565(c1);
+        let mut palette = [[0_u8; 3]; 4];
+        palette[0] = base0;
+        palette[1] = base1;
+        // BC3 always uses four interpolated colours.
+        for ch in 0..3 {
+            palette[2][ch] = ((2 * u16::from(base0[ch]) + u16::from(base1[ch])) / 3) as u8;
+            palette[3][ch] = ((u16::from(base0[ch]) + 2 * u16::from(base1[ch])) / 3) as u8;
+        }
+        let mut color_bits = 0_u32;
+        for (i, pixel) in rgba.iter().enumerate() {
+            let (index, _) = nearest_color(&palette, [pixel[0], pixel[1], pixel[2]], 4);
+            color_bits |= (index as u32) << (i * 2);
+        }
+        out[12..16].copy_from_slice(&color_bits.to_le_bytes());
+        out
+    }
 
-        fn ensure_lz4_bc_codec(codecs: &mut Vec<Codec>, data_type: u32) -> std::result::Result<u32, String> {
-            for codec in codecs.iter() {
-                if codec.kind == 9 && codec.settings.len() >= 50 {
-                    if c_string(&codec.settings[2..18]) == "lz4"
-                        && c_string(&codec.settings[18..34]) == "lz40.1.0"
-                        && codec.settings[41] == data_type as u8
-                        && codec.settings[49] == 1
-                    {
-                        return Ok(codec.id);
+    fn encode_bc3(pixels: &[u8], side: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(side * side);
+        let blocks = side / 4;
+        for by in 0..blocks {
+            for bx in 0..blocks {
+                let mut block = [[0_u8; 4]; 16];
+                for py in 0..4 {
+                    for px in 0..4 {
+                        let at = ((by * 4 + py) * side + (bx * 4 + px)) * 4;
+                        block[px + py * 4].copy_from_slice(&pixels[at..at + 4]);
                     }
                 }
+                out.extend_from_slice(&encode_bc3_block(&block));
             }
-            let id = next_codec_id(codecs)?;
-            codecs.push(Codec {
-                id,
-                kind: 9,
-                settings: lz4_bc_parameter(data_type),
-            });
-            Ok(id)
         }
+        out
+    }
 
-        fn ensure_uniform_codec(codecs: &mut Vec<Codec>, data_type: u32) -> std::result::Result<u32, String> {
-            let data_type_byte = u8::try_from(data_type).map_err(|_| "bad layer data type")?;
-            for codec in codecs.iter() {
-                if codec.kind == 0 && codec.settings.len() >= 16 {
-                    let version = u16::from_le_bytes([codec.settings[0], codec.settings[1]]);
-                    let datatype = u32::from_le_bytes([
-                        codec.settings[12],
-                        codec.settings[13],
-                        codec.settings[14],
-                        codec.settings[15],
-                    ]);
-                    if version == 0x42 && datatype == u32::from(data_type_byte) {
-                        return Ok(codec.id);
-                    }
-                }
-            }
-            let id = next_codec_id(codecs)?;
-            let mut settings = uniform_parameter();
-            settings[12..16].copy_from_slice(&data_type.to_le_bytes());
-            codecs.push(Codec {
-                id,
-                kind: 0,
-                settings,
-            });
-            Ok(id)
-        }
-
-        #[allow(clippy::too_many_arguments)]
-        fn build_padded_tile(
-            level: usize,
-            x: u32,
-            y: u32,
-            layer: u32,
-            width: u32,
-            height: u32,
-            levels: &[Vec<u32>],
-            flat: &[u8],
-            packed: &[u32],
-            page_files: &[u8],
-            codecs: &[Codec],
-            pages: &HashMap<String, Vec<u8>>,
-            decoded: &mut HashMap<usize, TilePixels>,
-            generated: &HashMap<(usize, u32, u32, u32), TilePixels>,
-        ) -> std::result::Result<Vec<u8>, String> {
-            let lw = width >> level;
-            let lh = height >> level;
-            let center = if let Some(pixels) = generated.get(&(level, x, y, layer)) {
-                pixels.clone()
-            } else {
-                let index = *levels
-                    .get(level)
-                    .and_then(|grid| grid.get((layer + (x + y * lw) * LAYERS) as usize))
-                    .ok_or("tile index out of range")?;
-                if index == NO_TILE || (index & 0x8000_0000) != 0 {
-                    return Err("generated tile has no centre".to_string());
-                }
-                decode_flat_tile(
-                    index as usize,
-                    flat,
-                    packed,
-                    page_files,
-                    codecs,
-                    pages,
-                    decoded,
-                )?
-            };
-            let mut padded = vec![0_u8; PAD_SIDE * PAD_SIDE * 4];
-            // Extend the centre tile's edges into any missing border first.
-            for py in 0..PAD_SIDE {
-                for px in 0..PAD_SIDE {
-                    let sx = (px as i32 - BORDER as i32).clamp(0, SIDE as i32 - 1) as usize;
-                    let sy = (py as i32 - BORDER as i32).clamp(0, SIDE as i32 - 1) as usize;
-                    let src = (sy * SIDE + sx) * 4;
-                    let dst = (py * PAD_SIDE + px) * 4;
-                    padded[dst..dst + 4].copy_from_slice(&center[src..src + 4]);
-                }
-            }
-            for dy in -1_i32..=1 {
-                for dx in -1_i32..=1 {
-                    if dx == 0 && dy == 0 {
-                        continue;
-                    }
-                    let nx = x as i32 + dx;
-                    let ny = y as i32 + dy;
-                    if nx < 0 || ny < 0 || nx >= lw as i32 || ny >= lh as i32 {
-                        continue;
-                    }
-                    let pixels = if let Some(pixels) =
-                        generated.get(&(level, nx as u32, ny as u32, layer))
-                    {
-                        Some(pixels.clone())
-                    } else {
-                        let index = levels[level]
-                            [(layer + (nx as u32 + ny as u32 * lw) * LAYERS) as usize];
-                        if index == NO_TILE || (index & 0x8000_0000) != 0 {
-                            None
-                        } else {
-                            Some(decode_flat_tile(
-                                index as usize,
-                                flat,
-                                packed,
-                                page_files,
-                                codecs,
-                                pages,
-                                decoded,
-                            )?)
-                        }
-                    };
-                    let Some(pixels) = pixels else { continue };
-                    let src_offset_x = if dx < 0 { SIDE - BORDER as usize } else { 0 };
-                    let src_offset_y = if dy < 0 { SIDE - BORDER as usize } else { 0 };
-                    let dst_offset_x = if dx < 0 {
-                        0
-                    } else if dx == 0 {
-                        BORDER as usize
-                    } else {
-                        BORDER as usize + SIDE
-                    };
-                    let dst_offset_y = if dy < 0 {
-                        0
-                    } else if dy == 0 {
-                        BORDER as usize
-                    } else {
-                        BORDER as usize + SIDE
-                    };
-                    let extent_x = if dx == 0 { SIDE } else { BORDER as usize };
-                    let extent_y = if dy == 0 { SIDE } else { BORDER as usize };
-                    for py in 0..extent_y {
-                        let src = ((src_offset_y + py) * SIDE + src_offset_x) * 4;
-                        let dst = ((dst_offset_y + py) * PAD_SIDE + dst_offset_x) * 4;
-                        padded[dst..dst + extent_x * 4]
-                            .copy_from_slice(&pixels[src..src + extent_x * 4]);
-                    }
-                }
-            }
-            Ok(padded)
-        }
-
-        fn encode_tile_payload(padded: &[u8]) -> (u32, Vec<u8>) {
-            let first_pixel = &padded[0..4];
-            if padded.chunks_exact(4).all(|pixel| pixel == first_pixel) {
-                return (0, first_pixel.to_vec());
-            }
-            let bc_tile = encode_bc3(padded, PAD_SIDE);
-            let mut mip_pixels = vec![0_u8; MIP_SIDE * MIP_SIDE * 4];
-            downsample_into(padded, PAD_SIDE, PAD_SIDE, &mut mip_pixels);
-            let bc_mip = encode_bc3(&mip_pixels, MIP_SIDE);
-            let mut bc = Vec::with_capacity(BC_TILE + BC_MIP);
-            bc.extend_from_slice(&bc_tile);
-            bc.extend_from_slice(&bc_mip);
-            (9, lz4_compress(&bc))
-        }
-
-        struct Merged2D {
-            gts: Vec<u8>,
-            generated_tiles: usize,
-            generated_pages: Vec<u8>,
-            generated_page_name: Option<String>,
-        }
-
-        #[allow(clippy::too_many_arguments)]
-        fn merge_2d(
-            sources: &[Source],
-            placement: &[(usize, u32, u32)],
-            width: u32,
-            height: u32,
-            merge_id: u64,
-            input_pages: &HashMap<String, Vec<u8>>,
-        ) -> std::result::Result<Merged2D, String> {
-            if placement.is_empty()
-                || width < height
-                || width % height != 0
-                || width > MAX_WIDTH
-                || !height.is_power_of_two()
-                || !width.is_power_of_two()
-            {
-                return Err("invalid merged dimensions".to_string());
-            }
-            let first_index = placement
-                .first()
-                .map(|entry| entry.0)
-                .ok_or_else(|| "empty placement".to_string())?;
-            let first = sources.get(first_index).ok_or("bad source index")?;
-            let level_count = usize::try_from(height.trailing_zeros())
-                .ok()
-                .and_then(|count| count.checked_add(1))
-                .ok_or("bad level count")?;
-            if level_count > MAX_LEVELS as usize {
-                return Err("too many levels".to_string());
-            }
-            let mut levels: Vec<Vec<u32>> = Vec::with_capacity(level_count);
-            for level in 0..level_count {
-                let shift = u32::try_from(level).map_err(|_| "level overflow")?;
-                let count = (width >> shift)
-                    .checked_mul(height >> shift)
-                    .and_then(|tiles| tiles.checked_mul(LAYERS))
-                    .and_then(|cells| usize::try_from(cells).ok())
-                    .ok_or("grid too large")?;
-                levels.push(vec![NO_TILE; count]);
-            }
-            let mut flat: Vec<u8> = Vec::new();
-            let mut packed: Vec<u32> = Vec::new();
-            let mut page_files: Vec<u8> = Vec::new();
-            let mut codecs: Vec<Codec> = Vec::new();
-            let mut textures: Vec<u8> = Vec::new();
-
-            for &(source_index, x, y) in placement {
-                let source = sources.get(source_index).ok_or("bad source index")?;
-                if x.checked_add(source.width).is_none_or(|end| end > width)
-                    || y.checked_add(source.height).is_none_or(|end| end > height)
-                    || source.height == 0
-                    || x % source.height != 0
-                    || y % source.height != 0
-                {
-                    return Err("invalid placement".to_string());
-                }
-                if first.layers != source.layers {
-                    return Err("layer layout mismatch".to_string());
-                }
-                let page_offset = u16::try_from(page_files.len() / PAGE_FILE)
-                    .map_err(|_| "too many source page files")?;
-                page_files.extend_from_slice(&source.page_files);
-                let flat_offset = u32::try_from(flat.len() / FLAT_TILE)
-                    .map_err(|_| "too many flat tiles")?;
-                if flat_offset >= 0x8000_0000 {
-                    return Err("flat tile index exceeds 31 bits".to_string());
-                }
-                let packed_offset =
-                    u32::try_from(packed.len()).map_err(|_| "too many packed tiles")?;
-                for entry in source.flat_tiles.chunks_exact(FLAT_TILE) {
-                    let mut copy = entry.to_vec();
-                    let page_file = read_u16(entry, 0)
-                        .and_then(|value| value.checked_add(page_offset))
-                        .ok_or("page file index overflow")?;
-                    copy[0..2].copy_from_slice(&page_file.to_le_bytes());
-                    let packed_index = read_u32(entry, 8)
-                        .and_then(|value| value.checked_add(packed_offset))
-                        .ok_or("packed tile index overflow")?;
-                    copy[8..12].copy_from_slice(&packed_index.to_le_bytes());
-                    flat.extend_from_slice(&copy);
-                }
-                for &tile in &source.packed_tiles {
-                    let layer = tile & 0xf;
-                    let level = (tile >> 4) & 0xf;
-                    let sy = (tile >> 8) & 0xfff;
-                    let sx = tile >> 20;
-                    let nx = sx
-                        .checked_add(x >> level)
-                        .ok_or("packed tile x overflow")?;
-                    let ny = sy
-                        .checked_add(y >> level)
-                        .ok_or("packed tile y overflow")?;
-                    if nx >= 4096 || ny >= 4096 {
-                        return Err("packed tile outside grid".to_string());
-                    }
-                    packed.push(layer | (level << 4) | (ny << 8) | (nx << 20));
-                }
-                for (level, source_tiles) in source.levels.iter().enumerate() {
-                    if level >= level_count {
-                        return Err("source has too many levels".to_string());
-                    }
-                    let shift = u32::try_from(level).map_err(|_| "level overflow")?;
-                    let sw = source.width >> shift;
-                    let sh = source.height >> shift;
-                    let dx = x >> shift;
-                    let dy = y >> shift;
-                    let dw = width >> shift;
-                    for yy in 0..sh {
-                        for xx in 0..sw {
-                            for layer in 0..LAYERS {
-                                let from = source_tiles
-                                    .get((layer + (xx + yy * sw) * LAYERS) as usize)
-                                    .copied()
-                                    .ok_or("source tile index out of range")?;
-                                if from == NO_TILE {
-                                    continue;
-                                }
-                                let value = from
-                                    .checked_add(flat_offset)
-                                    .ok_or("flat tile index overflow")?;
-                                let to = (layer + ((dx + xx) + (dy + yy) * dw) * LAYERS)
-                                    as usize;
-                                let slot = levels
-                                    .get_mut(level)
-                                    .and_then(|grid| grid.get_mut(to))
-                                    .ok_or("destination tile outside grid")?;
-                                if *slot != NO_TILE {
-                                    return Err("overlapping placement".to_string());
-                                }
-                                *slot = value;
-                            }
+    fn downsample_into(src: &[u8], width: usize, height: usize, out: &mut [u8]) {
+        let (dw, dh) = (width / 2, height / 2);
+        let needed = dw * dh * 4;
+        for y in 0..dh {
+            for x in 0..dw {
+                for ch in 0..4 {
+                    let mut sum = 2_u32;
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let at = ((y * 2 + dy) * width + (x * 2 + dx)) * 4 + ch;
+                            sum += u32::from(src[at]);
                         }
                     }
-                }
-                for codec in &source.codecs {
-                    if !codecs.contains(codec) {
-                        codecs.push(Codec {
-                            id: codec.id,
-                            kind: codec.kind,
-                            settings: codec.settings.clone(),
-                        });
-                    }
-                }
-                for texture in &source.textures {
-                    let mut node = texture.node.clone();
-                    let add_at = |node: &mut Vec<u8>, at: usize, value: u32| {
-                        let old = u32::from_le_bytes(node[at..at + 4].try_into().unwrap());
-                        node[at..at + 4].copy_from_slice(&old.wrapping_add(value).to_le_bytes());
-                    };
-                    add_at(&mut node, texture.column, x.wrapping_mul(PIXELS));
-                    add_at(&mut node, texture.row, y.wrapping_mul(PIXELS));
-                    textures.extend_from_slice(&node);
+                    out[(y * dw + x) * 4 + ch] = (sum >> 2) as u8;
                 }
             }
+        }
+        debug_assert!(out.len() >= needed);
+    }
 
-            // Generate the missing coarse mip levels, following SE's GTSMipGenerator.
-            let generated_page_index = u16::try_from(page_files.len() / PAGE_FILE)
-                .ok()
-                .filter(|&index| index < u16::MAX)
-                .ok_or("too many source page files for a generated page")?;
-            let generated_page_name = format!("VTFL2D_{merge_id}_Mips.gtp");
-            let mut gtp = GtpWriter::new(merge_id);
-            let mut decoded: HashMap<usize, TilePixels> = HashMap::new();
-            let mut generated_pixels: HashMap<(usize, u32, u32, u32), TilePixels> = HashMap::new();
-            let mut generated_tiles = 0_usize;
-            let mut tiles_buf = vec![0_u8; SIDE * 2 * SIDE * 2 * 4];
-            for level in 1..level_count {
-                let lw = width >> level;
-                let lh = height >> level;
-                let prev_w = width >> (level - 1);
-                let prev_h = height >> (level - 1);
-                let mut new_tiles: Vec<(u32, u32, u32)> = Vec::new();
-                for y in 0..lh {
-                    for x in 0..lw {
-                        for layer in 0..LAYERS {
-                            let index = (layer + (x + y * lw) * LAYERS) as usize;
-                            if levels[level][index] != NO_TILE {
-                                continue;
-                            }
-                            let mut quadrants: [Option<TilePixels>; 4] = [None, None, None, None];
-                            let mut has_data = false;
-                            for dy in 0..2_u32 {
-                                for dx in 0..2_u32 {
-                                    let px = x * 2 + dx;
-                                    let py = y * 2 + dy;
-                                    let quadrant = (dy * 2 + dx) as usize;
-                                    if px >= prev_w || py >= prev_h {
-                                        continue;
-                                    }
-                                    let pixels = if let Some(pixels) =
-                                        generated_pixels.get(&(level - 1, px, py, layer))
-                                    {
-                                        Some(pixels.clone())
-                                    } else {
-                                        let prev_lw = prev_w;
-                                        let prev_index = levels[level - 1]
-                                            [(layer + (px + py * prev_lw) * LAYERS) as usize];
-                                        if prev_index == NO_TILE || (prev_index & 0x8000_0000) != 0 {
-                                            None
-                                        } else {
-                                            Some(decode_flat_tile(
-                                                prev_index as usize,
-                                                &flat,
-                                                &packed,
-                                                &page_files,
-                                                &codecs,
-                                                input_pages,
-                                                &mut decoded,
-                                            )?)
-                                        }
-                                    };
-                                    if pixels.is_some() {
-                                        has_data = true;
-                                    }
-                                    quadrants[quadrant] = pixels;
-                                }
-                            }
-                            if !has_data {
-                                continue;
-                            }
-                            let first_existing = quadrants
-                                .iter()
-                                .position(Option::is_some)
-                                .ok_or("no quadrant data")?;
-                            for dy in 0..2_u32 {
-                                for dx in 0..2_u32 {
-                                    let quadrant = (dy * 2 + dx) as usize;
-                                    let (source_quadrant, sample_x_edge, sample_y_edge) =
-                                        if quadrants[quadrant].is_some() {
-                                            (quadrant, false, false)
-                                        } else {
-                                            let sx = first_existing as u32 % 2;
-                                            let sy = first_existing as u32 / 2;
-                                            let want_x = if dx == 0 { 1 } else { 0 };
-                                            let want_y = if dy == 0 { 1 } else { 0 };
-                                            let (sdx, sdy) =
-                                                if quadrants[(sy * 2 + want_x) as usize].is_some() {
-                                                    (want_x, sy)
-                                                } else if quadrants[(want_y * 2 + sx) as usize]
-                                                    .is_some()
-                                                {
-                                                    (sx, want_y)
-                                                } else {
-                                                    (sx, sy)
-                                                };
-                                            ((sdy * 2 + sdx) as usize, dx != sdx, dy != sdy)
-                                        };
-                                    let src_pixels = quadrants[source_quadrant]
-                                        .as_ref()
-                                        .ok_or("missing quadrant source")?;
-                                    for row in 0..SIDE {
-                                        let sy = if sample_y_edge {
-                                            if dy == 1 { SIDE - 1 } else { 0 }
-                                        } else {
-                                            row
-                                        };
-                                        for col in 0..SIDE {
-                                            let sx = if sample_x_edge {
-                                                if dx == 1 { SIDE - 1 } else { 0 }
-                                            } else {
-                                                col
-                                            };
-                                            let from = (sy * SIDE + sx) * 4;
-                                            let to = (((dy as usize * SIDE + row) * SIDE * 2)
-                                                + dx as usize * SIDE
-                                                + col)
-                                                * 4;
-                                            tiles_buf[to..to + 4]
-                                                .copy_from_slice(&src_pixels[from..from + 4]);
-                                        }
-                                    }
-                                }
-                            }
-                            let raw = downsample(&tiles_buf, SIDE * 2, SIDE * 2);
-                            generated_pixels.insert((level, x, y, layer), Rc::new(raw));
-                            new_tiles.push((layer, x, y));
-                        }
-                    }
+    fn downsample(src: &[u8], width: usize, height: usize) -> Vec<u8> {
+        let mut out = vec![0_u8; (width / 2) * (height / 2) * 4];
+        downsample_into(src, width, height, &mut out);
+        out
+    }
+
+    fn lz4_bc_parameter(data_type: u32) -> Vec<u8> {
+        let mut settings = vec![0_u8; 56];
+        settings[0..2].copy_from_slice(&0x238e_u16.to_le_bytes());
+        settings[2..6].copy_from_slice(b"lz4\0");
+        settings[18..27].copy_from_slice(b"lz40.1.0\0");
+        settings[41] = data_type as u8;
+        settings[44..48].copy_from_slice(&0x2033_4342_u32.to_le_bytes());
+        settings[49] = 1;
+        settings
+    }
+
+    fn uniform_parameter() -> Vec<u8> {
+        let mut settings = vec![0_u8; 16];
+        settings[0..2].copy_from_slice(&0x42_u16.to_le_bytes());
+        settings[4..8].copy_from_slice(&4_u32.to_le_bytes());
+        settings[8..12].copy_from_slice(&1_u32.to_le_bytes());
+        settings[12..16].copy_from_slice(&8_u32.to_le_bytes());
+        settings
+    }
+
+    fn codec_settings<'a>(codecs: &'a [Codec], id: u32) -> Option<&'a [u8]> {
+        codecs
+            .iter()
+            .find(|codec| codec.id == id)
+            .map(|codec| codec.settings.as_slice())
+    }
+
+    fn decode_chunk_tile(
+        codec: u32,
+        parameter: u32,
+        data: &[u8],
+        codecs: &[Codec],
+    ) -> std::result::Result<Vec<u8>, String> {
+        match codec {
+            0 => {
+                if data.len() != 4 {
+                    return Err("uniform chunk is not four bytes".to_string());
                 }
-                let mut prepared: Vec<(u32, u32, u32, Vec<u8>)> =
-                    Vec::with_capacity(new_tiles.len());
-                for (layer, x, y) in new_tiles {
-                    let padded = build_padded_tile(
-                        level,
-                        x,
-                        y,
-                        layer,
-                        width,
-                        height,
-                        &levels,
-                        &flat,
-                        &packed,
-                        &page_files,
-                        &codecs,
-                        input_pages,
-                        &mut decoded,
-                        &generated_pixels,
-                    )?;
-                    prepared.push((layer, x, y, padded));
+                let mut out = vec![0_u8; SIDE * SIDE * 4];
+                for pixel in out.chunks_exact_mut(4) {
+                    pixel.copy_from_slice(data);
                 }
-                let encoded: Vec<(u32, Vec<u8>)> = if prepared.is_empty() {
-                    Vec::new()
-                } else {
-                    let thread_count = std::thread::available_parallelism()
-                        .map(std::num::NonZeroUsize::get)
-                        .unwrap_or(1)
-                        .min(prepared.len());
-                    let chunk_size = prepared.len().div_ceil(thread_count);
-                    std::thread::scope(|scope| {
-                        let mut handles = Vec::new();
-                        for chunk in prepared.chunks(chunk_size) {
-                            handles.push(scope.spawn(move || {
-                                chunk
-                                    .iter()
-                                    .map(|(_, _, _, padded)| encode_tile_payload(padded))
-                                    .collect::<Vec<_>>()
-                            }));
-                        }
-                        let mut results = Vec::with_capacity(prepared.len());
-                        for handle in handles {
-                            results.extend(handle.join().expect("tile encoder panicked"));
-                        }
-                        results
-                    })
+                Ok(out)
+            }
+            9 => {
+                let settings = codec_settings(codecs, parameter).ok_or("unknown codec parameter block")?;
+                let method = c_string(settings.get(2..18).ok_or("short codec parameter block")?);
+                let bc = match method.as_str() {
+                    "raw" => data.to_vec(),
+                    "lz4" => lz4_decompress(data, BC_TILE + BC_MIP)?,
+                    "lz77" | "fastlz" => fastlz_decompress(data, BC_TILE + BC_MIP)?,
+                    other => return Err(format!("unsupported tile compression '{other}'")),
                 };
-                for ((layer, x, y, _padded), (codec, data)) in prepared.into_iter().zip(encoded) {
-                    let data_type = u32::from_le_bytes(
-                        first
-                            .layers
-                            .get(layer as usize * 8..layer as usize * 8 + 4)
-                            .ok_or("layer data type out of range")?
-                            .try_into()
-                            .map_err(|_| "layer data type size")?,
-                    );
-                    let parameter = if codec == 0 {
-                        ensure_uniform_codec(&mut codecs, data_type)?
-                    } else {
-                        ensure_lz4_bc_codec(&mut codecs, data_type)?
-                    };
-                    let (page, chunk) = gtp.add(codec, parameter, &data)?;
-                    let packed_index =
-                        u32::try_from(packed.len()).map_err(|_| "too many packed tiles")?;
-                    packed.push(
-                        layer
-                            | (u32::try_from(level).map_err(|_| "level overflow")? << 4)
-                            | (y << 8)
-                            | (x << 20),
-                    );
-                    let flat_index = u32::try_from(flat.len() / FLAT_TILE)
-                        .map_err(|_| "too many flat tiles")?;
-                    if flat_index >= 0x8000_0000 {
-                        return Err("flat tile index exceeds 31 bits".to_string());
-                    }
-                    flat.extend_from_slice(&generated_page_index.to_le_bytes());
-                    flat.extend_from_slice(&page.to_le_bytes());
-                    flat.extend_from_slice(&chunk.to_le_bytes());
-                    flat.extend_from_slice(&1_u16.to_le_bytes());
-                    flat.extend_from_slice(&packed_index.to_le_bytes());
-                    let lw = width >> level;
-                    let tile_index = (layer + (x + y * lw) * LAYERS) as usize;
-                    levels[level][tile_index] = flat_index;
-                    generated_tiles += 1;
+                if bc.len() < BC_TILE {
+                    return Err("decompressed tile is too short".to_string());
                 }
-                // Drop the previous level's decoded tiles; only generated pixels of the
-                // previous level are retained for the next mip step.
-                decoded.clear();
-                generated_pixels.retain(|&(pixel_level, _, _, _), _| pixel_level >= level);
+                let padded = decode_bc3(&bc[..BC_TILE], PAD_SIDE);
+                Ok(crop_tile(&padded))
             }
-
-            let generated_page_name = if gtp.pages.is_empty() {
-                None
-            } else {
-                let bytes = gtp.write();
-                let page_count =
-                    u32::try_from(gtp.pages.len()).map_err(|_| "too many generated pages")?;
-                page_files
-                    .extend_from_slice(&page_entry(&generated_page_name, page_count, gtp.guid));
-                Some((generated_page_name, bytes))
-            };
-            let (generated_page_name, generated_pages) = match generated_page_name {
-                Some((name, bytes)) => (Some(name), bytes),
-                None => (None, Vec::new()),
-            };
-            let atlas = parent(*b"ATLS", &parent(*b"TXTS", &textures).unwrap())
-                .map_err(|error| error.to_string())?;
-            let meta = parent(*b"META", &[atlas, first.about.clone()].concat())
-                .map_err(|error| error.to_string())?;
-            let gts = write_merged(
-                &first.layers,
-                width,
-                height,
-                &levels,
-                &codecs,
-                &page_files,
-                &meta,
-                &packed,
-                &flat,
-                &first.guid,
-            )?;
-            Ok(Merged2D {
-                gts,
-                generated_tiles,
-                generated_pages,
-                generated_page_name,
-            })
+            other => Err(format!("unsupported tile codec {other}")),
         }
-
-        #[allow(clippy::too_many_arguments)]
-        fn write_merged(
-            layers: &[u8],
-            width: u32,
-            height: u32,
-            levels: &[Vec<u32>],
-            codecs: &[Codec],
-            page_files: &[u8],
-            meta: &[u8],
-            packed: &[u32],
-            flat: &[u8],
-            guid: &Vec<u8>,
-        ) -> std::result::Result<Vec<u8>, String> {
-            let mut out = Writer {
-                file: vec![0; HEADER],
-            };
-            let tile = bytes(&[TILE, TILE, BORDER]);
-            let magic = bytes(&[MAGIC, VERSION]);
-            let page_size = PAGE_SIZE.to_le_bytes().to_vec();
-            for (at, value) in [
-                (0, &magic),
-                (at::GUID, guid),
-                (at::TILE_SIZE, &tile),
-                (at::PAGE_SIZE, &page_size),
-            ] {
-                out.set(at, value).map_err(|error| error.to_string())?;
-            }
-            out.list(at::LAYERS, 8, layers)
-                .map_err(|error| error.to_string())?;
-            let mut level_table = Vec::new();
-            for (level, tiles) in levels.iter().enumerate() {
-                let shift = u32::try_from(level).map_err(|_| "level overflow")?;
-                let offset = out.append(bytes(tiles));
-                level_table.extend_from_slice(&(width >> shift).to_le_bytes());
-                level_table.extend_from_slice(&(height >> shift).to_le_bytes());
-                level_table.extend_from_slice(&offset.to_le_bytes());
-            }
-            out.list(at::LEVELS, 16, &level_table)
-                .map_err(|error| error.to_string())?;
-            let mut codec_table = Vec::new();
-            for codec in codecs {
-                let offset = out.append(codec.settings.iter().copied());
-                let settings_len = count(codec.settings.len()).map_err(|error| error.to_string())?;
-                codec_table.extend_from_slice(
-                    &[codec.id, codec.kind, settings_len]
-                        .map(u32::to_le_bytes)
-                        .concat(),
-                );
-                codec_table.extend_from_slice(&offset.to_le_bytes());
-            }
-            out.list(at::CODECS, CODEC, &codec_table)
-                .map_err(|error| error.to_string())?;
-            out.list(at::PAGE_FILES, PAGE_FILE, page_files)
-                .map_err(|error| error.to_string())?;
-            out.list(at::META, 1, meta)
-                .map_err(|error| error.to_string())?;
-            let thumbnails = out.append([0; 12]);
-            out.set(at::THUMBNAILS, &thumbnails.to_le_bytes())
-                .map_err(|error| error.to_string())?;
-            out.list(at::PACKED_TILES, 4, &bytes(packed))
-                .map_err(|error| error.to_string())?;
-            out.list(at::FLAT_TILES, FLAT_TILE, flat)
-                .map_err(|error| error.to_string())?;
-            Ok(out.file)
-        }
+    }
 
     #[cfg(test)]
-        #[test]
-        #[ignore = "SE-style 2D merge prototype; run with --ignored --nocapture"]
-        fn se2d_fixture_roundtrip() {
-            let mut sample_pixels = vec![0_u8; PAD_SIDE * PAD_SIDE * 4];
-            for y in 0..PAD_SIDE {
-                for x in 0..PAD_SIDE {
-                    let at = (y * PAD_SIDE + x) * 4;
-                    sample_pixels[at] = (x * 2) as u8;
-                    sample_pixels[at + 1] = (y * 2) as u8;
-                    sample_pixels[at + 2] = ((x + y) % 255) as u8;
-                    sample_pixels[at + 3] = 255;
+    struct Fixture {
+        gts: Vec<u8>,
+        pages: HashMap<String, Vec<u8>>,
+    }
+
+    #[cfg(test)]
+    fn make_fixture(index: usize, width: u32, height: u32, name: &str) -> Fixture {
+        assert!(width >= height && width % height == 0);
+        let levels = height.trailing_zeros() + 1;
+        let mut gtp = GtpWriter::new(index as u64 + 1);
+        let mut flat = Vec::new();
+        let mut packed = Vec::new();
+        let mut level_tiles: Vec<Vec<u32>> = Vec::new();
+        for level in 0..levels {
+            let lw = width >> level;
+            let lh = height >> level;
+            let mut indices = vec![NO_TILE; (lw * lh * LAYERS) as usize];
+            for y in 0..lh {
+                for x in 0..lw {
+                    for layer in 0..LAYERS {
+                        let seed = (index as u32)
+                            .wrapping_mul(0x9e37_79b9)
+                            .wrapping_add(level.wrapping_mul(0x85eb_ca6b))
+                            .wrapping_add(x.wrapping_mul(0xc2b2_ae35))
+                            .wrapping_add(y.wrapping_mul(0x27d4_eb2f))
+                            .wrapping_add(layer.wrapping_mul(0x1656_67b1));
+                        let color = [
+                            (seed & 0xff) as u8,
+                            ((seed >> 8) & 0xff) as u8,
+                            ((seed >> 16) & 0xff) as u8,
+                            255,
+                        ];
+                        let (page, chunk) = gtp.add(0, 1, &color).unwrap();
+                        let flat_index = (flat.len() / FLAT_TILE) as u32;
+                        let packed_index = packed.len() as u32;
+                        let at = (layer + (x + y * lw) * LAYERS) as usize;
+                        indices[at] = flat_index;
+                        flat.extend_from_slice(&0_u16.to_le_bytes());
+                        flat.extend_from_slice(&page.to_le_bytes());
+                        flat.extend_from_slice(&chunk.to_le_bytes());
+                        flat.extend_from_slice(&1_u16.to_le_bytes());
+                        flat.extend_from_slice(&packed_index.to_le_bytes());
+                        let packed_id = layer | (level << 4) | (y << 8) | (x << 20);
+                        packed.push(packed_id);
+                    }
                 }
             }
-            let roundtrip = decode_bc3(&encode_bc3(&sample_pixels, PAD_SIDE), PAD_SIDE);
-            let rt_mse: f64 = sample_pixels
-                .iter()
-                .zip(&roundtrip)
-                .map(|(a, b)| f64::from(a.abs_diff(*b)))
-                .sum::<f64>()
-                / sample_pixels.len() as f64;
-            println!("BC3 roundtrip mean abs diff={rt_mse:.3}");
-            let fixtures = vec![
-                make_fixture(0, 32, 16, "a"),
-                make_fixture(1, 16, 8, "b"),
-                make_fixture(2, 32, 8, "c"),
-                make_fixture(3, 32, 16, "d"),
-            ];
-            let mut source_pages: Vec<HashMap<String, Vec<u8>>> = Vec::new();
-            let mut input_pages: HashMap<String, Vec<u8>> = HashMap::new();
-            let mut sources = Vec::new();
-            for fixture in &fixtures {
-                sources.push(open_bytes(&fixture.gts).unwrap());
-                source_pages.push(fixture.pages.clone());
-                for (name, bytes) in &fixture.pages {
-                    input_pages.insert(name.clone(), bytes.clone());
+            level_tiles.push(indices);
+        }
+
+        let page_bytes = gtp.write();
+        let page_name = format!("fixture_{index}.gtp");
+        let mut pages = HashMap::new();
+        pages.insert(page_name.clone(), page_bytes);
+        let page_files = page_entry(&page_name, 1, gtp.guid);
+        let layers = [1_u32, 8, 8]
+            .into_iter()
+            .flat_map(|kind| {
+                let mut bytes = kind.to_le_bytes().to_vec();
+                bytes.extend_from_slice(&0xffff_ffff_u32.to_le_bytes());
+                bytes
+            })
+            .collect::<Vec<_>>();
+        let codecs = vec![Codec {
+            id: 1,
+            kind: 0,
+            settings: uniform_parameter(),
+        }];
+        let texture = [
+            node(*b"NAME", 2, &utf16(name)),
+            node(
+                *b"WDTH",
+                3,
+                &(width.wrapping_mul(PIXELS).wrapping_sub(64)).to_le_bytes(),
+            ),
+            node(*b"HGHT", 3, &(height.wrapping_mul(PIXELS)).to_le_bytes()),
+            node(*b"XXXX", 3, &64_u32.to_le_bytes()),
+            node(*b"YYYY", 3, &0_u32.to_le_bytes()),
+            node(*b"THMB", 13, &[5_u8; 16]),
+        ]
+        .concat();
+        let textures = parent(*b"TXTR", &texture).unwrap();
+        let atlas = parent(*b"ATLS", &parent(*b"TXTS", &textures).unwrap()).unwrap();
+        let meta = parent(*b"META", &[atlas, node(*b"PROJ", 2, &utf16(""))].concat()).unwrap();
+        let gts = write_merged(
+            &layers,
+            width,
+            height,
+            &level_tiles,
+            &codecs,
+            &page_files,
+            &meta,
+            &packed,
+            &flat,
+            &first_guid(index),
+        )
+        .unwrap();
+        Fixture { gts, pages }
+    }
+
+    fn first_guid(index: usize) -> Vec<u8> {
+        let mut guid = vec![0_u8; 12];
+        guid[..8].copy_from_slice(&(index as u64 + 1).to_le_bytes());
+        guid
+    }
+
+    fn page_name(page_files: &[u8], index: u16) -> Option<String> {
+        let start = usize::from(index) * PAGE_FILE;
+        let entry = page_files.get(start..start + PAGE_FILE)?;
+        let units: Vec<u16> = entry[..512]
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .take_while(|&unit| unit != 0)
+            .collect();
+        Some(String::from_utf16_lossy(&units))
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "decode/write helpers take one argument per format field"
+    )]
+    fn decode_flat_tile(
+        flat_index: usize,
+        flat: &[u8],
+        packed: &[u32],
+        page_files: &[u8],
+        codecs: &[Codec],
+        pages: &HashMap<String, Vec<u8>>,
+        cache: &mut HashMap<usize, TilePixels>,
+    ) -> std::result::Result<TilePixels, String> {
+        if let Some(pixels) = cache.get(&flat_index) {
+            return Ok(Rc::clone(pixels));
+        }
+        let entry = flat
+            .get(flat_index * FLAT_TILE..flat_index * FLAT_TILE + FLAT_TILE)
+            .ok_or("flat tile index out of range")?;
+        let page_file = read_u16(entry, 0).ok_or("short flat tile entry")?;
+        let page_index = read_u16(entry, 2).ok_or("short flat tile entry")?;
+        let chunk_index = read_u16(entry, 4).ok_or("short flat tile entry")?;
+        let packed_index =
+            usize::try_from(read_u32(entry, 8).ok_or("short flat tile entry")?).map_err(|_| "packed index overflow")?;
+        let packed_id = *packed.get(packed_index).ok_or("packed tile index out of range")?;
+        if packed_id & 0xf >= LAYERS || ((packed_id >> 4) & 0xf) >= MAX_LEVELS {
+            return Err("packed tile id is invalid".to_string());
+        }
+        let name = page_name(page_files, page_file).ok_or("page file index out of range")?;
+        let file = pages.get(&name).ok_or_else(|| format!("missing page file '{name}'"))?;
+        let (codec, parameter, data) =
+            read_gtp_chunk(file, page_index, chunk_index).ok_or("page chunk index out of range")?;
+        let pixels = Rc::new(decode_chunk_tile(codec, parameter, &data, codecs)?);
+        cache.insert(flat_index, Rc::clone(&pixels));
+        Ok(pixels)
+    }
+
+    fn next_codec_id(codecs: &[Codec]) -> std::result::Result<u32, String> {
+        codecs
+            .iter()
+            .map(|codec| codec.id)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| "codec id overflow".to_string())
+    }
+
+    fn ensure_lz4_bc_codec(codecs: &mut Vec<Codec>, data_type: u32) -> std::result::Result<u32, String> {
+        for codec in codecs.iter() {
+            if codec.kind == 9 && codec.settings.len() >= 50 {
+                if c_string(&codec.settings[2..18]) == "lz4"
+                    && c_string(&codec.settings[18..34]) == "lz40.1.0"
+                    && codec.settings[41] == data_type as u8
+                    && codec.settings[49] == 1
+                {
+                    return Ok(codec.id);
                 }
             }
-            assert_eq!(sources.len(), 4);
-            let placement = [(0_usize, 0_u32, 0_u32), (1, 32, 0), (2, 32, 8), (3, 0, 16)];
-            let merged = merge_2d(&sources, &placement, 64, 32, 1, &input_pages).unwrap();
-            let mut merged_pages = input_pages.clone();
-            let generated_name = merged
-                .generated_page_name
-                .clone()
-                .unwrap_or_else(|| MIPS_NAME.to_string());
-            merged_pages.insert(generated_name, merged.generated_pages.clone());
-            println!(
-                "merged gts={} bytes generated_tiles={} generated_pages={} bytes",
-                merged.gts.len(),
-                merged.generated_tiles,
-                merged.generated_pages.len()
-            );
-            assert!(merged.generated_tiles > 0);
-            assert!(!merged.generated_pages.is_empty());
+        }
+        let id = next_codec_id(codecs)?;
+        codecs.push(Codec {
+            id,
+            kind: 9,
+            settings: lz4_bc_parameter(data_type),
+        });
+        Ok(id)
+    }
 
-            let parsed = open_bytes(&merged.gts).unwrap();
-            assert_eq!((parsed.width, parsed.height), (64, 32));
-            assert_eq!(parsed.levels.len(), 6);
-            assert_eq!(parsed.names().count(), 4);
-            if let Some(name) = &merged.generated_page_name {
-                let entry_index = parsed.page_files.len() / PAGE_FILE - 1;
-                let entry = &parsed.page_files
-                    [entry_index * PAGE_FILE..entry_index * PAGE_FILE + PAGE_FILE];
-                assert_eq!(&entry[516..532], &merged.generated_pages[8..24]);
-                let other = merge_2d(&sources, &placement, 64, 32, 2, &input_pages).unwrap();
-                assert_ne!(other.generated_page_name.as_deref(), Some(name.as_str()));
-                assert_ne!(&other.generated_pages[8..24], &merged.generated_pages[8..24]);
+    fn ensure_uniform_codec(codecs: &mut Vec<Codec>, data_type: u32) -> std::result::Result<u32, String> {
+        let data_type_byte = u8::try_from(data_type).map_err(|_| "bad layer data type")?;
+        for codec in codecs.iter() {
+            if codec.kind == 0 && codec.settings.len() >= 16 {
+                let version = u16::from_le_bytes([codec.settings[0], codec.settings[1]]);
+                let datatype = u32::from_le_bytes([
+                    codec.settings[12],
+                    codec.settings[13],
+                    codec.settings[14],
+                    codec.settings[15],
+                ]);
+                if version == 0x42 && datatype == u32::from(data_type_byte) {
+                    return Ok(codec.id);
+                }
             }
+        }
+        let id = next_codec_id(codecs)?;
+        let mut settings = uniform_parameter();
+        settings[12..16].copy_from_slice(&data_type.to_le_bytes());
+        codecs.push(Codec { id, kind: 0, settings });
+        Ok(id)
+    }
 
-            let mut merged_cache: HashMap<usize, TilePixels> = HashMap::new();
-            let mut orig_caches: Vec<HashMap<usize, TilePixels>> =
-                (0..sources.len()).map(|_| HashMap::new()).collect();
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "decode/write helpers take one argument per format field"
+    )]
+    fn build_padded_tile(
+        level: usize,
+        x: u32,
+        y: u32,
+        layer: u32,
+        width: u32,
+        height: u32,
+        levels: &[Vec<u32>],
+        flat: &[u8],
+        packed: &[u32],
+        page_files: &[u8],
+        codecs: &[Codec],
+        pages: &HashMap<String, Vec<u8>>,
+        decoded: &mut HashMap<usize, TilePixels>,
+        generated: &HashMap<(usize, u32, u32, u32), TilePixels>,
+    ) -> std::result::Result<Vec<u8>, String> {
+        let lw = width >> level;
+        let lh = height >> level;
+        let center = if let Some(pixels) = generated.get(&(level, x, y, layer)) {
+            pixels.clone()
+        } else {
+            let index = *levels
+                .get(level)
+                .and_then(|grid| grid.get((layer + (x + y * lw) * LAYERS) as usize))
+                .ok_or("tile index out of range")?;
+            if index == NO_TILE || (index & 0x8000_0000) != 0 {
+                return Err("generated tile has no centre".to_string());
+            }
+            decode_flat_tile(index as usize, flat, packed, page_files, codecs, pages, decoded)?
+        };
+        let mut padded = vec![0_u8; PAD_SIDE * PAD_SIDE * 4];
+        // Extend the centre tile's edges into any missing border first.
+        for py in 0..PAD_SIDE {
+            for px in 0..PAD_SIDE {
+                let sx = (px as i32 - BORDER as i32).clamp(0, SIDE as i32 - 1) as usize;
+                let sy = (py as i32 - BORDER as i32).clamp(0, SIDE as i32 - 1) as usize;
+                let src = (sy * SIDE + sx) * 4;
+                let dst = (py * PAD_SIDE + px) * 4;
+                padded[dst..dst + 4].copy_from_slice(&center[src..src + 4]);
+            }
+        }
+        for dy in -1_i32..=1 {
+            for dx in -1_i32..=1 {
+                if dx == 0 && dy == 0 {
+                    continue;
+                }
+                let nx = x as i32 + dx;
+                let ny = y as i32 + dy;
+                if nx < 0 || ny < 0 || nx >= lw as i32 || ny >= lh as i32 {
+                    continue;
+                }
+                let pixels = if let Some(pixels) = generated.get(&(level, nx as u32, ny as u32, layer)) {
+                    Some(pixels.clone())
+                } else {
+                    let index = levels[level][(layer + (nx as u32 + ny as u32 * lw) * LAYERS) as usize];
+                    if index == NO_TILE || (index & 0x8000_0000) != 0 {
+                        None
+                    } else {
+                        Some(decode_flat_tile(
+                            index as usize,
+                            flat,
+                            packed,
+                            page_files,
+                            codecs,
+                            pages,
+                            decoded,
+                        )?)
+                    }
+                };
+                let Some(pixels) = pixels else { continue };
+                let src_offset_x = if dx < 0 { SIDE - BORDER as usize } else { 0 };
+                let src_offset_y = if dy < 0 { SIDE - BORDER as usize } else { 0 };
+                let dst_offset_x = if dx < 0 {
+                    0
+                } else if dx == 0 {
+                    BORDER as usize
+                } else {
+                    BORDER as usize + SIDE
+                };
+                let dst_offset_y = if dy < 0 {
+                    0
+                } else if dy == 0 {
+                    BORDER as usize
+                } else {
+                    BORDER as usize + SIDE
+                };
+                let extent_x = if dx == 0 { SIDE } else { BORDER as usize };
+                let extent_y = if dy == 0 { SIDE } else { BORDER as usize };
+                for py in 0..extent_y {
+                    let src = ((src_offset_y + py) * SIDE + src_offset_x) * 4;
+                    let dst = ((dst_offset_y + py) * PAD_SIDE + dst_offset_x) * 4;
+                    padded[dst..dst + extent_x * 4].copy_from_slice(&pixels[src..src + extent_x * 4]);
+                }
+            }
+        }
+        Ok(padded)
+    }
 
-            // Every original tile must remain pixel-identical at its placed position.
-            for &(source_index, x, y) in &placement {
-                let source = &sources[source_index];
-                for (level, source_tiles) in source.levels.iter().enumerate() {
-                    let sw = source.width >> level;
-                    let sh = source.height >> level;
-                    let dx = x >> level;
-                    let dy = y >> level;
-                    let dw = 64 >> level;
-                    for yy in 0..sh {
-                        for xx in 0..sw {
-                            for layer in 0..LAYERS {
-                                let from = source_tiles
-                                    [(layer + (xx + yy * sw) * LAYERS) as usize];
-                                if from == NO_TILE {
+    fn encode_tile_payload(padded: &[u8]) -> (u32, Vec<u8>) {
+        let first_pixel = &padded[0..4];
+        if padded.chunks_exact(4).all(|pixel| pixel == first_pixel) {
+            return (0, first_pixel.to_vec());
+        }
+        let bc_tile = encode_bc3(padded, PAD_SIDE);
+        let mut mip_pixels = vec![0_u8; MIP_SIDE * MIP_SIDE * 4];
+        downsample_into(padded, PAD_SIDE, PAD_SIDE, &mut mip_pixels);
+        let bc_mip = encode_bc3(&mip_pixels, MIP_SIDE);
+        let mut bc = Vec::with_capacity(BC_TILE + BC_MIP);
+        bc.extend_from_slice(&bc_tile);
+        bc.extend_from_slice(&bc_mip);
+        (9, lz4_compress(&bc))
+    }
+
+    struct Merged2D {
+        gts: Vec<u8>,
+        generated_tiles: usize,
+        generated_pages: Vec<u8>,
+        generated_page_name: Option<String>,
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "decode/write helpers take one argument per format field"
+    )]
+    fn merge_2d(
+        sources: &[Source],
+        placement: &[(usize, u32, u32)],
+        width: u32,
+        height: u32,
+        merge_id: u64,
+        input_pages: &HashMap<String, Vec<u8>>,
+    ) -> std::result::Result<Merged2D, String> {
+        if placement.is_empty()
+            || width < height
+            || width % height != 0
+            || width > MAX_WIDTH
+            || !height.is_power_of_two()
+            || !width.is_power_of_two()
+        {
+            return Err("invalid merged dimensions".to_string());
+        }
+        let first_index = placement
+            .first()
+            .map(|entry| entry.0)
+            .ok_or_else(|| "empty placement".to_string())?;
+        let first = sources.get(first_index).ok_or("bad source index")?;
+        let level_count = usize::try_from(height.trailing_zeros())
+            .ok()
+            .and_then(|count| count.checked_add(1))
+            .ok_or("bad level count")?;
+        if level_count > MAX_LEVELS as usize {
+            return Err("too many levels".to_string());
+        }
+        let mut levels: Vec<Vec<u32>> = Vec::with_capacity(level_count);
+        for level in 0..level_count {
+            let shift = u32::try_from(level).map_err(|_| "level overflow")?;
+            let count = (width >> shift)
+                .checked_mul(height >> shift)
+                .and_then(|tiles| tiles.checked_mul(LAYERS))
+                .and_then(|cells| usize::try_from(cells).ok())
+                .ok_or("grid too large")?;
+            levels.push(vec![NO_TILE; count]);
+        }
+        let mut flat: Vec<u8> = Vec::new();
+        let mut packed: Vec<u32> = Vec::new();
+        let mut page_files: Vec<u8> = Vec::new();
+        let mut codecs: Vec<Codec> = Vec::new();
+        let mut textures: Vec<u8> = Vec::new();
+
+        for &(source_index, x, y) in placement {
+            let source = sources.get(source_index).ok_or("bad source index")?;
+            if x.checked_add(source.width).is_none_or(|end| end > width)
+                || y.checked_add(source.height).is_none_or(|end| end > height)
+                || source.height == 0
+                || x % source.height != 0
+                || y % source.height != 0
+            {
+                return Err("invalid placement".to_string());
+            }
+            if first.layers != source.layers {
+                return Err("layer layout mismatch".to_string());
+            }
+            let page_offset = u16::try_from(page_files.len() / PAGE_FILE).map_err(|_| "too many source page files")?;
+            page_files.extend_from_slice(&source.page_files);
+            let flat_offset = u32::try_from(flat.len() / FLAT_TILE).map_err(|_| "too many flat tiles")?;
+            if flat_offset >= 0x8000_0000 {
+                return Err("flat tile index exceeds 31 bits".to_string());
+            }
+            let packed_offset = u32::try_from(packed.len()).map_err(|_| "too many packed tiles")?;
+            for entry in source.flat_tiles.chunks_exact(FLAT_TILE) {
+                let mut copy = entry.to_vec();
+                let page_file = read_u16(entry, 0)
+                    .and_then(|value| value.checked_add(page_offset))
+                    .ok_or("page file index overflow")?;
+                copy[0..2].copy_from_slice(&page_file.to_le_bytes());
+                let packed_index = read_u32(entry, 8)
+                    .and_then(|value| value.checked_add(packed_offset))
+                    .ok_or("packed tile index overflow")?;
+                copy[8..12].copy_from_slice(&packed_index.to_le_bytes());
+                flat.extend_from_slice(&copy);
+            }
+            for &tile in &source.packed_tiles {
+                let layer = tile & 0xf;
+                let level = (tile >> 4) & 0xf;
+                let sy = (tile >> 8) & 0xfff;
+                let sx = tile >> 20;
+                let nx = sx.checked_add(x >> level).ok_or("packed tile x overflow")?;
+                let ny = sy.checked_add(y >> level).ok_or("packed tile y overflow")?;
+                if nx >= 4096 || ny >= 4096 {
+                    return Err("packed tile outside grid".to_string());
+                }
+                packed.push(layer | (level << 4) | (ny << 8) | (nx << 20));
+            }
+            for (level, source_tiles) in source.levels.iter().enumerate() {
+                if level >= level_count {
+                    return Err("source has too many levels".to_string());
+                }
+                let shift = u32::try_from(level).map_err(|_| "level overflow")?;
+                let sw = source.width >> shift;
+                let sh = source.height >> shift;
+                let dx = x >> shift;
+                let dy = y >> shift;
+                let dw = width >> shift;
+                for yy in 0..sh {
+                    for xx in 0..sw {
+                        for layer in 0..LAYERS {
+                            let from = source_tiles
+                                .get((layer + (xx + yy * sw) * LAYERS) as usize)
+                                .copied()
+                                .ok_or("source tile index out of range")?;
+                            if from == NO_TILE {
+                                continue;
+                            }
+                            let value = from.checked_add(flat_offset).ok_or("flat tile index overflow")?;
+                            let to = (layer + ((dx + xx) + (dy + yy) * dw) * LAYERS) as usize;
+                            let slot = levels
+                                .get_mut(level)
+                                .and_then(|grid| grid.get_mut(to))
+                                .ok_or("destination tile outside grid")?;
+                            if *slot != NO_TILE {
+                                return Err("overlapping placement".to_string());
+                            }
+                            *slot = value;
+                        }
+                    }
+                }
+            }
+            for codec in &source.codecs {
+                if !codecs.contains(codec) {
+                    codecs.push(Codec {
+                        id: codec.id,
+                        kind: codec.kind,
+                        settings: codec.settings.clone(),
+                    });
+                }
+            }
+            for texture in &source.textures {
+                let mut node = texture.node.clone();
+                let add_at = |node: &mut Vec<u8>, at: usize, value: u32| {
+                    let old = u32::from_le_bytes(node[at..at + 4].try_into().unwrap());
+                    node[at..at + 4].copy_from_slice(&old.wrapping_add(value).to_le_bytes());
+                };
+                add_at(&mut node, texture.column, x.wrapping_mul(PIXELS));
+                add_at(&mut node, texture.row, y.wrapping_mul(PIXELS));
+                textures.extend_from_slice(&node);
+            }
+        }
+
+        // Generate the missing coarse mip levels, following SE's GTSMipGenerator.
+        let generated_page_index = u16::try_from(page_files.len() / PAGE_FILE)
+            .ok()
+            .filter(|&index| index < u16::MAX)
+            .ok_or("too many source page files for a generated page")?;
+        let generated_page_name = format!("VTFL2D_{merge_id}_Mips.gtp");
+        let mut gtp = GtpWriter::new(merge_id);
+        let mut decoded: HashMap<usize, TilePixels> = HashMap::new();
+        let mut generated_pixels: HashMap<(usize, u32, u32, u32), TilePixels> = HashMap::new();
+        let mut generated_tiles = 0_usize;
+        let mut tiles_buf = vec![0_u8; SIDE * 2 * SIDE * 2 * 4];
+        for level in 1..level_count {
+            let lw = width >> level;
+            let lh = height >> level;
+            let prev_w = width >> (level - 1);
+            let prev_h = height >> (level - 1);
+            let mut new_tiles: Vec<(u32, u32, u32)> = Vec::new();
+            for y in 0..lh {
+                for x in 0..lw {
+                    for layer in 0..LAYERS {
+                        let index = (layer + (x + y * lw) * LAYERS) as usize;
+                        if levels[level][index] != NO_TILE {
+                            continue;
+                        }
+                        let mut quadrants: [Option<TilePixels>; 4] = [None, None, None, None];
+                        let mut has_data = false;
+                        for dy in 0..2_u32 {
+                            for dx in 0..2_u32 {
+                                let px = x * 2 + dx;
+                                let py = y * 2 + dy;
+                                let quadrant = (dy * 2 + dx) as usize;
+                                if px >= prev_w || py >= prev_h {
                                     continue;
                                 }
-                                let original = decode_flat_tile(
-                                    from as usize,
-                                    &source.flat_tiles,
-                                    &source.packed_tiles,
-                                    &source.page_files,
-                                    &source.codecs,
-                                    &source_pages[source_index],
-                                    &mut orig_caches[source_index],
-                                )
-                                .unwrap();
-                                let merged_index = parsed.levels[level]
-                                    [(layer + ((dx + xx) + (dy + yy) * dw) * LAYERS) as usize];
-                                let kept = decode_flat_tile(
-                                    merged_index as usize,
-                                    &parsed.flat_tiles,
-                                    &parsed.packed_tiles,
-                                    &parsed.page_files,
-                                    &parsed.codecs,
-                                    &merged_pages,
-                                    &mut merged_cache,
-                                )
-                                .unwrap();
-                                assert_eq!(original, kept, "original tile changed at level {level}");
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Every non-empty tile's flat entry must point at its own packed tile ID.
-            for level in 0..parsed.levels.len() {
-                let lw = parsed.width >> level;
-                let lh = parsed.height >> level;
-                for y in 0..lh {
-                    for x in 0..lw {
-                        for layer in 0..LAYERS {
-                            let flat_index =
-                                parsed.levels[level][(layer + (x + y * lw) * LAYERS) as usize];
-                            if flat_index == NO_TILE || (flat_index & 0x8000_0000) != 0 {
-                                continue;
-                            }
-                            let entry = &parsed.flat_tiles[flat_index as usize * FLAT_TILE
-                                ..flat_index as usize * FLAT_TILE + FLAT_TILE];
-                            let packed_index = read_u32(entry, 8).unwrap() as usize;
-                            let packed_id = *parsed.packed_tiles.get(packed_index).unwrap();
-                            let expected = layer
-                                | (u32::try_from(level).unwrap() << 4)
-                                | (y << 8)
-                                | (x << 20);
-                            assert_eq!(
-                                packed_id, expected,
-                                "packed id mismatch at level {level} ({x},{y}) layer {layer}"
-                            );
-                        }
-                    }
-                }
-            }
-
-            // Generated tiles must match an independent downsample of the previous merged level.
-            let generated_page_index =
-                (parsed.page_files.len() / PAGE_FILE - 1) as u16;
-            let mut checked = 0_usize;
-            let mut worst_mean = 0.0_f64;
-            let mut worst_max = 0_u8;
-            let mut rows = Vec::new();
-            for level in 1..parsed.levels.len() {
-                let lw = parsed.width >> level;
-                let lh = parsed.height >> level;
-                for y in 0..lh {
-                    for x in 0..lw {
-                        for layer in 0..LAYERS {
-                            let index = (layer + (x + y * lw) * LAYERS) as usize;
-                            let flat_index = parsed.levels[level][index];
-                            if flat_index == NO_TILE || (flat_index & 0x8000_0000) != 0 {
-                                continue;
-                            }
-                            let entry = &parsed.flat_tiles
-                                [flat_index as usize * FLAT_TILE..flat_index as usize * FLAT_TILE + FLAT_TILE];
-                            if read_u16(entry, 0).unwrap() != generated_page_index {
-                                continue;
-                            }
-                            checked += 1;
-                            rows.push(format!(
-                                "{level},{x},{y},{layer},{},{}",
-                                read_u16(entry, 2).unwrap(),
-                                read_u16(entry, 4).unwrap()
-                            ));
-                            let mut src = vec![0_u8; SIDE * 2 * SIDE * 2 * 4];
-                            let mut quadrants: [Option<TilePixels>; 4] = [None, None, None, None];
-                            for dy in 0..2_u32 {
-                                for dx in 0..2_u32 {
-                                    let px = x * 2 + dx;
-                                    let py = y * 2 + dy;
-                                    let prev_lw = parsed.width >> (level - 1);
-                                    let prev_index = parsed.levels[level - 1]
-                                        [(layer + (px + py * prev_lw) * LAYERS) as usize];
+                                let pixels = if let Some(pixels) = generated_pixels.get(&(level - 1, px, py, layer)) {
+                                    Some(pixels.clone())
+                                } else {
+                                    let prev_lw = prev_w;
+                                    let prev_index = levels[level - 1][(layer + (px + py * prev_lw) * LAYERS) as usize];
                                     if prev_index == NO_TILE || (prev_index & 0x8000_0000) != 0 {
-                                        continue;
+                                        None
+                                    } else {
+                                        Some(decode_flat_tile(
+                                            prev_index as usize,
+                                            &flat,
+                                            &packed,
+                                            &page_files,
+                                            &codecs,
+                                            input_pages,
+                                            &mut decoded,
+                                        )?)
                                     }
-                                    let pixels = decode_flat_tile(
-                                        prev_index as usize,
-                                        &parsed.flat_tiles,
-                                        &parsed.packed_tiles,
-                                        &parsed.page_files,
-                                        &parsed.codecs,
-                                        &merged_pages,
-                                        &mut merged_cache,
-                                    )
-                                    .unwrap();
-                                    quadrants[(dy * 2 + dx) as usize] = Some(pixels);
+                                };
+                                if pixels.is_some() {
+                                    has_data = true;
+                                }
+                                quadrants[quadrant] = pixels;
+                            }
+                        }
+                        if !has_data {
+                            continue;
+                        }
+                        let first_existing = quadrants.iter().position(Option::is_some).ok_or("no quadrant data")?;
+                        for dy in 0..2_u32 {
+                            for dx in 0..2_u32 {
+                                let quadrant = (dy * 2 + dx) as usize;
+                                let (source_quadrant, sample_x_edge, sample_y_edge) = if quadrants[quadrant].is_some() {
+                                    (quadrant, false, false)
+                                } else {
+                                    let sx = first_existing as u32 % 2;
+                                    let sy = first_existing as u32 / 2;
+                                    let want_x = if dx == 0 { 1 } else { 0 };
+                                    let want_y = if dy == 0 { 1 } else { 0 };
+                                    let (sdx, sdy) = if quadrants[(sy * 2 + want_x) as usize].is_some() {
+                                        (want_x, sy)
+                                    } else if quadrants[(want_y * 2 + sx) as usize].is_some() {
+                                        (sx, want_y)
+                                    } else {
+                                        (sx, sy)
+                                    };
+                                    ((sdy * 2 + sdx) as usize, dx != sdx, dy != sdy)
+                                };
+                                let src_pixels =
+                                    quadrants[source_quadrant].as_ref().ok_or("missing quadrant source")?;
+                                for row in 0..SIDE {
+                                    let sy = if sample_y_edge {
+                                        if dy == 1 { SIDE - 1 } else { 0 }
+                                    } else {
+                                        row
+                                    };
+                                    for col in 0..SIDE {
+                                        let sx = if sample_x_edge {
+                                            if dx == 1 { SIDE - 1 } else { 0 }
+                                        } else {
+                                            col
+                                        };
+                                        let from = (sy * SIDE + sx) * 4;
+                                        let to =
+                                            (((dy as usize * SIDE + row) * SIDE * 2) + dx as usize * SIDE + col) * 4;
+                                        tiles_buf[to..to + 4].copy_from_slice(&src_pixels[from..from + 4]);
+                                    }
                                 }
                             }
-                            let first_existing = quadrants
+                        }
+                        let raw = downsample(&tiles_buf, SIDE * 2, SIDE * 2);
+                        generated_pixels.insert((level, x, y, layer), Rc::new(raw));
+                        new_tiles.push((layer, x, y));
+                    }
+                }
+            }
+            let mut prepared: Vec<(u32, u32, u32, Vec<u8>)> = Vec::with_capacity(new_tiles.len());
+            for (layer, x, y) in new_tiles {
+                let padded = build_padded_tile(
+                    level,
+                    x,
+                    y,
+                    layer,
+                    width,
+                    height,
+                    &levels,
+                    &flat,
+                    &packed,
+                    &page_files,
+                    &codecs,
+                    input_pages,
+                    &mut decoded,
+                    &generated_pixels,
+                )?;
+                prepared.push((layer, x, y, padded));
+            }
+            let encoded: Vec<(u32, Vec<u8>)> = if prepared.is_empty() {
+                Vec::new()
+            } else {
+                let thread_count = std::thread::available_parallelism()
+                    .map(std::num::NonZeroUsize::get)
+                    .unwrap_or(1)
+                    .min(prepared.len());
+                let chunk_size = prepared.len().div_ceil(thread_count);
+                std::thread::scope(|scope| {
+                    let mut handles = Vec::new();
+                    for chunk in prepared.chunks(chunk_size) {
+                        handles.push(scope.spawn(move || {
+                            chunk
                                 .iter()
-                                .position(Option::is_some)
-                                .unwrap();
-                            for dy in 0..2_u32 {
-                                for dx in 0..2_u32 {
-                                    let quadrant = (dy * 2 + dx) as usize;
-                                    let (source_quadrant, edge_x, edge_y) =
-                                        if quadrants[quadrant].is_some() {
-                                            (quadrant, false, false)
-                                        } else {
-                                            let sx = first_existing as u32 % 2;
-                                            let sy = first_existing as u32 / 2;
-                                            let want_x = if dx == 0 { 1 } else { 0 };
-                                            let want_y = if dy == 0 { 1 } else { 0 };
-                                            let (sdx, sdy) =
-                                                if quadrants[(sy * 2 + want_x) as usize].is_some() {
-                                                    (want_x, sy)
-                                                } else if quadrants[(want_y * 2 + sx) as usize]
-                                                    .is_some()
-                                                {
-                                                    (sx, want_y)
-                                                } else {
-                                                    (sx, sy)
-                                                };
-                                            ((sdy * 2 + sdx) as usize, dx != sdx, dy != sdy)
-                                        };
-                                    let pixels = quadrants[source_quadrant].as_ref().unwrap();
-                                    for row in 0..SIDE {
-                                        let sy = if edge_y {
-                                            if dy == 1 { SIDE - 1 } else { 0 }
-                                        } else {
-                                            row
-                                        };
-                                        for col in 0..SIDE {
-                                            let sx = if edge_x {
-                                                if dx == 1 { SIDE - 1 } else { 0 }
-                                            } else {
-                                                col
-                                            };
-                                            let from = (sy * SIDE + sx) * 4;
-                                            let to = (((dy as usize * SIDE + row) * SIDE * 2)
-                                                + dx as usize * SIDE
-                                                + col)
-                                                * 4;
-                                            src[to..to + 4]
-                                                .copy_from_slice(&pixels[from..from + 4]);
-                                        }
-                                    }
-                                }
+                                .map(|(_, _, _, padded)| encode_tile_payload(padded))
+                                .collect::<Vec<_>>()
+                        }));
+                    }
+                    let mut results = Vec::with_capacity(prepared.len());
+                    for handle in handles {
+                        results.extend(handle.join().expect("tile encoder panicked"));
+                    }
+                    results
+                })
+            };
+            for ((layer, x, y, _padded), (codec, data)) in prepared.into_iter().zip(encoded) {
+                let data_type = u32::from_le_bytes(
+                    first
+                        .layers
+                        .get(layer as usize * 8..layer as usize * 8 + 4)
+                        .ok_or("layer data type out of range")?
+                        .try_into()
+                        .map_err(|_| "layer data type size")?,
+                );
+                let parameter = if codec == 0 {
+                    ensure_uniform_codec(&mut codecs, data_type)?
+                } else {
+                    ensure_lz4_bc_codec(&mut codecs, data_type)?
+                };
+                let (page, chunk) = gtp.add(codec, parameter, &data)?;
+                let packed_index = u32::try_from(packed.len()).map_err(|_| "too many packed tiles")?;
+                packed.push(layer | (u32::try_from(level).map_err(|_| "level overflow")? << 4) | (y << 8) | (x << 20));
+                let flat_index = u32::try_from(flat.len() / FLAT_TILE).map_err(|_| "too many flat tiles")?;
+                if flat_index >= 0x8000_0000 {
+                    return Err("flat tile index exceeds 31 bits".to_string());
+                }
+                flat.extend_from_slice(&generated_page_index.to_le_bytes());
+                flat.extend_from_slice(&page.to_le_bytes());
+                flat.extend_from_slice(&chunk.to_le_bytes());
+                flat.extend_from_slice(&1_u16.to_le_bytes());
+                flat.extend_from_slice(&packed_index.to_le_bytes());
+                let lw = width >> level;
+                let tile_index = (layer + (x + y * lw) * LAYERS) as usize;
+                levels[level][tile_index] = flat_index;
+                generated_tiles += 1;
+            }
+            // Drop the previous level's decoded tiles; only generated pixels of the
+            // previous level are retained for the next mip step.
+            decoded.clear();
+            generated_pixels.retain(|&(pixel_level, _, _, _), _| pixel_level >= level);
+        }
+
+        let generated_page_name = if gtp.pages.is_empty() {
+            None
+        } else {
+            let bytes = gtp.write();
+            let page_count = u32::try_from(gtp.pages.len()).map_err(|_| "too many generated pages")?;
+            page_files.extend_from_slice(&page_entry(&generated_page_name, page_count, gtp.guid));
+            Some((generated_page_name, bytes))
+        };
+        let (generated_page_name, generated_pages) = match generated_page_name {
+            Some((name, bytes)) => (Some(name), bytes),
+            None => (None, Vec::new()),
+        };
+        let atlas = parent(*b"ATLS", &parent(*b"TXTS", &textures).unwrap()).map_err(|error| error.to_string())?;
+        let meta = parent(*b"META", &[atlas, first.about.clone()].concat()).map_err(|error| error.to_string())?;
+        let gts = write_merged(
+            &first.layers,
+            width,
+            height,
+            &levels,
+            &codecs,
+            &page_files,
+            &meta,
+            &packed,
+            &flat,
+            &first.guid,
+        )?;
+        Ok(Merged2D {
+            gts,
+            generated_tiles,
+            generated_pages,
+            generated_page_name,
+        })
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "decode/write helpers take one argument per format field"
+    )]
+    fn write_merged(
+        layers: &[u8],
+        width: u32,
+        height: u32,
+        levels: &[Vec<u32>],
+        codecs: &[Codec],
+        page_files: &[u8],
+        meta: &[u8],
+        packed: &[u32],
+        flat: &[u8],
+        guid: &Vec<u8>,
+    ) -> std::result::Result<Vec<u8>, String> {
+        let mut out = Writer { file: vec![0; HEADER] };
+        let tile = bytes(&[TILE, TILE, BORDER]);
+        let magic = bytes(&[MAGIC, VERSION]);
+        let page_size = PAGE_SIZE.to_le_bytes().to_vec();
+        for (at, value) in [
+            (0, &magic),
+            (at::GUID, guid),
+            (at::TILE_SIZE, &tile),
+            (at::PAGE_SIZE, &page_size),
+        ] {
+            out.set(at, value).map_err(|error| error.to_string())?;
+        }
+        out.list(at::LAYERS, 8, layers).map_err(|error| error.to_string())?;
+        let mut level_table = Vec::new();
+        for (level, tiles) in levels.iter().enumerate() {
+            let shift = u32::try_from(level).map_err(|_| "level overflow")?;
+            let offset = out.append(bytes(tiles));
+            level_table.extend_from_slice(&(width >> shift).to_le_bytes());
+            level_table.extend_from_slice(&(height >> shift).to_le_bytes());
+            level_table.extend_from_slice(&offset.to_le_bytes());
+        }
+        out.list(at::LEVELS, 16, &level_table)
+            .map_err(|error| error.to_string())?;
+        let mut codec_table = Vec::new();
+        for codec in codecs {
+            let offset = out.append(codec.settings.iter().copied());
+            let settings_len = count(codec.settings.len()).map_err(|error| error.to_string())?;
+            codec_table.extend_from_slice(&[codec.id, codec.kind, settings_len].map(u32::to_le_bytes).concat());
+            codec_table.extend_from_slice(&offset.to_le_bytes());
+        }
+        out.list(at::CODECS, CODEC, &codec_table)
+            .map_err(|error| error.to_string())?;
+        out.list(at::PAGE_FILES, PAGE_FILE, page_files)
+            .map_err(|error| error.to_string())?;
+        out.list(at::META, 1, meta).map_err(|error| error.to_string())?;
+        let thumbnails = out.append([0; 12]);
+        out.set(at::THUMBNAILS, &thumbnails.to_le_bytes())
+            .map_err(|error| error.to_string())?;
+        out.list(at::PACKED_TILES, 4, &bytes(packed))
+            .map_err(|error| error.to_string())?;
+        out.list(at::FLAT_TILES, FLAT_TILE, flat)
+            .map_err(|error| error.to_string())?;
+        Ok(out.file)
+    }
+
+    #[cfg(test)]
+    #[test]
+    #[ignore = "SE-style 2D merge prototype; run with --ignored --nocapture"]
+    fn se2d_fixture_roundtrip() {
+        let mut sample_pixels = vec![0_u8; PAD_SIDE * PAD_SIDE * 4];
+        for y in 0..PAD_SIDE {
+            for x in 0..PAD_SIDE {
+                let at = (y * PAD_SIDE + x) * 4;
+                sample_pixels[at] = (x * 2) as u8;
+                sample_pixels[at + 1] = (y * 2) as u8;
+                sample_pixels[at + 2] = ((x + y) % 255) as u8;
+                sample_pixels[at + 3] = 255;
+            }
+        }
+        let roundtrip = decode_bc3(&encode_bc3(&sample_pixels, PAD_SIDE), PAD_SIDE);
+        let rt_mse: f64 = sample_pixels
+            .iter()
+            .zip(&roundtrip)
+            .map(|(a, b)| f64::from(a.abs_diff(*b)))
+            .sum::<f64>()
+            / sample_pixels.len() as f64;
+        println!("BC3 roundtrip mean abs diff={rt_mse:.3}");
+        let fixtures = vec![
+            make_fixture(0, 32, 16, "a"),
+            make_fixture(1, 16, 8, "b"),
+            make_fixture(2, 32, 8, "c"),
+            make_fixture(3, 32, 16, "d"),
+        ];
+        let mut source_pages: Vec<HashMap<String, Vec<u8>>> = Vec::new();
+        let mut input_pages: HashMap<String, Vec<u8>> = HashMap::new();
+        let mut sources = Vec::new();
+        for fixture in &fixtures {
+            sources.push(open_bytes(&fixture.gts).unwrap());
+            source_pages.push(fixture.pages.clone());
+            for (name, bytes) in &fixture.pages {
+                input_pages.insert(name.clone(), bytes.clone());
+            }
+        }
+        assert_eq!(sources.len(), 4);
+        let placement = [(0_usize, 0_u32, 0_u32), (1, 32, 0), (2, 32, 8), (3, 0, 16)];
+        let merged = merge_2d(&sources, &placement, 64, 32, 1, &input_pages).unwrap();
+        let mut merged_pages = input_pages.clone();
+        let generated_name = merged
+            .generated_page_name
+            .clone()
+            .unwrap_or_else(|| MIPS_NAME.to_string());
+        merged_pages.insert(generated_name, merged.generated_pages.clone());
+        println!(
+            "merged gts={} bytes generated_tiles={} generated_pages={} bytes",
+            merged.gts.len(),
+            merged.generated_tiles,
+            merged.generated_pages.len()
+        );
+        assert!(merged.generated_tiles > 0);
+        assert!(!merged.generated_pages.is_empty());
+
+        let parsed = open_bytes(&merged.gts).unwrap();
+        assert_eq!((parsed.width, parsed.height), (64, 32));
+        assert_eq!(parsed.levels.len(), 6);
+        assert_eq!(parsed.names().count(), 4);
+        if let Some(name) = &merged.generated_page_name {
+            let entry_index = parsed.page_files.len() / PAGE_FILE - 1;
+            let entry = &parsed.page_files[entry_index * PAGE_FILE..entry_index * PAGE_FILE + PAGE_FILE];
+            assert_eq!(&entry[516..532], &merged.generated_pages[8..24]);
+            let other = merge_2d(&sources, &placement, 64, 32, 2, &input_pages).unwrap();
+            assert_ne!(other.generated_page_name.as_deref(), Some(name.as_str()));
+            assert_ne!(&other.generated_pages[8..24], &merged.generated_pages[8..24]);
+        }
+
+        let mut merged_cache: HashMap<usize, TilePixels> = HashMap::new();
+        let mut orig_caches: Vec<HashMap<usize, TilePixels>> = (0..sources.len()).map(|_| HashMap::new()).collect();
+
+        // Every original tile must remain pixel-identical at its placed position.
+        for &(source_index, x, y) in &placement {
+            let source = &sources[source_index];
+            for (level, source_tiles) in source.levels.iter().enumerate() {
+                let sw = source.width >> level;
+                let sh = source.height >> level;
+                let dx = x >> level;
+                let dy = y >> level;
+                let dw = 64 >> level;
+                for yy in 0..sh {
+                    for xx in 0..sw {
+                        for layer in 0..LAYERS {
+                            let from = source_tiles[(layer + (xx + yy * sw) * LAYERS) as usize];
+                            if from == NO_TILE {
+                                continue;
                             }
-                            let expected = downsample(&src, SIDE * 2, SIDE * 2);
-                            let actual = decode_flat_tile(
-                                flat_index as usize,
+                            let original = decode_flat_tile(
+                                from as usize,
+                                &source.flat_tiles,
+                                &source.packed_tiles,
+                                &source.page_files,
+                                &source.codecs,
+                                &source_pages[source_index],
+                                &mut orig_caches[source_index],
+                            )
+                            .unwrap();
+                            let merged_index =
+                                parsed.levels[level][(layer + ((dx + xx) + (dy + yy) * dw) * LAYERS) as usize];
+                            let kept = decode_flat_tile(
+                                merged_index as usize,
                                 &parsed.flat_tiles,
                                 &parsed.packed_tiles,
                                 &parsed.page_files,
@@ -2986,395 +2747,619 @@ pub(crate) mod se2d {
                                 &mut merged_cache,
                             )
                             .unwrap();
-                            let mut sum = 0_u64;
-                            let mut max = 0_u8;
-                            for (a, b) in expected.iter().zip(actual.iter()) {
-                                let diff = a.abs_diff(*b);
-                                sum += u64::from(diff);
-                                max = max.max(diff);
-                            }
-                            let mean = sum as f64 / expected.len() as f64;
-                            worst_mean = worst_mean.max(mean);
-                            worst_max = worst_max.max(max);
-                            assert!(mean < 12.0, "bad generated mip: mean {mean} at level {level} ({x},{y}) layer {layer}");
-                            assert!(max < 96, "bad generated mip: max {max} at level {level} ({x},{y}) layer {layer}");
+                            assert_eq!(original, kept, "original tile changed at level {level}");
                         }
                     }
                 }
             }
-            println!(
-                "generated tiles checked={checked}, worst mean abs diff={worst_mean:.3}, worst max diff={worst_max}"
-            );
-            assert!(checked > 0);
-            assert_eq!(checked, merged.generated_tiles);
-
-            let out_base = std::env::var_os("VTLF_SE2D_OUT")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| std::env::temp_dir().join("vtlf-se2d-oracle"));
-            let out_dir = out_base.join(format!(
-                "run-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            std::fs::create_dir_all(&out_dir).unwrap();
-            std::fs::write(out_dir.join("merged.gts"), &merged.gts).unwrap();
-            for (name, bytes) in &merged_pages {
-                let file_name = name.rsplit('/').next().unwrap_or(name);
-                std::fs::write(out_dir.join(file_name), bytes).unwrap();
-            }
-            std::fs::write(out_dir.join("generated-tiles.txt"), rows.join("\n")).unwrap();
-            println!("oracle output: {}", out_dir.display());
         }
 
-        #[cfg(test)]
-        fn benchmark_shapes(label: &str, shapes: &[(u32, u32)], order: Order2D) {
-            let mut fixtures = Vec::new();
-            let mut sources = Vec::new();
-            let mut input_pages: HashMap<String, Vec<u8>> = HashMap::new();
-            for (index, &(width, height)) in shapes.iter().enumerate() {
-                let fixture = make_fixture(index, width, height, &format!("{label}_{index}"));
-                sources.push(open_bytes(&fixture.gts).unwrap());
-                for (name, bytes) in &fixture.pages {
-                    input_pages.insert(name.clone(), bytes.clone());
-                }
-                fixtures.push(fixture);
-            }
-
-            let baseline_groups = groups(&sources);
-            let (start_live, _) = crate::alloc_stats::start();
-            let started = std::time::Instant::now();
-            let mut baseline_outputs: Vec<Vec<u8>> = Vec::new();
-            let mut baseline_bytes = 0_usize;
-            for group in &baseline_groups {
-                if group.len() == 1 {
-                    baseline_outputs.push(fixtures[group[0]].gts.clone());
-                    baseline_bytes += fixtures[group[0]].gts.len();
-                } else {
-                    let members: Vec<_> = group.iter().map(|&i| &sources[i]).collect();
-                    let merged = merge(&members).unwrap();
-                    baseline_bytes += merged.len();
-                    baseline_outputs.push(merged);
+        // Every non-empty tile's flat entry must point at its own packed tile ID.
+        for level in 0..parsed.levels.len() {
+            let lw = parsed.width >> level;
+            let lh = parsed.height >> level;
+            for y in 0..lh {
+                for x in 0..lw {
+                    for layer in 0..LAYERS {
+                        let flat_index = parsed.levels[level][(layer + (x + y * lw) * LAYERS) as usize];
+                        if flat_index == NO_TILE || (flat_index & 0x8000_0000) != 0 {
+                            continue;
+                        }
+                        let entry = &parsed.flat_tiles
+                            [flat_index as usize * FLAT_TILE..flat_index as usize * FLAT_TILE + FLAT_TILE];
+                        let packed_index = read_u32(entry, 8).unwrap() as usize;
+                        let packed_id = *parsed.packed_tiles.get(packed_index).unwrap();
+                        let expected = layer | (u32::try_from(level).unwrap() << 4) | (y << 8) | (x << 20);
+                        assert_eq!(
+                            packed_id, expected,
+                            "packed id mismatch at level {level} ({x},{y}) layer {layer}"
+                        );
+                    }
                 }
             }
-            let baseline_ms = started.elapsed().as_secs_f64() * 1000.0;
-            let (baseline_peak, baseline_live) = crate::alloc_stats::finish(start_live);
-            drop(baseline_outputs);
-
-            let bins = pack_2d(&sources, order);
-            let (start_live2, _) = crate::alloc_stats::start();
-            let started = std::time::Instant::now();
-            let mut merged_outputs = Vec::new();
-            for (bin_index, bin) in bins.iter().enumerate() {
-                let placement: Vec<(usize, u32, u32)> = bin.members.clone();
-                let (width, height) = bin.dimensions();
-                merged_outputs.push(
-                    merge_2d(
-                        &sources,
-                        &placement,
-                        width,
-                        height,
-                        u64::try_from(bin_index).unwrap() + 1,
-                        &input_pages,
-                    )
-                    .unwrap(),
-                );
-            }
-            let merged_ms = started.elapsed().as_secs_f64() * 1000.0;
-            let (merged_peak, merged_live) = crate::alloc_stats::finish(start_live2);
-            let gts_bytes: usize = merged_outputs.iter().map(|m| m.gts.len()).sum();
-            let page_bytes: usize = merged_outputs.iter().map(|m| m.generated_pages.len()).sum();
-            let generated_tiles: usize = merged_outputs.iter().map(|m| m.generated_tiles).sum();
-            println!(
-                "BENCH {label} files={} baseline_slots={} 2d_slots={} baseline_ms={baseline_ms:.2} 2d_ms={merged_ms:.2} baseline_peak_bytes={baseline_peak} baseline_live_bytes={baseline_live} 2d_peak_bytes={merged_peak} 2d_live_bytes={merged_live} baseline_gts_bytes={baseline_bytes} 2d_gts_bytes={gts_bytes} 2d_mip_pages_bytes={page_bytes} 2d_generated_tiles={generated_tiles} 2d_generated_bc_bytes={}",
-                shapes.len(),
-                baseline_groups.len(),
-                bins.len(),
-                generated_tiles * (BC_TILE + BC_MIP)
-            );
-            drop(merged_outputs);
-            drop(baseline_groups);
-            drop(fixtures);
-            drop(sources);
         }
+
+        // Generated tiles must match an independent downsample of the previous merged level.
+        let generated_page_index = (parsed.page_files.len() / PAGE_FILE - 1) as u16;
+        let mut checked = 0_usize;
+        let mut worst_mean = 0.0_f64;
+        let mut worst_max = 0_u8;
+        let mut rows = Vec::new();
+        let mut expected_records: Vec<Vec<u8>> = Vec::new();
+        for level in 1..parsed.levels.len() {
+            let lw = parsed.width >> level;
+            let lh = parsed.height >> level;
+            for y in 0..lh {
+                for x in 0..lw {
+                    for layer in 0..LAYERS {
+                        let index = (layer + (x + y * lw) * LAYERS) as usize;
+                        let flat_index = parsed.levels[level][index];
+                        if flat_index == NO_TILE || (flat_index & 0x8000_0000) != 0 {
+                            continue;
+                        }
+                        let entry = &parsed.flat_tiles
+                            [flat_index as usize * FLAT_TILE..flat_index as usize * FLAT_TILE + FLAT_TILE];
+                        if read_u16(entry, 0).unwrap() != generated_page_index {
+                            continue;
+                        }
+                        checked += 1;
+                        rows.push(format!(
+                            "{level},{x},{y},{layer},{},{}",
+                            read_u16(entry, 2).unwrap(),
+                            read_u16(entry, 4).unwrap()
+                        ));
+                        let mut src = vec![0_u8; SIDE * 2 * SIDE * 2 * 4];
+                        let mut quadrants: [Option<TilePixels>; 4] = [None, None, None, None];
+                        for dy in 0..2_u32 {
+                            for dx in 0..2_u32 {
+                                let px = x * 2 + dx;
+                                let py = y * 2 + dy;
+                                let prev_lw = parsed.width >> (level - 1);
+                                let prev_index =
+                                    parsed.levels[level - 1][(layer + (px + py * prev_lw) * LAYERS) as usize];
+                                if prev_index == NO_TILE || (prev_index & 0x8000_0000) != 0 {
+                                    continue;
+                                }
+                                let pixels = decode_flat_tile(
+                                    prev_index as usize,
+                                    &parsed.flat_tiles,
+                                    &parsed.packed_tiles,
+                                    &parsed.page_files,
+                                    &parsed.codecs,
+                                    &merged_pages,
+                                    &mut merged_cache,
+                                )
+                                .unwrap();
+                                quadrants[(dy * 2 + dx) as usize] = Some(pixels);
+                            }
+                        }
+                        let first_existing = quadrants.iter().position(Option::is_some).unwrap();
+                        for dy in 0..2_u32 {
+                            for dx in 0..2_u32 {
+                                let quadrant = (dy * 2 + dx) as usize;
+                                let (source_quadrant, edge_x, edge_y) = if quadrants[quadrant].is_some() {
+                                    (quadrant, false, false)
+                                } else {
+                                    let sx = first_existing as u32 % 2;
+                                    let sy = first_existing as u32 / 2;
+                                    let want_x = if dx == 0 { 1 } else { 0 };
+                                    let want_y = if dy == 0 { 1 } else { 0 };
+                                    let (sdx, sdy) = if quadrants[(sy * 2 + want_x) as usize].is_some() {
+                                        (want_x, sy)
+                                    } else if quadrants[(want_y * 2 + sx) as usize].is_some() {
+                                        (sx, want_y)
+                                    } else {
+                                        (sx, sy)
+                                    };
+                                    ((sdy * 2 + sdx) as usize, dx != sdx, dy != sdy)
+                                };
+                                let pixels = quadrants[source_quadrant].as_ref().unwrap();
+                                for row in 0..SIDE {
+                                    let sy = if edge_y {
+                                        if dy == 1 { SIDE - 1 } else { 0 }
+                                    } else {
+                                        row
+                                    };
+                                    for col in 0..SIDE {
+                                        let sx = if edge_x {
+                                            if dx == 1 { SIDE - 1 } else { 0 }
+                                        } else {
+                                            col
+                                        };
+                                        let from = (sy * SIDE + sx) * 4;
+                                        let to =
+                                            (((dy as usize * SIDE + row) * SIDE * 2) + dx as usize * SIDE + col) * 4;
+                                        src[to..to + 4].copy_from_slice(&pixels[from..from + 4]);
+                                    }
+                                }
+                            }
+                        }
+                        let expected = downsample(&src, SIDE * 2, SIDE * 2);
+                        {
+                            let mut record = Vec::new();
+                            for value in [
+                                u32::try_from(level).unwrap(),
+                                x,
+                                y,
+                                layer,
+                                u32::from(read_u16(entry, 2).unwrap()),
+                                u32::from(read_u16(entry, 4).unwrap()),
+                                u32::try_from(expected.len()).unwrap(),
+                            ] {
+                                record.extend_from_slice(&value.to_le_bytes());
+                            }
+                            record.extend_from_slice(&expected);
+                            expected_records.push(record);
+                        }
+                        let actual = decode_flat_tile(
+                            flat_index as usize,
+                            &parsed.flat_tiles,
+                            &parsed.packed_tiles,
+                            &parsed.page_files,
+                            &parsed.codecs,
+                            &merged_pages,
+                            &mut merged_cache,
+                        )
+                        .unwrap();
+                        let mut sum = 0_u64;
+                        let mut max = 0_u8;
+                        for (a, b) in expected.iter().zip(actual.iter()) {
+                            let diff = a.abs_diff(*b);
+                            sum += u64::from(diff);
+                            max = max.max(diff);
+                        }
+                        let mean = sum as f64 / expected.len() as f64;
+                        worst_mean = worst_mean.max(mean);
+                        worst_max = worst_max.max(max);
+                        assert!(
+                            mean < 12.0,
+                            "bad generated mip: mean {mean} at level {level} ({x},{y}) layer {layer}"
+                        );
+                        assert!(
+                            max < 96,
+                            "bad generated mip: max {max} at level {level} ({x},{y}) layer {layer}"
+                        );
+                    }
+                }
+            }
+        }
+        println!("generated tiles checked={checked}, worst mean abs diff={worst_mean:.3}, worst max diff={worst_max}");
+        assert!(checked > 0);
+        assert_eq!(checked, merged.generated_tiles);
+
+        let out_base = std::env::var_os("VTLF_SE2D_OUT")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("vtlf-se2d-oracle"));
+        let out_dir = out_base.join(format!(
+            "run-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&out_dir).unwrap();
+        std::fs::write(out_dir.join("merged.gts"), &merged.gts).unwrap();
+        for (name, bytes) in &merged_pages {
+            let file_name = name.rsplit('/').next().unwrap_or(name);
+            std::fs::write(out_dir.join(file_name), bytes).unwrap();
+        }
+        std::fs::write(out_dir.join("generated-tiles.txt"), rows.join("\n")).unwrap();
+        let mut expected_blob = Vec::new();
+        expected_blob.extend_from_slice(&u32::try_from(expected_records.len()).unwrap().to_le_bytes());
+        for record in &expected_records {
+            expected_blob.extend_from_slice(record);
+        }
+        std::fs::write(out_dir.join("generated-expected.bin"), expected_blob).unwrap();
+        println!("oracle output: {}", out_dir.display());
+    }
 
     #[cfg(test)]
-        #[test]
-        #[ignore = "SE-style 2D merge benchmark; run with --ignored --nocapture"]
-        fn se2d_benchmark() {
-            let actual: Vec<(u32, u32)> = if let Some(actual) = std::env::var_os("VTLF_EVAL_ACTUAL") {
-                let mut those: Vec<_> = std::fs::read_dir(&actual)
-                    .unwrap()
-                    .map(|entry| entry.unwrap().path())
-                    .filter(|path| path.extension().is_some_and(|e| e == "gts"))
-                    .collect();
-                those.sort();
-                those
-                    .iter()
-                    .map(|path| {
-                        let source = open_bytes(&std::fs::read(path).unwrap()).unwrap();
-                        (source.width, source.height)
-                    })
-                    .collect()
+    fn benchmark_shapes(label: &str, shapes: &[(u32, u32)], order: Order2D) {
+        let mut fixtures = Vec::new();
+        let mut sources = Vec::new();
+        let mut input_pages: HashMap<String, Vec<u8>> = HashMap::new();
+        for (index, &(width, height)) in shapes.iter().enumerate() {
+            let fixture = make_fixture(index, width, height, &format!("{label}_{index}"));
+            sources.push(open_bytes(&fixture.gts).unwrap());
+            for (name, bytes) in &fixture.pages {
+                input_pages.insert(name.clone(), bytes.clone());
+            }
+            fixtures.push(fixture);
+        }
+
+        let baseline_groups = groups(&sources);
+        let (start_live, _) = crate::alloc_stats::start();
+        let started = std::time::Instant::now();
+        let mut baseline_outputs: Vec<Vec<u8>> = Vec::new();
+        let mut baseline_bytes = 0_usize;
+        for group in &baseline_groups {
+            if group.len() == 1 {
+                baseline_outputs.push(fixtures[group[0]].gts.clone());
+                baseline_bytes += fixtures[group[0]].gts.len();
             } else {
-                Vec::new()
-            };
-            if !actual.is_empty() {
-                benchmark_shapes("actual97-shapes", &actual, Order2D::Input);
-            }
-            let root = std::path::PathBuf::from(
-                std::env::var_os("VTLF_EVAL_TESTBED").expect("set VTLF_EVAL_TESTBED"),
-            );
-            for (label, n) in [("realistic-100", 100_usize), ("realistic-500", 500)] {
-                let parsed = open_dir(&root.join("c/gts/realistic"), Some(n));
-                let shapes: Vec<(u32, u32)> = parsed.iter().map(|s| (s.width, s.height)).collect();
-                benchmark_shapes(label, &shapes, Order2D::Input);
+                let members: Vec<_> = group.iter().map(|&i| &sources[i]).collect();
+                let merged = merge(&members).unwrap();
+                baseline_bytes += merged.len();
+                baseline_outputs.push(merged);
             }
         }
+        let baseline_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let (baseline_peak, baseline_live) = crate::alloc_stats::finish(start_live);
+        drop(baseline_outputs);
 
-        #[cfg(test)]
-        fn load_real_mod(dir: &std::path::Path) -> Option<(Source, HashMap<String, Vec<u8>>)> {
-            let mut gts = None;
-            let mut pages = HashMap::new();
-            let mut pending = vec![dir.to_path_buf()];
-            while let Some(folder) = pending.pop() {
-                for entry in std::fs::read_dir(&folder).ok()? {
-                    let path = entry.ok()?.path();
-                    if path.is_dir() {
-                        pending.push(path);
-                        continue;
-                    }
-                    match path.extension().and_then(|ext| ext.to_str()) {
-                        Some("gts") if gts.is_none() => {
-                            gts = Some(std::fs::read(&path).ok()?);
-                        }
-                        Some("gtp") => {
-                            let name = path.file_name()?.to_string_lossy().into_owned();
-                            pages.insert(name, std::fs::read(&path).ok()?);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            let gts = open_bytes(&gts?).ok()?;
-            Some((gts, pages))
-        }
-
-        fn should_merge_2d(one_d_slots: usize, free_mod_slots: usize) -> bool {
-            one_d_slots > free_mod_slots
-        }
-
-        #[test]
-        fn se2d_adaptive_trigger_skips_lists_that_fit() {
-            assert!(!should_merge_2d(8, 47));
-            assert!(!should_merge_2d(11, 47));
-            assert!(!should_merge_2d(47, 47));
-            assert!(should_merge_2d(48, 47));
-            assert!(should_merge_2d(77, 47));
-        }
-
-        #[test]
-        fn se2d_bc3_color_mode_and_quality() {
-            // BC3 color blocks always interpolate four colours, even when c0 <= c1.
-            let mut block = [0_u8; 16];
-            block[0] = 255;
-            block[1] = 255;
-            let c0 = 0x001f_u16; // blue
-            let c1 = 0xf800_u16; // red, so c0 < c1
-            block[8..10].copy_from_slice(&c0.to_le_bytes());
-            block[10..12].copy_from_slice(&c1.to_le_bytes());
-            let indices: u32 = 2 | (3 << 2); // pixel0 = colour 2, pixel1 = colour 3
-            block[12..16].copy_from_slice(&indices.to_le_bytes());
-            let mut pixels = vec![0_u8; 4 * 4 * 4];
-            decode_bc3_block(&block, &mut pixels, 4, 0, 0);
-            assert!(pixels[0] > 80 && pixels[0] < 90, "c0<c1 colour 2 red={}", pixels[0]);
-            assert!(pixels[2] > 160 && pixels[2] < 180, "c0<c1 colour 2 blue={}", pixels[2]);
-            assert!(pixels[4] > 160 && pixels[4] < 180, "c0<c1 colour 3 red={}", pixels[4]);
-            assert!(pixels[6] > 80 && pixels[6] < 90, "c0<c1 colour 3 blue={}", pixels[6]);
-
-            let side = 144_usize;
-            let mut patterns: Vec<(&str, Vec<u8>)> = Vec::new();
-            let mut gradient = vec![0_u8; side * side * 4];
-            let mut normal = vec![0_u8; side * side * 4];
-            let mut alpha = vec![0_u8; side * side * 4];
-            let mut noise = vec![0_u8; side * side * 4];
-            let mut state = 0x1234_5678_u32;
-            for y in 0..side {
-                for x in 0..side {
-                    let at = (y * side + x) * 4;
-                    gradient[at] = (x * 255 / (side - 1)) as u8;
-                    gradient[at + 1] = (y * 255 / (side - 1)) as u8;
-                    gradient[at + 2] = ((x + y) * 255 / (2 * (side - 1))) as u8;
-                    gradient[at + 3] = 255;
-                    normal[at] = (x * 255 / (side - 1)) as u8;
-                    normal[at + 1] = (y * 255 / (side - 1)) as u8;
-                    normal[at + 2] = 160;
-                    normal[at + 3] = 255;
-                    alpha[at] = 80;
-                    alpha[at + 1] = 160;
-                    alpha[at + 2] = 200;
-                    alpha[at + 3] = (x * 255 / (side - 1)) as u8;
-                    state = state.wrapping_mul(1664525).wrapping_add(1013904223);
-                    noise[at] = (state >> 24) as u8;
-                    noise[at + 1] = (state >> 16) as u8;
-                    noise[at + 2] = (state >> 8) as u8;
-                    noise[at + 3] = (state & 0xff) as u8;
-                }
-            }
-            patterns.push(("gradient", gradient));
-            patterns.push(("normal", normal));
-            patterns.push(("alpha", alpha));
-            patterns.push(("noise", noise));
-            for (name, source) in patterns {
-                let encoded = encode_bc3(&source, side);
-                let decoded = decode_bc3(&encoded, side);
-                let mut sum = 0_u64;
-                let mut max = 0_u8;
-                for (a, b) in source.chunks_exact(4).zip(decoded.chunks_exact(4)) {
-                    for channel in 0..4 {
-                        let diff = a[channel].abs_diff(b[channel]);
-                        sum += u64::from(diff);
-                        max = max.max(diff);
-                    }
-                }
-                let mean = sum as f64 / source.len() as f64;
-                println!("BC3 quality {name}: mean={mean:.3} max={max}");
-                let mean_limit = if name == "noise" { 45.0 } else { 12.0 };
-                let max_limit = if name == "noise" { 230 } else { 48 };
-                assert!(mean < mean_limit, "BC3 {name} mean error {mean}");
-                assert!(max < max_limit, "BC3 {name} max error {max}");
-            }
-        }
-
-        #[test]
-        #[ignore = "needs VTLF_REAL_MODS pointing at extracted real mod folders"]
-        fn se2d_real_mods_roundtrip() {
-            let root = std::path::PathBuf::from(
-                std::env::var_os("VTLF_REAL_MODS").expect("set VTLF_REAL_MODS"),
-            );
-            let mut dirs: Vec<_> = std::fs::read_dir(&root)
-                .unwrap()
-                .map(|entry| entry.unwrap().path())
-                .filter(|path| path.is_dir())
-                .collect();
-            dirs.sort();
-            let mut sources = Vec::new();
-            let mut input_pages = HashMap::new();
-            for dir in &dirs {
-                let Some((source, pages)) = load_real_mod(dir) else {
-                    println!("skip {}", dir.display());
-                    continue;
-                };
-                println!(
-                    "real mod {}: {}x{} levels={} pages={} names={}",
-                    dir.file_name().unwrap().to_string_lossy(),
-                    source.width,
-                    source.height,
-                    source.levels.len(),
-                    source.page_files.len() / PAGE_FILE,
-                    source.textures.len()
-                );
-                for (name, bytes) in pages {
-                    input_pages.insert(name, bytes);
-                }
-                sources.push(source);
-            }
-            assert!(!sources.is_empty(), "no real mods loaded");
-            let bins = pack_2d(&sources, Order2D::Input);
-            println!("real mods={} 2d_bins={}", sources.len(), bins.len());
-            let baseline_groups = groups(&sources);
-            let (baseline_live, _) = crate::alloc_stats::start();
-            let baseline_started = std::time::Instant::now();
-            let mut baseline_outputs = Vec::new();
-            for group in &baseline_groups {
-                if group.len() > 1 {
-                    let members: Vec<_> = group.iter().map(|&i| &sources[i]).collect();
-                    baseline_outputs.push(merge(&members).unwrap());
-                }
-            }
-            let baseline_ms = baseline_started.elapsed().as_secs_f64() * 1000.0;
-            let (baseline_peak, _) = crate::alloc_stats::finish(baseline_live);
-            println!(
-                "REAL BENCH baseline groups={} merged_groups={} ms={baseline_ms:.3} peak_bytes={baseline_peak}",
-                baseline_groups.len(),
-                baseline_outputs.len()
-            );
-            drop(baseline_outputs);
-            let out_base = std::env::var_os("VTLF_SE2D_OUT")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| std::env::temp_dir().join("vtlf-se2d-real-oracle"));
-            let out_dir = out_base.join(format!(
-                "run-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            std::fs::create_dir_all(&out_dir).unwrap();
-            let mut total_generated = 0_usize;
-            let mut total_tiles = 0_usize;
-            for (bin_index, bin) in bins.iter().enumerate() {
-                let placement: Vec<(usize, u32, u32)> = bin.members.clone();
-                let (width, height) = bin.dimensions();
-                let (merge_live, _) = crate::alloc_stats::start();
-                let merge_started = std::time::Instant::now();
-                let merge_result = merge_2d(
+        let bins = pack_2d(&sources, order);
+        let (start_live2, _) = crate::alloc_stats::start();
+        let started = std::time::Instant::now();
+        let mut merged_outputs = Vec::new();
+        for (bin_index, bin) in bins.iter().enumerate() {
+            let placement: Vec<(usize, u32, u32)> = bin.members.clone();
+            let (width, height) = bin.dimensions();
+            merged_outputs.push(
+                merge_2d(
                     &sources,
                     &placement,
                     width,
                     height,
                     u64::try_from(bin_index).unwrap() + 1,
                     &input_pages,
-                );
-                let merge_ms = merge_started.elapsed().as_secs_f64() * 1000.0;
-                let (merge_peak, _) = crate::alloc_stats::finish(merge_live);
-                let merged = match merge_result {
-                    Ok(merged) => merged,
-                    Err(error) => {
-                        println!(
-                            "REAL 2D bin {bin_index} fallback to 1D after {merge_ms:.3} ms: {error}"
-                        );
-                        continue;
+                )
+                .unwrap(),
+            );
+        }
+        let merged_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let (merged_peak, merged_live) = crate::alloc_stats::finish(start_live2);
+        let gts_bytes: usize = merged_outputs.iter().map(|m| m.gts.len()).sum();
+        let page_bytes: usize = merged_outputs.iter().map(|m| m.generated_pages.len()).sum();
+        let generated_tiles: usize = merged_outputs.iter().map(|m| m.generated_tiles).sum();
+        println!(
+            "BENCH {label} files={} baseline_slots={} 2d_slots={} baseline_ms={baseline_ms:.2} 2d_ms={merged_ms:.2} baseline_peak_bytes={baseline_peak} baseline_live_bytes={baseline_live} 2d_peak_bytes={merged_peak} 2d_live_bytes={merged_live} baseline_gts_bytes={baseline_bytes} 2d_gts_bytes={gts_bytes} 2d_mip_pages_bytes={page_bytes} 2d_generated_tiles={generated_tiles} 2d_generated_bc_bytes={}",
+            shapes.len(),
+            baseline_groups.len(),
+            bins.len(),
+            generated_tiles * (BC_TILE + BC_MIP)
+        );
+        drop(merged_outputs);
+        drop(baseline_groups);
+        drop(fixtures);
+        drop(sources);
+    }
+
+    #[cfg(test)]
+    #[test]
+    #[ignore = "SE-style 2D merge benchmark; run with --ignored --nocapture"]
+    fn se2d_benchmark() {
+        let actual: Vec<(u32, u32)> = if let Some(actual) = std::env::var_os("VTLF_EVAL_ACTUAL") {
+            let mut those: Vec<_> = std::fs::read_dir(&actual)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.extension().is_some_and(|e| e == "gts"))
+                .collect();
+            those.sort();
+            those
+                .iter()
+                .map(|path| {
+                    let source = open_bytes(&std::fs::read(path).unwrap()).unwrap();
+                    (source.width, source.height)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !actual.is_empty() {
+            benchmark_shapes("actual97-shapes", &actual, Order2D::Input);
+        }
+        let root = std::path::PathBuf::from(std::env::var_os("VTLF_EVAL_TESTBED").expect("set VTLF_EVAL_TESTBED"));
+        for (label, n) in [("realistic-100", 100_usize), ("realistic-500", 500)] {
+            let parsed = open_dir(&root.join("c/gts/realistic"), Some(n));
+            let shapes: Vec<(u32, u32)> = parsed.iter().map(|s| (s.width, s.height)).collect();
+            benchmark_shapes(label, &shapes, Order2D::Input);
+        }
+    }
+
+    #[cfg(test)]
+    fn load_real_mod(dir: &std::path::Path) -> Option<(Source, HashMap<String, Vec<u8>>)> {
+        let mut gts = None;
+        let mut pages = HashMap::new();
+        let mut pending = vec![dir.to_path_buf()];
+        while let Some(folder) = pending.pop() {
+            for entry in std::fs::read_dir(&folder).ok()? {
+                let path = entry.ok()?.path();
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                match path.extension().and_then(|ext| ext.to_str()) {
+                    Some("gts") if gts.is_none() => {
+                        gts = Some(std::fs::read(&path).ok()?);
                     }
-                };
-                println!(
-                    "REAL 2D bin {bin_index}: {}x{} ms={merge_ms:.3} peak_bytes={merge_peak} gts_bytes={} page_bytes={}",
-                    width,
-                    height,
-                    merged.gts.len(),
-                    merged.generated_pages.len()
-                );
-                let parsed = open_bytes(&merged.gts).unwrap();
-                let mut pages = input_pages.clone();
-                let generated_page_index = if let Some(name) = &merged.generated_page_name {
-                    pages.insert(name.clone(), merged.generated_pages.clone());
-                    Some(u16::try_from(parsed.page_files.len() / PAGE_FILE - 1).unwrap())
-                } else {
-                    None
-                };
-                let mut cache = HashMap::new();
-                let mut generated_rows = Vec::new();
-                for level in 0..parsed.levels.len() {
-                    let lw = parsed.width >> level;
-                    let lh = parsed.height >> level;
-                    for y in 0..lh {
-                        for x in 0..lw {
-                            for layer in 0..LAYERS {
-                                let flat_index = parsed.levels[level]
-                                    [(layer + (x + y * lw) * LAYERS) as usize];
-                                if flat_index == NO_TILE || (flat_index & 0x8000_0000) != 0 {
-                                    continue;
-                                }
-                                let pixels = decode_flat_tile(
+                    Some("gtp") => {
+                        let name = path.file_name()?.to_string_lossy().into_owned();
+                        pages.insert(name, std::fs::read(&path).ok()?);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let gts = open_bytes(&gts?).ok()?;
+        Some((gts, pages))
+    }
+
+    fn should_merge_2d(one_d_slots: usize, free_mod_slots: usize) -> bool {
+        one_d_slots > free_mod_slots
+    }
+
+    #[test]
+    fn se2d_decode_failure_falls_back_to_1d() {
+        let high = make_fixture(0, 8, 8, "high");
+        let low = make_fixture(1, 4, 4, "low");
+        let mut pages = HashMap::new();
+        for (name, bytes) in &high.pages {
+            pages.insert(name.clone(), bytes.clone());
+        }
+        for (name, bytes) in &low.pages {
+            pages.insert(name.clone(), bytes.clone());
+        }
+        let sources = vec![open_bytes(&high.gts).unwrap(), open_bytes(&low.gts).unwrap()];
+        let placement = [(0_usize, 0_u32, 0_u32), (1, 8, 4)];
+        let good = merge_2d(&sources, &placement, 16, 8, 1, &pages);
+        if let Err(error) = &good {
+            panic!("valid fixture should merge: {error}");
+        }
+
+        pages.remove("fixture_1.gtp");
+        let failed = merge_2d(&sources, &placement, 16, 8, 1, &pages);
+        let error = failed.err().expect("missing page must fail 2D merge");
+        assert!(error.contains("missing page file"), "unexpected error: {error}");
+
+        // Caller fallback: use the unchanged 1D grouping and keep every file.
+        let fallback = groups(&sources);
+        assert_eq!(fallback.len(), 2);
+        let mut assigned = fallback.concat();
+        assigned.sort_unstable();
+        assert_eq!(assigned, vec![0, 1]);
+        let members: Vec<_> = fallback[0].iter().map(|&i| &sources[i]).collect();
+        let merged = merge(&members).unwrap();
+        assert!(open_bytes(&merged).is_ok());
+    }
+
+    #[test]
+    fn se2d_adaptive_trigger_skips_lists_that_fit() {
+        assert!(!should_merge_2d(8, 47));
+        assert!(!should_merge_2d(11, 47));
+        assert!(!should_merge_2d(47, 47));
+        assert!(should_merge_2d(48, 47));
+        assert!(should_merge_2d(77, 47));
+    }
+
+    #[test]
+    fn se2d_bc3_color_mode_and_quality() {
+        // BC3 color blocks always interpolate four colours, even when c0 <= c1.
+        let mut block = [0_u8; 16];
+        block[0] = 255;
+        block[1] = 255;
+        let c0 = 0x001f_u16; // blue
+        let c1 = 0xf800_u16; // red, so c0 < c1
+        block[8..10].copy_from_slice(&c0.to_le_bytes());
+        block[10..12].copy_from_slice(&c1.to_le_bytes());
+        let indices: u32 = 2 | (3 << 2); // pixel0 = colour 2, pixel1 = colour 3
+        block[12..16].copy_from_slice(&indices.to_le_bytes());
+        let mut pixels = vec![0_u8; 4 * 4 * 4];
+        decode_bc3_block(&block, &mut pixels, 4, 0, 0);
+        assert!(pixels[0] > 80 && pixels[0] < 90, "c0<c1 colour 2 red={}", pixels[0]);
+        assert!(pixels[2] > 160 && pixels[2] < 180, "c0<c1 colour 2 blue={}", pixels[2]);
+        assert!(pixels[4] > 160 && pixels[4] < 180, "c0<c1 colour 3 red={}", pixels[4]);
+        assert!(pixels[6] > 80 && pixels[6] < 90, "c0<c1 colour 3 blue={}", pixels[6]);
+
+        let side = 144_usize;
+        let mut patterns: Vec<(&str, Vec<u8>)> = Vec::new();
+        let mut gradient = vec![0_u8; side * side * 4];
+        let mut normal = vec![0_u8; side * side * 4];
+        let mut alpha = vec![0_u8; side * side * 4];
+        let mut noise = vec![0_u8; side * side * 4];
+        let mut state = 0x1234_5678_u32;
+        for y in 0..side {
+            for x in 0..side {
+                let at = (y * side + x) * 4;
+                gradient[at] = (x * 255 / (side - 1)) as u8;
+                gradient[at + 1] = (y * 255 / (side - 1)) as u8;
+                gradient[at + 2] = ((x + y) * 255 / (2 * (side - 1))) as u8;
+                gradient[at + 3] = 255;
+                normal[at] = (x * 255 / (side - 1)) as u8;
+                normal[at + 1] = (y * 255 / (side - 1)) as u8;
+                normal[at + 2] = 160;
+                normal[at + 3] = 255;
+                alpha[at] = 80;
+                alpha[at + 1] = 160;
+                alpha[at + 2] = 200;
+                alpha[at + 3] = (x * 255 / (side - 1)) as u8;
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                noise[at] = (state >> 24) as u8;
+                noise[at + 1] = (state >> 16) as u8;
+                noise[at + 2] = (state >> 8) as u8;
+                noise[at + 3] = (state & 0xff) as u8;
+            }
+        }
+        patterns.push(("gradient", gradient));
+        patterns.push(("normal", normal));
+        patterns.push(("alpha", alpha));
+        patterns.push(("noise", noise));
+        let out_base = std::env::var_os("VTLF_SE2D_BC3_OUT")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("vtlf-se2d-bc3-oracle"));
+        let out_dir = out_base.join(format!(
+            "run-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let mut oracle_blob = vec![0_u8; 4];
+        let mut oracle_count = 0_u32;
+        for (name, source) in patterns {
+            let encoded = encode_bc3(&source, side);
+            let decoded = decode_bc3(&encoded, side);
+            let mut sum = 0_u64;
+            let mut max = 0_u8;
+            for (a, b) in source.chunks_exact(4).zip(decoded.chunks_exact(4)) {
+                for channel in 0..4 {
+                    let diff = a[channel].abs_diff(b[channel]);
+                    sum += u64::from(diff);
+                    max = max.max(diff);
+                }
+            }
+            let mean = sum as f64 / source.len() as f64;
+            println!("BC3 quality {name}: mean={mean:.3} max={max}");
+            let mean_limit = if name == "noise" { 45.0 } else { 12.0 };
+            let max_limit = if name == "noise" { 230 } else { 48 };
+            assert!(mean < mean_limit, "BC3 {name} mean error {mean}");
+            assert!(max < max_limit, "BC3 {name} max error {max}");
+            oracle_blob.extend_from_slice(&u32::try_from(name.len()).unwrap().to_le_bytes());
+            oracle_blob.extend_from_slice(name.as_bytes());
+            oracle_blob.extend_from_slice(&u32::try_from(side).unwrap().to_le_bytes());
+            oracle_blob.extend_from_slice(&u32::try_from(source.len()).unwrap().to_le_bytes());
+            oracle_blob.extend_from_slice(&source);
+            oracle_blob.extend_from_slice(&u32::try_from(encoded.len()).unwrap().to_le_bytes());
+            oracle_blob.extend_from_slice(&encoded);
+            oracle_count += 1;
+        }
+        oracle_blob[0..4].copy_from_slice(&oracle_count.to_le_bytes());
+        std::fs::write(out_dir.join("bc3-quality.bin"), oracle_blob).unwrap();
+        println!("BC3 oracle output: {}", out_dir.display());
+    }
+
+    #[test]
+    #[ignore = "needs VTLF_REAL_MODS pointing at extracted real mod folders"]
+    fn se2d_real_mods_roundtrip() {
+        let root = std::path::PathBuf::from(std::env::var_os("VTLF_REAL_MODS").expect("set VTLF_REAL_MODS"));
+        let mut dirs: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_dir())
+            .collect();
+        dirs.sort();
+        let mut sources = Vec::new();
+        let mut input_pages = HashMap::new();
+        for dir in &dirs {
+            let Some((source, pages)) = load_real_mod(dir) else {
+                println!("skip {}", dir.display());
+                continue;
+            };
+            println!(
+                "real mod {}: {}x{} levels={} pages={} names={}",
+                dir.file_name().unwrap().to_string_lossy(),
+                source.width,
+                source.height,
+                source.levels.len(),
+                source.page_files.len() / PAGE_FILE,
+                source.textures.len()
+            );
+            for (name, bytes) in pages {
+                input_pages.insert(name, bytes);
+            }
+            sources.push(source);
+        }
+        assert!(!sources.is_empty(), "no real mods loaded");
+        let bins = pack_2d(&sources, Order2D::Input);
+        println!("real mods={} 2d_bins={}", sources.len(), bins.len());
+        let baseline_groups = groups(&sources);
+        let (baseline_live, _) = crate::alloc_stats::start();
+        let baseline_started = std::time::Instant::now();
+        let mut baseline_outputs = Vec::new();
+        for group in &baseline_groups {
+            if group.len() > 1 {
+                let members: Vec<_> = group.iter().map(|&i| &sources[i]).collect();
+                baseline_outputs.push(merge(&members).unwrap());
+            }
+        }
+        let baseline_ms = baseline_started.elapsed().as_secs_f64() * 1000.0;
+        let (baseline_peak, _) = crate::alloc_stats::finish(baseline_live);
+        println!(
+            "REAL BENCH baseline groups={} merged_groups={} ms={baseline_ms:.3} peak_bytes={baseline_peak}",
+            baseline_groups.len(),
+            baseline_outputs.len()
+        );
+        drop(baseline_outputs);
+        let out_base = std::env::var_os("VTLF_SE2D_OUT")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("vtlf-se2d-real-oracle"));
+        let out_dir = out_base.join(format!(
+            "run-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let mut total_generated = 0_usize;
+        let mut total_tiles = 0_usize;
+        for (bin_index, bin) in bins.iter().enumerate() {
+            let placement: Vec<(usize, u32, u32)> = bin.members.clone();
+            let (width, height) = bin.dimensions();
+            let (merge_live, _) = crate::alloc_stats::start();
+            let merge_started = std::time::Instant::now();
+            let merge_result = merge_2d(
+                &sources,
+                &placement,
+                width,
+                height,
+                u64::try_from(bin_index).unwrap() + 1,
+                &input_pages,
+            );
+            let merge_ms = merge_started.elapsed().as_secs_f64() * 1000.0;
+            let (merge_peak, _) = crate::alloc_stats::finish(merge_live);
+            let merged = match merge_result {
+                Ok(merged) => merged,
+                Err(error) => {
+                    println!("REAL 2D bin {bin_index} fallback to 1D after {merge_ms:.3} ms: {error}");
+                    continue;
+                }
+            };
+            println!(
+                "REAL 2D bin {bin_index}: {}x{} ms={merge_ms:.3} peak_bytes={merge_peak} gts_bytes={} page_bytes={}",
+                width,
+                height,
+                merged.gts.len(),
+                merged.generated_pages.len()
+            );
+            let parsed = open_bytes(&merged.gts).unwrap();
+            let generated_page_index = if let Some(name) = &merged.generated_page_name {
+                input_pages.insert(name.clone(), merged.generated_pages.clone());
+                Some(u16::try_from(parsed.page_files.len() / PAGE_FILE - 1).unwrap())
+            } else {
+                None
+            };
+            let mut cache = HashMap::new();
+            let mut generated_rows = Vec::new();
+            let mut generated_expected = Vec::new();
+            let mut sampled_originals = 0_usize;
+            for level in 0..parsed.levels.len() {
+                let lw = parsed.width >> level;
+                let lh = parsed.height >> level;
+                for y in 0..lh {
+                    for x in 0..lw {
+                        for layer in 0..LAYERS {
+                            let flat_index = parsed.levels[level][(layer + (x + y * lw) * LAYERS) as usize];
+                            if flat_index == NO_TILE || (flat_index & 0x8000_0000) != 0 {
+                                continue;
+                            }
+                            let entry = &parsed.flat_tiles
+                                [flat_index as usize * FLAT_TILE..flat_index as usize * FLAT_TILE + FLAT_TILE];
+                            let is_generated =
+                                generated_page_index.is_some_and(|index| read_u16(entry, 0).unwrap() == index);
+                            if !is_generated && sampled_originals >= 2000 {
+                                continue;
+                            }
+                            let pixels = decode_flat_tile(
                                     flat_index as usize,
                                     &parsed.flat_tiles,
                                     &parsed.packed_tiles,
                                     &parsed.page_files,
                                     &parsed.codecs,
-                                    &pages,
+                                    &input_pages,
                                     &mut cache,
                                 )
                                 .unwrap_or_else(|error| {
@@ -3382,45 +3367,140 @@ pub(crate) mod se2d {
                                         "real bin {bin_index} decode failed at level {level} ({x},{y}) layer {layer}: {error}"
                                     )
                                 });
-                                assert_eq!(pixels.len(), SIDE * SIDE * 4);
-                                total_tiles += 1;
-                                if let Some(generated_page_index) = generated_page_index {
-                                    let entry = &parsed.flat_tiles[flat_index as usize * FLAT_TILE
-                                        ..flat_index as usize * FLAT_TILE + FLAT_TILE];
-                                    if read_u16(entry, 0).unwrap() == generated_page_index {
-                                        generated_rows.push(format!(
-                                            "{level},{x},{y},{layer},{},{}",
-                                            read_u16(entry, 2).unwrap(),
-                                            read_u16(entry, 4).unwrap()
-                                        ));
+                            assert_eq!(pixels.len(), SIDE * SIDE * 4);
+                            total_tiles += 1;
+                            if is_generated {
+                                let page_index = read_u16(entry, 2).unwrap();
+                                let chunk_index = read_u16(entry, 4).unwrap();
+                                generated_rows.push(format!("{level},{x},{y},{layer},{page_index},{chunk_index}"));
+                                let mut src = vec![0_u8; SIDE * 2 * SIDE * 2 * 4];
+                                let mut quadrants: [Option<TilePixels>; 4] = [None, None, None, None];
+                                for dy in 0..2_u32 {
+                                    for dx in 0..2_u32 {
+                                        let px = x * 2 + dx;
+                                        let py = y * 2 + dy;
+                                        let prev_lw = parsed.width >> (level - 1);
+                                        let prev_index =
+                                            parsed.levels[level - 1][(layer + (px + py * prev_lw) * LAYERS) as usize];
+                                        if prev_index == NO_TILE || (prev_index & 0x8000_0000) != 0 {
+                                            continue;
+                                        }
+                                        let quad = decode_flat_tile(
+                                            prev_index as usize,
+                                            &parsed.flat_tiles,
+                                            &parsed.packed_tiles,
+                                            &parsed.page_files,
+                                            &parsed.codecs,
+                                            &input_pages,
+                                            &mut cache,
+                                        )
+                                        .unwrap();
+                                        quadrants[(dy * 2 + dx) as usize] = Some(quad);
                                     }
                                 }
+                                let first_existing = quadrants.iter().position(Option::is_some).unwrap();
+                                for dy in 0..2_u32 {
+                                    for dx in 0..2_u32 {
+                                        let quadrant = (dy * 2 + dx) as usize;
+                                        let (source_quadrant, edge_x, edge_y) = if quadrants[quadrant].is_some() {
+                                            (quadrant, false, false)
+                                        } else {
+                                            let sx = first_existing as u32 % 2;
+                                            let sy = first_existing as u32 / 2;
+                                            let want_x = if dx == 0 { 1 } else { 0 };
+                                            let want_y = if dy == 0 { 1 } else { 0 };
+                                            let (sdx, sdy) = if quadrants[(sy * 2 + want_x) as usize].is_some() {
+                                                (want_x, sy)
+                                            } else if quadrants[(want_y * 2 + sx) as usize].is_some() {
+                                                (sx, want_y)
+                                            } else {
+                                                (sx, sy)
+                                            };
+                                            ((sdy * 2 + sdx) as usize, dx != sdx, dy != sdy)
+                                        };
+                                        let quad = quadrants[source_quadrant].as_ref().unwrap();
+                                        for row in 0..SIDE {
+                                            let sy = if edge_y {
+                                                if dy == 1 { SIDE - 1 } else { 0 }
+                                            } else {
+                                                row
+                                            };
+                                            for col in 0..SIDE {
+                                                let sx = if edge_x {
+                                                    if dx == 1 { SIDE - 1 } else { 0 }
+                                                } else {
+                                                    col
+                                                };
+                                                let from = (sy * SIDE + sx) * 4;
+                                                let to = (((dy as usize * SIDE + row) * SIDE * 2)
+                                                    + dx as usize * SIDE
+                                                    + col)
+                                                    * 4;
+                                                src[to..to + 4].copy_from_slice(&quad[from..from + 4]);
+                                            }
+                                        }
+                                    }
+                                }
+                                let expected = downsample(&src, SIDE * 2, SIDE * 2);
+                                let mut record = Vec::new();
+                                for value in [
+                                    u32::try_from(level).unwrap(),
+                                    x,
+                                    y,
+                                    layer,
+                                    u32::from(page_index),
+                                    u32::from(chunk_index),
+                                    u32::try_from(expected.len()).unwrap(),
+                                ] {
+                                    record.extend_from_slice(&value.to_le_bytes());
+                                }
+                                record.extend_from_slice(&expected);
+                                generated_expected.push(record);
+                            } else {
+                                sampled_originals += 1;
                             }
+                            cache.clear();
                         }
                     }
                 }
-                total_generated += generated_rows.len();
-                println!(
-                    "real bin {bin_index}: {}x{} tiles={} generated={} fallback=false",
-                    width,
-                    height,
-                    parsed.levels.iter().map(|level| level.len() / 3).sum::<usize>(),
-                    generated_rows.len()
-                );
-                let bin_dir = out_dir.join(format!("bin-{bin_index}"));
-                std::fs::create_dir_all(&bin_dir).unwrap();
-                std::fs::write(bin_dir.join("merged.gts"), &merged.gts).unwrap();
-                std::fs::write(bin_dir.join("generated-tiles.txt"), generated_rows.join("\n")).unwrap();
-                for (name, bytes) in &pages {
-                    let file_name = name.rsplit('/').next().unwrap_or(name);
-                    std::fs::write(bin_dir.join(file_name), bytes).unwrap();
-                }
             }
+            total_generated += generated_rows.len();
             println!(
-                "real mods validated tiles={total_tiles} generated={total_generated} oracle={}",
-                out_dir.display()
+                "real bin {bin_index}: {}x{} tiles={} generated={} fallback=false",
+                width,
+                height,
+                parsed.levels.iter().map(|level| level.len() / 3).sum::<usize>(),
+                generated_rows.len()
             );
-            assert!(total_tiles > 0);
-            assert!(total_generated > 0, "real test generated no mip tiles");
+            let bin_dir = out_dir.join(format!("bin-{bin_index}"));
+            std::fs::create_dir_all(&bin_dir).unwrap();
+            std::fs::write(bin_dir.join("merged.gts"), &merged.gts).unwrap();
+            std::fs::write(bin_dir.join("generated-tiles.txt"), generated_rows.join("\n")).unwrap();
+            let mut expected_blob = Vec::new();
+            expected_blob.extend_from_slice(&u32::try_from(generated_expected.len()).unwrap().to_le_bytes());
+            for record in &generated_expected {
+                expected_blob.extend_from_slice(record);
+            }
+            std::fs::write(bin_dir.join("generated-expected.bin"), expected_blob).unwrap();
+            for page_entry in parsed.page_files.chunks_exact(PAGE_FILE) {
+                let units: Vec<u16> = page_entry[..512]
+                    .chunks_exact(2)
+                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                    .take_while(|&unit| unit != 0)
+                    .collect();
+                let name = String::from_utf16_lossy(&units);
+                let file_name = name.rsplit('/').next().unwrap_or(&name);
+                let Some(bytes) = input_pages.get(&name) else {
+                    continue;
+                };
+                std::fs::write(bin_dir.join(file_name), bytes).unwrap();
+            }
         }
+        println!(
+            "real mods validated tiles={total_tiles} generated={total_generated} oracle={}",
+            out_dir.display()
+        );
+        assert!(total_tiles > 0);
+        assert!(total_generated > 0, "real test generated no mip tiles");
+    }
 }
