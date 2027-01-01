@@ -102,3 +102,34 @@ Version 0.3.0, commit c0aa8ac, 2026-12-31
 | bg3.exe | 4.50.22.896 (6612878b) | release_patch6_hf9 | off |
 | bg3_dx11.exe | 4.78.54.485 (6afdb17f) | unknown build | experimental |
 | bg3.exe | 4.78.54.485 (6aff07e5) | unknown build | experimental |
+
+## VirtualTextureSlots
+
+Version 0.1.0, commit f58070b with uncommitted changes, 2027-01-01
+
+| Executable | Version (link time) | Build | Result |
+|---|---|---|---|
+| bg3_dx11.exe | 4.78.54.485 (6afdb17e) | installed | supported |
+| bg3.exe | 4.78.54.485 (6aff07e4) | installed | supported |
+| bg3_dx11.exe | 4.76.31.656 (6ab1357d) | 1625295449847783523 | experimental, same code |
+| bg3.exe | 4.76.31.656 (6ab1367e) | 1625295449847783523 | experimental, same code |
+| bg3_dx11.exe | 4.73.98.727 (6a21507e) | 7005275183208636774 | experimental, same code |
+| bg3.exe | 4.73.98.727 (6a214f72) | 7005275183208636774 | experimental, same code |
+| bg3_dx11.exe | 4.72.9.685 (69b45801) | 5407910000729874218 | experimental, same code |
+| bg3.exe | 4.72.9.685 (69b455b9) | 5407910000729874218 | experimental, same code |
+| bg3_dx11.exe | 4.71.51.330 (69825c08) | 91949249316035077 | experimental, same code |
+| bg3.exe | 4.71.51.330 (69825ae0) | 91949249316035077 | experimental, same code |
+| bg3_dx11.exe | 4.69.95.620 (690e51dc) | 6601274880950691662 | experimental, same code |
+| bg3.exe | 4.69.95.620 (690e4946) | 6601274880950691662 | experimental, same code |
+| bg3_dx11.exe | 4.69.46.847 (68dc0d36) | 779008707202616773 | experimental, same code |
+| bg3.exe | 4.69.46.847 (68dc0857) | 779008707202616773 | experimental, same code |
+| bg3_dx11.exe | 4.69.31.813 (68c81adc) | 2099246173540327490 | experimental, same code |
+| bg3.exe | 4.69.31.813 (68c8189e) | 2099246173540327490 | experimental, same code |
+| bg3_dx11.exe | 4.68.97.358 (68882501) | 2303718716416098654 | experimental, same code |
+| bg3.exe | 4.68.97.358 (6888942d) | 2303718716416098654 | experimental, same code |
+| bg3_dx11.exe | 4.60.72.89 (670d2d6f) | release_patch_7_hf3 | off |
+| bg3.exe | 4.60.72.89 (670d2d5a) | release_patch_7_hf3 | off |
+| bg3_dx11.exe | 4.50.22.896 (66128a14) | release_patch6_hf9 | off |
+| bg3.exe | 4.50.22.896 (6612878b) | release_patch6_hf9 | off |
+| bg3_dx11.exe | 4.78.54.485 (6afdb17f) | unknown build | experimental |
+| bg3.exe | 4.78.54.485 (6aff07e5) | unknown build | experimental |

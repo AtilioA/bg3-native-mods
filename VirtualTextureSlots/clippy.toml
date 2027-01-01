@@ -1,0 +1,10 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+
+# Each error must say what to use instead. Allow an exception with #[expect(..., reason = "...")] at the reviewed place.
+disallowed-methods = [
+    { path = "windows_sys::Win32::System::Memory::VirtualProtect", reason = "Use patch::apply_bytes or patch::redirect; they check the old bytes and roll back." },
+    { path = "std::mem::transmute", reason = "Read values with read_unaligned or from_le_bytes. For game calls, add one macro that takes the address and the full function type." },
+]
