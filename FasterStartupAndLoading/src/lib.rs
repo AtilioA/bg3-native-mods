@@ -286,6 +286,7 @@ mod tests {
             assert_eq!(locate(), *build);
             let mut config = Config {
                 dlss_settings: true,
+                worker_spin: true,
                 ..Config::default()
             };
             config.drop_missing(build);

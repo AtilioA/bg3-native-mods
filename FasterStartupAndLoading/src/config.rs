@@ -109,7 +109,7 @@ impl Default for Config {
             node_search: true,
             asset_tables: true,
             passive_table: true,
-            worker_spin: true,
+            worker_spin: false,
             tile_waits: true,
             template_cleanup: true,
             letter_case: true,

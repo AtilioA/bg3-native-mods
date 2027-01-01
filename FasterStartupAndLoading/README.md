@@ -65,7 +65,7 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 | `passive_table` | `true` | Expands the game's table of passives from 37 to 8,191 rows, so that it finds a passive without going through hundreds. |
 | `tile_waits` | `true` | While the game starts, it waits for the first tiles of each set of virtual textures in naps that last 10 ms instead of 1 ms. This makes them short. Helps with large texture mods. |
 | `template_cleanup` | `true` | When a level loads, the game removes tens of thousands of cached object templates and searches a long list for each. This finds them directly. |
-| `worker_spin` | `true` | Lets the first worker thread sleep as soon as it has nothing to do, like the others, instead of looking for work without a pause for 500 µs. |
+| `worker_spin` | `false` | Lets the first worker thread sleep as soon as it has nothing to do, like the others, instead of looking for work without a pause for 500 µs. Tests did not show a reliable speedup. |
 | `letter_case` | `true` | Fast path for ASCII lowercase conversion in file paths. |
 | `early_threads` | `true` | Prevents errors when a thread of another DLL ends before the game has created its memory allocator. |
 | `uncap` | `true` | Lifts the 30 ticks/s limit up to 500 during loading waits. Also accepts `"server"` or `"client"`. |

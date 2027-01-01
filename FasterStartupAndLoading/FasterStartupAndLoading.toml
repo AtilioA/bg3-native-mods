@@ -53,8 +53,9 @@ passive_table = true
 tile_waits = true
 # Remove cached object templates faster when a level loads.
 template_cleanup = true
-# Do not keep a processor core busy while nothing is left to do.
-worker_spin = true
+# Let the first worker thread sleep as soon as it has no work, instead of keeping a processor core busy for up to 0.5 ms.
+# Off by default because tests did not show a reliable speedup.
+worker_spin = false
 # Compare paths faster.
 letter_case = true
 # Prevent errors when a thread of another native mod ends while the game starts.
