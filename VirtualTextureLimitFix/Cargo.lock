@@ -3,7 +3,7 @@
 version = 4
 
 [[package]]
-name = "VirtualTextureSlots"
+name = "VirtualTextureLimitFix"
 version = "0.1.0"
 dependencies = [
  "mod_core",
@@ -12,7 +12,7 @@ dependencies = [
 
 [[package]]
 name = "mod_core"
-version = "0.0.0-VirtualTextureSlots"
+version = "0.0.0-VirtualTextureLimitFix"
 
 [[package]]
 name = "windows-link"

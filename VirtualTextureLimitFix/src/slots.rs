@@ -127,7 +127,7 @@ fn open_merged(game: &Functions, manager: usize, files: &mut Files, group: &[(&S
         return false;
     };
     files.count = files.count.wrapping_add(1);
-    let name = format!("VirtualTextureSlots_{}.gts", files.count);
+    let name = format!("VirtualTextureLimitFix_{}.gts", files.count);
     let path = format!("{root}{name}");
     files::add(name, contents);
     if !open(game, manager, &path) {
@@ -328,7 +328,7 @@ mod tests {
             "C:/Game/Data/Generated/Public/ModF/VirtualTextures/F.gts",
         ];
         const GAME: &str = "Game.gts";
-        const MERGED: &str = "C:/Game/Data/VirtualTextureSlots_1.gts";
+        const MERGED: &str = "C:/Game/Data/VirtualTextureLimitFix_1.gts";
         fake::install(vec![
             ("A.gts", small(b'a')),
             ("B.gts", small(b'b')),

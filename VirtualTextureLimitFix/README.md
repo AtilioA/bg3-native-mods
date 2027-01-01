@@ -1,4 +1,4 @@
-# VirtualTextureSlots
+# Virtual Texture Limit Fix
 
 Baldur's Gate 3 can use 64 virtual texture files at once. The base game takes 16, and every active mod with such a file takes another one. When the slots run out, textures of the remaining mods are missing, and the Vulkan version can crash.
 
@@ -12,9 +12,9 @@ The mod is not released yet. It works with DX11 and Vulkan in tests: 834 mod fil
 
 ## Install
 
-Use a native mod loader that calls `Init()`. Copy `VirtualTextureSlots.dll` and `VirtualTextureSlots.ini` to `Baldurs Gate 3/bin/NativeMods`. Remove both files to uninstall.
+Use a native mod loader that calls `Init()`. Copy `VirtualTextureLimitFix.dll` and `VirtualTextureLimitFix.ini` to `Baldurs Gate 3/bin/NativeMods`. Remove both files to uninstall.
 
-`VirtualTextureSlots.log`, next to the DLL, shows how many slots the files of your mods use, and which files could not be merged.
+`VirtualTextureLimitFix.log`, next to the DLL, shows how many slots the files of your mods use, and which files could not be merged.
 
 ## Build
 

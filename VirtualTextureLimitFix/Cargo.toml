@@ -3,10 +3,10 @@ members = ["core"]
 resolver = "3"
 
 [workspace.metadata.architecture.dependencies]
-VirtualTextureSlots = ["mod_core", "windows-sys"]
+VirtualTextureLimitFix = ["mod_core", "windows-sys"]
 
 [package]
-name = "VirtualTextureSlots"
+name = "VirtualTextureLimitFix"
 version = "0.1.0"
 authors = ["Volitio"]
 edition = "2024"

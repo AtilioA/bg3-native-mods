@@ -103,9 +103,9 @@ Version 0.3.0, commit c0aa8ac, 2026-12-31
 | bg3_dx11.exe | 4.78.54.485 (6afdb17f) | unknown build | experimental |
 | bg3.exe | 4.78.54.485 (6aff07e5) | unknown build | experimental |
 
-## VirtualTextureSlots
+## VirtualTextureLimitFix
 
-Version 0.1.0, commit f58070b with uncommitted changes, 2027-01-01
+Version 0.1.0, commit 19d0067 with uncommitted changes, 2027-01-01
 
 | Executable | Version (link time) | Build | Result |
 |---|---|---|---|

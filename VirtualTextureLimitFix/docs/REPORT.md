@@ -141,6 +141,6 @@ In the running game, with the DLL loaded by a debugger:
 ## Repeat the test
 
 1. Set `GTS_FILES` to a folder with `.gts` files and run `cargo test --release -p mod_core real_files -- --ignored --nocapture`.
-2. `.\build.ps1 -GameExe <bg3_dx11.exe> -RequireExe`, then `game_builds.py check bg3 VirtualTextureSlots` of the Rust skill. Neither starts the game.
-3. Copy `dist\VirtualTextureSlots.dll` and the `.ini` to `bin\NativeMods` and start the game.
-4. Read `VirtualTextureSlots.log`. The number of slots is the integer at `+0xE4` of the manager. The manager is at `+0xA8` of the resource manager, whose pointer is at `0x6048958` (Vulkan `0x62d20b0`).
+2. `.\build.ps1 -GameExe <bg3_dx11.exe> -RequireExe`, then `game_builds.py check bg3 VirtualTextureLimitFix` of the Rust skill. Neither starts the game.
+3. Copy `dist\VirtualTextureLimitFix.dll` and the `.ini` to `bin\NativeMods` and start the game.
+4. Read `VirtualTextureLimitFix.log`. The number of slots is the integer at `+0xE4` of the manager. The manager is at `+0xA8` of the resource manager, whose pointer is at `0x6048958` (Vulkan `0x62d20b0`).
