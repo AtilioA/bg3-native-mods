@@ -6,16 +6,17 @@ This mod merges the files of all mods in memory while the game starts. Many mods
 
 The mod does not change PAKs, game files or saves. A file that it cannot merge gets a slot of its own, as without the mod.
 
-**Use Script Extender v34 or newer.** With v33, skin from body texture mods can be black from a distance. See "Black arms" in the report.
-
-The mod is not released yet. It works with DX11 and Vulkan in tests: 834 mod files fitted in both. [The report](docs/REPORT.md) has the evidence and the open points, and [the research notes](docs/RESEARCH.md) compare other ways.
+**If you use Script Extender, use v34 or newer.** With v33, skin from body texture mods can be black from a distance.
 
 ## Install
 
-Use a native mod loader that calls `Init()`. Copy `VirtualTextureLimitFix.dll` and `VirtualTextureLimitFix.ini` to `Baldurs Gate 3/bin/NativeMods`. Remove both files to uninstall.
+1. Install [Native Mod Loader](https://www.nexusmods.com/baldursgate3/mods/944).
+2. Install the ZIP with your mod manager, or extract it into your Baldur's Gate 3 folder. The files go in `bin\NativeMods`.
+
+To uninstall, remove `VirtualTextureLimitFix.dll`, `VirtualTextureLimitFix.ini` and the `VirtualTextureLimitFix` folder from `bin\NativeMods`.
 
 `VirtualTextureLimitFix.log`, next to the DLL, shows how many slots the files of your mods use, and which files could not be merged.
 
 ## Build
 
-Use Rust and Python 3.11+ with `pefile` and `capstone`. Run `.\build.ps1 -GameExe <bg3_dx11.exe> -RequireExe`, or `.\release.ps1 -GameExe <bg3_dx11.exe>` for the ZIPs. Neither starts the game. [TESTED_BUILDS.md](../TESTED_BUILDS.md) lists the game builds that pass the offline test.
+Use Rust and Python 3.11+ with `pefile` and `capstone`. Run `.\build.ps1 -GameExe <bg3_dx11.exe> -RequireExe`, or `.\release.ps1 -GameExe <bg3_dx11.exe>` for the ZIPs. Neither starts the game. The repository's `TESTED_BUILDS.md` lists the game builds that pass the offline test.

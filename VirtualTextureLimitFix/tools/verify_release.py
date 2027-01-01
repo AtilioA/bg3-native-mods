@@ -80,6 +80,8 @@ def source_files() -> list[str]:
     ]
     if (ROOT / "core").exists():
         sources.append("core/Cargo.toml")
+    if (ROOT / "core/tests/small.gts").exists():
+        sources.append("core/tests/small.gts")
     for folder in ("src", "core/src"):
         sources.extend(file.relative_to(ROOT).as_posix() for file in (ROOT / folder).rglob("*.rs"))
     return sources
@@ -102,8 +104,13 @@ def main() -> None:
 
     name = PACKAGE["name"]
     root = f"{name}-{PACKAGE['version']}"
-    player = {f"{name}/{file}": ROOT / file for file in SHARED}
-    player[f"{name}/{name}.dll"] = DIST / f"{name}.dll"
+    mods = "bin/NativeMods"
+    player = {
+        f"{mods}/{name}.dll": DIST / f"{name}.dll",
+        f"{mods}/{name}.ini": ROOT / f"{name}.ini",
+        f"{mods}/{name}/LICENSE": ROOT / "LICENSE",
+        f"{mods}/{name}/README.md": ROOT / "README.md",
+    }
     source = {f"{root}/{file}": ROOT / file for file in source_files()}
 
     markers = args.debug_marker or DEBUG_MARKERS
@@ -120,21 +127,21 @@ def main() -> None:
         check_zip(args.src_zip, source, markers)
         return
 
+    player_zip, src_zip = DIST / f"{root}.zip", DIST / f"{root}-src.zip"
+    write_zip(player_zip, player)
+    write_zip(src_zip, source)
+    check_zip(player_zip, player, markers)
+    check_zip(src_zip, source, markers)
     with tempfile.TemporaryDirectory(dir=DIST) as temp:
-        player_zip, src_zip = Path(temp) / f"{root}.zip", Path(temp) / f"{root}-src.zip"
-        write_zip(player_zip, player)
-        write_zip(src_zip, source)
-        check_zip(player_zip, player, markers)
-        check_zip(src_zip, source, markers)
         with zipfile.ZipFile(src_zip) as archive:
             archive.extractall(temp)
         # A fresh target directory: the rebuild must not reuse or replace the DLL that was checked.
         subprocess.run(
-            ["cargo", "build", "--release", "--locked"], cwd=Path(temp) / root, check=True,
+            ["cargo", "build", "--release", "--locked", "--all-targets"], cwd=Path(temp) / root, check=True,
             env=dict(os.environ, CARGO_TARGET_DIR=str(Path(temp).resolve() / "target")),
         )
         for path in (player_zip, src_zip):
-            print(f"Published locally: {path.replace(DIST / path.name)}")
+            print(f"Published locally: {path.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":
