@@ -105,7 +105,7 @@ Version 0.3.0, commit c0aa8ac, 2026-12-31
 
 ## VirtualTextureLimitFix
 
-Version 0.1.0, commit 7eae005, 2027-01-01
+Version 0.1.0, commit 5d4751d, 2027-01-01
 
 | Executable | Version (link time) | Build | Result |
 |---|---|---|---|
