@@ -11,8 +11,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lz4_flex"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c3c60ef283d6bf3869b85affecc9245a1ea7ca0c428df9a4e201c2a8bf06d8c"
+
+[[package]]
 name = "mod_core"
 version = "0.0.0-VirtualTextureLimitFix"
+dependencies = [
+ "lz4_flex",
+]
 
 [[package]]
 name = "windows-link"

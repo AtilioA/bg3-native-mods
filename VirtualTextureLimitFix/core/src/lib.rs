@@ -1,6 +1,6 @@
 //! Logic that needs neither Windows nor the game. Miri, Kani and Loom can run all of it.
 
-#![allow(unsafe_code)]
+#![cfg_attr(not(test), forbid(unsafe_code))]
 
 pub mod gts;
 

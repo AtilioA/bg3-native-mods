@@ -4,5 +4,8 @@ version = "0.0.0-VirtualTextureLimitFix"
 edition = "2024"
 publish = false
 
+[dev-dependencies]
+lz4_flex = { version = "1.0.1", default-features = false, features = ["std"] }
+
 [lints]
 workspace = true
