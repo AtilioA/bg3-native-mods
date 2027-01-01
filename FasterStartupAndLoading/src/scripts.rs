@@ -178,7 +178,8 @@ mod tests {
             total: 100,
             debt: 0,
         };
-        let state = [0, 0, 0, &raw mut shared as usize];
+        let none = std::ptr::null_mut();
+        let state = [none, none, none, &raw mut shared];
         // SAFETY: laid out like a Lua state.
         let step = || unsafe { later(state.as_ptr() as usize) };
         assert!(!in_state(RUNNING, step));
