@@ -74,7 +74,7 @@ Version 0.1.0, commit 5e44591, 2027-01-01
 
 ## FasterStartupAndLoading
 
-Version 0.4.0, commit 5e44591, 2027-01-01
+Version 0.4.0, commit b129b9c, 2027-01-01
 
 | Executable | Version (link time) | Build | Result |
 |---|---|---|---|
