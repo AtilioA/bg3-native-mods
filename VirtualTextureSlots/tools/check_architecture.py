@@ -39,6 +39,8 @@ FORBID = "#![forbid(unsafe_code)]"
 TEST_MODULE = r"#\[cfg\(test\)\]\s*(?:#\[[^\n]*\]\s*)*mod "
 # Steps in which threads depend on each other. A plain `fetch_add` counter or a lock around one map does not.
 SHARED = r"\.(?:fetch_sub|fetch_update|try_update|compare_exchange(?:_weak)?|notify_one|notify_all)\("
+INIT_EXPORT = r'#\[unsafe\(no_mangle\)\]\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?extern\s+"C"\s+fn\s+Init\s*\('
+KEYWORDS = {"if", "while", "for", "match", "loop", "return"}
 
 
 def read(path: Path) -> str:
@@ -49,6 +51,25 @@ def code(path: Path) -> str:
     """The file without comments and unit tests."""
     text = re.sub(r"//.*", "", read(path))
     return re.split(TEST_MODULE + r"\w+\s*\{", text)[0]
+
+
+def function_body(text: str, name: str) -> str | None:
+    """The code between the braces of `fn name`, without nested braces counted twice."""
+    match = re.search(rf"\bfn\s+{name}\s*\(", text)
+    if not match:
+        return None
+    brace = text.find("{", match.end())
+    if brace < 0:
+        return None
+    depth = 0
+    for index in range(brace, len(text)):
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[brace + 1 : index]
+    return None
 
 
 def unexplained(path: Path, pattern: str, tag: str) -> str | None:
@@ -112,6 +133,33 @@ def dll_errors(folder: Path, keep: dict[str, str]) -> list[str]:
                 f"{name}: `{found[1:-1]}` coordinates threads where Loom cannot test it. Move the state and its operations "
                 f"to core/src and test them in verification/loom. {LAST_RESORT.format('loom')}"
             )
+    lib = folder / "src/lib.rs"
+    if lib.exists():
+        text = code(lib)
+        init_body = function_body(text, "Init")
+        if not re.search(INIT_EXPORT, text) or init_body is None:
+            errors.append(
+                "src/lib.rs: export `extern \"C\" fn Init()` with `#[unsafe(no_mangle)]`. The mod loader calls it after loading "
+                "the DLL; `DllMain` must not install the mod under the Windows loader lock."
+            )
+        elif "hot::start(" not in init_body:
+            errors.append("src/lib.rs: `Init` must call `hot::start` to install the mod.")
+        dll_body = function_body(text, "DllMain")
+        if dll_body is None:
+            errors.append("src/lib.rs: add `DllMain` to save the module handle for `Init`.")
+        elif "MODULE.store(" not in dll_body:
+            errors.append("src/lib.rs: `DllMain` must save the module handle in `MODULE` for `Init`.")
+        else:
+            calls = [
+                call
+                for call in re.findall(r"\b[A-Za-z_]\w*(?:::\w+)*(?:\.\w+)?\s*\(|\b[A-Za-z_]\w*!", dll_body)
+                if not call.startswith("MODULE.store") and call.rstrip("(") not in KEYWORDS
+            ]
+            if calls:
+                errors.append(
+                    f"src/lib.rs: `DllMain` must only save the module handle, not call `{calls[0].strip()}`. "
+                    "Move setup to the exported `Init()`."
+                )
     if not (folder / "src/hot.rs").exists():
         errors.append("src/hot.rs: missing. Copy it from the template, and start the mod with `hot::start`.")
     return errors
