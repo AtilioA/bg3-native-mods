@@ -1757,22 +1757,61 @@ pub mod se2d {
         }
     }
 
+    const fn rgb5_table() -> [u8; 32] {
+        let mut table = [0_u8; 32];
+        let mut i = 0_u32;
+        while i < 32 {
+            table[i as usize] = ((i * 255 + 15) / 31) as u8;
+            i += 1;
+        }
+        table
+    }
+
+    const fn rgb6_table() -> [u8; 64] {
+        let mut table = [0_u8; 64];
+        let mut i = 0_u32;
+        while i < 64 {
+            table[i as usize] = ((i * 255 + 31) / 63) as u8;
+            i += 1;
+        }
+        table
+    }
+
+    const fn to5_table() -> [u16; 256] {
+        let mut table = [0_u16; 256];
+        let mut i = 0_u32;
+        while i < 256 {
+            table[i as usize] = ((i * 31 + 127) / 255) as u16;
+            i += 1;
+        }
+        table
+    }
+
+    const fn to6_table() -> [u16; 256] {
+        let mut table = [0_u16; 256];
+        let mut i = 0_u32;
+        while i < 256 {
+            table[i as usize] = ((i * 63 + 127) / 255) as u16;
+            i += 1;
+        }
+        table
+    }
+
+    const RGB5_LUT: [u8; 32] = rgb5_table();
+    const RGB6_LUT: [u8; 64] = rgb6_table();
+    const TO5_LUT: [u16; 256] = to5_table();
+    const TO6_LUT: [u16; 256] = to6_table();
+
     fn rgb565(pixel: u16) -> [u8; 3] {
-        let r = (pixel >> 11) & 31;
-        let g = (pixel >> 5) & 63;
-        let b = pixel & 31;
         [
-            ((u32::from(r) * 255 + 15) / 31) as u8,
-            ((u32::from(g) * 255 + 31) / 63) as u8,
-            ((u32::from(b) * 255 + 15) / 31) as u8,
+            RGB5_LUT[((pixel >> 11) & 31) as usize],
+            RGB6_LUT[((pixel >> 5) & 63) as usize],
+            RGB5_LUT[(pixel & 31) as usize],
         ]
     }
 
     fn to_rgb565(rgb: [u8; 3]) -> u16 {
-        let r = (u16::from(rgb[0]) * 31 + 127) / 255;
-        let g = (u16::from(rgb[1]) * 63 + 127) / 255;
-        let b = (u16::from(rgb[2]) * 31 + 127) / 255;
-        (r << 11) | (g << 5) | b
+        (TO5_LUT[usize::from(rgb[0])] << 11) | (TO6_LUT[usize::from(rgb[1])] << 5) | TO5_LUT[usize::from(rgb[2])]
     }
 
     fn decode_bc3_block(block: &[u8], out: &mut [u8], stride: usize, ox: usize, oy: usize) {
@@ -1808,14 +1847,13 @@ pub mod se2d {
         }
         let color_bits = u32::from_le_bytes([block[12], block[13], block[14], block[15]]);
         for py in 0..4 {
+            let row = ((oy + py) * stride + ox) * 4;
             for px in 0..4 {
                 let pixel = px + py * 4;
                 let ai = ((alpha_bits >> (pixel * 3)) & 7) as usize;
                 let ci = ((color_bits >> (pixel * 2)) & 3) as usize;
-                let at = ((oy + py) * stride + (ox + px)) * 4;
-                out[at] = color[ci][0];
-                out[at + 1] = color[ci][1];
-                out[at + 2] = color[ci][2];
+                let at = row + px * 4;
+                out[at..at + 3].copy_from_slice(&color[ci]);
                 out[at + 3] = alpha[ai];
             }
         }
