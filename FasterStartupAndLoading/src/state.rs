@@ -1,36 +1,16 @@
 //! What the game is doing.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
-use crate::{Game, clock};
+use crate::Game;
 
 /// Offsets from the client to its state machine and state.
 const CLIENT_MACHINE: usize = 0x90;
 const CLIENT_STATE: usize = 0x08;
-/// How long one pending `streaming.ready` check keeps fast-travel uncap active.
-const FAST_TRAVEL_MS: u64 = 250;
 
 static CLIENT: AtomicUsize = AtomicUsize::new(0);
 /// Whether the main menu was about to appear at least once.
 pub(crate) static STARTED: AtomicBool = AtomicBool::new(false);
-/// `clock::now()` deadline while a fast-travel fade waits on `streaming.ready`.
-static FAST_TRAVEL_UNTIL: AtomicU64 = AtomicU64::new(0);
-
-/// Restore normal pacing as soon as the check succeeds. Cancelled travel may have no last check.
-pub(crate) fn travel_pending(pending: bool) {
-    let until = if pending {
-        clock::now().wrapping_add(FAST_TRAVEL_MS)
-    } else {
-        0
-    };
-    FAST_TRAVEL_UNTIL.store(until, Ordering::Relaxed);
-}
-
-/// Whether a fast-travel fade is actively waiting on `streaming.ready`.
-pub(crate) fn fast_travel_waiting() -> bool {
-    let until = FAST_TRAVEL_UNTIL.load(Ordering::Relaxed);
-    until != 0 && until.wrapping_sub(clock::now()).cast_signed() > 0
-}
 
 /// # Safety
 /// `game` must be verified.
@@ -88,9 +68,7 @@ pub(crate) fn in_state<T>(state: u32, test: impl FnOnce() -> T) -> T {
     client[CLIENT_MACHINE / 8] = &raw const machine as usize;
     let client = &raw const client as usize;
     CLIENT.store(&raw const client as usize, Ordering::Relaxed);
-    travel_pending(false);
     let result = test();
-    travel_pending(false);
     CLIENT.store(0, Ordering::Relaxed);
     result
 }

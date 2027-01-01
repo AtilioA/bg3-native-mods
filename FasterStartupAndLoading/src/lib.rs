@@ -13,7 +13,6 @@ macro_rules! function {
 mod ahead;
 mod clock;
 mod config;
-mod fade;
 #[cfg(test)]
 mod fake_game;
 mod files;
@@ -136,8 +135,6 @@ const GROUPS: &[Group] = &[
     Group::new("name_release", |c| c.name_release, strings::install_release).needs("strings"),
     // `read_ahead` needs to know when the menu appears.
     Group::new("skip_textures, short_menu_wait", |c| c.skip_textures || c.short_menu_wait || c.read_ahead, streaming::install),
-    Group::new("fast_travel_fade_ms", |c| c.fast_travel_fade_ms.is_some(), fade::install),
-    Group::new("fast_travel", |c| c.fast_travel || c.fast_travel_fade_ms.is_some(), streaming::install_travel),
     Group::new("worker_spin", |c| c.worker_spin, image::stop_spinning).restart_only("worker_spin: the game reads the number only when it creates its worker threads at the start"),
     Group::new("stats_clear", |c| c.stats_clear, stats::install),
     Group::new("stats_search", |c| c.stats_search, stats::install_search),

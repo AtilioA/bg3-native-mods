@@ -75,15 +75,13 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 | `story_cache` | `true` | Keeps the last 3 compiled story results (about 32 MB each) in `%LOCALAPPDATA%\FasterStartupAndLoading`. |
 | `read_ahead` | `true` | In the main menu, reads the parts of paks that the last load used, if enough memory is free. Needs `keep_paks`. Turn it off if saves load slowly from a hard disk when you load right away. |
 | `skip_textures` | `true` | Does not wait for background virtual textures on loading screens. Surfaces may look blurry for a moment. |
-| `fast_travel` | `true` | Ends the wait of fast travel after two checks in a row that find nothing left to load, instead of seven, and after at least 0.2 s instead of 0.5 s. With `uncap`, also checks more often. The log gets the time of each wait. |
-| `fast_travel_fade_ms` | `200` | Fades the black screen of fast travel out in this many milliseconds once everything has loaded, and lets you move after that. The game's own fade lets you move about 1.2 s later. `0` cuts without a fade. `"off"` keeps the game's own fade. |
 
 ## Verify
 
 `FasterStartupAndLoading.log` next to the DLL shows this after starting the game:
 
 ```
-[FasterStartupAndLoading] version 0.3.0
+[FasterStartupAndLoading] version 0.4.0
 [FasterStartupAndLoading] active for bg3_dx11.exe 4.78.54.485
 ```
 
@@ -102,7 +100,7 @@ Requires Rust with the MSVC toolchain (`rust-toolchain.toml` selects the version
 ```powershell
 .\build.ps1            # checks, tests, and builds
 .\build.ps1 -Install   # also copies the DLL to the game (close it first)
-.\release.ps1          # packages reproducible user and core source zips in dist\
+.\release.ps1          # packages the reproducible player zip in dist\
 .\verify.ps1           # optional: Loom, Miri and Kani (Kani needs WSL)
 ```
 

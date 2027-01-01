@@ -57,11 +57,6 @@ pub(crate) struct Config {
     pub(crate) asset_tables: bool,
     /// Give the table of passives more rows.
     pub(crate) passive_table: bool,
-    /// Do not wait longer than needed when fast travel is done, and wait in short ticks.
-    pub(crate) fast_travel: bool,
-    /// End the black screen of fast travel with a fade of this many milliseconds.
-    /// `None` keeps the game's own fade.
-    pub(crate) fast_travel_fade_ms: Option<u16>,
     /// Do not let the first worker look for work without a pause.
     pub(crate) worker_spin: bool,
     /// Sleep only shortly while the first tiles of virtual textures load.
@@ -114,8 +109,6 @@ impl Default for Config {
             node_search: true,
             asset_tables: true,
             passive_table: true,
-            fast_travel: true,
-            fast_travel_fade_ms: Some(200),
             worker_spin: true,
             tile_waits: true,
             template_cleanup: true,
@@ -197,13 +190,6 @@ impl Config {
                 "node_search" => set_bool(&mut config.node_search, value),
                 "asset_tables" => set_bool(&mut config.asset_tables, value),
                 "passive_table" => set_bool(&mut config.passive_table, value),
-                "fast_travel" => set_bool(&mut config.fast_travel, value),
-                "fast_travel_fade_ms" if value == "off" => config.fast_travel_fade_ms = None,
-                "fast_travel_fade_ms" => {
-                    if let Ok(length) = value.parse() {
-                        config.fast_travel_fade_ms = Some(length);
-                    }
-                }
                 "worker_spin" => set_bool(&mut config.worker_spin, value),
                 "tile_waits" => set_bool(&mut config.tile_waits, value),
                 "template_cleanup" => set_bool(&mut config.template_cleanup, value),
@@ -242,7 +228,6 @@ impl Config {
 impl Config {
     /// Turns off what needs an address that was not found.
     pub(crate) fn drop_missing(&mut self, build: &game::Build) {
-        // Menu and level loading do not depend on the fast-travel call sites.
         const READY: [&str; 2] = ["streaming.menu", "streaming.prepare_running"];
 
         let drop = |name: &str, on: &mut bool, needs: &[&str]| {
@@ -278,11 +263,6 @@ impl Config {
         drop("node_search", &mut self.node_search, &["nodes"]);
         drop("asset_tables", &mut self.asset_tables, &["tables"]);
         drop("passive_table", &mut self.passive_table, &["passives"]);
-        drop(
-            "fast_travel",
-            &mut self.fast_travel,
-            &["streaming.fast_travel", READY[0]],
-        );
         drop("worker_spin", &mut self.worker_spin, &["worker_spin"]);
         drop("tile_waits", &mut self.tile_waits, &["tile_sleep"]);
         drop("template_cleanup", &mut self.template_cleanup, &["template_search"]);
@@ -297,21 +277,6 @@ impl Config {
         drop("late_cleanup", &mut self.late_cleanup, &["client", "script_step"]);
         for on in [&mut self.uncap.server, &mut self.uncap.client] {
             drop("uncap", on, &["client", "ticks"]);
-        }
-        if self.fast_travel_fade_ms.is_some()
-            && build.lacks(&[
-                "fade.common",
-                "fade.player",
-                "fade.start",
-                "fade.next",
-                "streaming.fast_travel",
-                READY[0],
-            ])
-        {
-            self.fast_travel_fade_ms = None;
-            log::line(format_args!(
-                "fast_travel_fade_ms: off, this game build has other code there"
-            ));
         }
         if build.lacks(&["worker_limit"]) {
             self.workers = None;
@@ -329,13 +294,7 @@ mod tests {
         config.drop_missing(&game::DX11);
         assert_eq!(config, Config::default());
         config.drop_missing(&game::Build {
-            missing: &[
-                "client",
-                "stats.call 1",
-                "streaming.timer_start 0",
-                "fade.player",
-                "streaming.fast_travel 1",
-            ],
+            missing: &["client", "stats.call 1", "streaming.timer_start 0"],
             ..game::DX11
         });
         assert_eq!(
@@ -346,8 +305,6 @@ mod tests {
                 script_cleanup: false,
                 late_cleanup: false,
                 short_menu_wait: false,
-                fast_travel: false,
-                fast_travel_fade_ms: None,
                 stats_clear: false,
                 uncap: Loops::default(),
                 ..Config::default()
@@ -385,8 +342,6 @@ mod tests {
             node_search: false,
             asset_tables: false,
             passive_table: false,
-            fast_travel: false,
-            fast_travel_fade_ms: None,
             worker_spin: false,
             tile_waits: false,
             template_cleanup: false,
@@ -398,7 +353,7 @@ mod tests {
             late_cleanup: false,
             early_threads: false,
         };
-        let disabled = shipped.replace("= 12", "= 0").replace("= 200", "= off");
+        let disabled = shipped.replace("= 12", "= 0");
         assert_eq!(Config::parse(&disabled.replace("= true", "= false\r")), off);
         assert_eq!(Config::parse(&disabled.replace("= true", "= 0 # off")), off);
         let special = Config::parse("[options]\nuncap = \"server\"\nstrings = \"false\"\nworkers = invalid\n");
@@ -411,9 +366,5 @@ mod tests {
         );
         assert!(!special.strings);
         assert_eq!(special.workers, Some(12));
-        assert_eq!(
-            Config::parse("fast_travel_fade_ms = 300").fast_travel_fade_ms,
-            Some(300)
-        );
     }
 }

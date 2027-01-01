@@ -12,7 +12,7 @@ use mod_core::shared::{SHORT, set_period};
 use crate::{
     Game,
     patch::{self, Redirect},
-    state::{client_state, client_waits, fast_travel_waiting, server_works},
+    state::{client_state, client_waits, server_works},
 };
 
 /// `void (Limiter*)`: waits for the rest of the tick.
@@ -107,7 +107,7 @@ unsafe extern "system" fn server(limiter: *mut c_void) {
 unsafe extern "system" fn client(limiter: *mut c_void) {
     // SAFETY: the game's own call.
     unsafe {
-        limit(limiter, client_waits(client_state()) || fast_travel_waiting(), 1);
+        limit(limiter, client_waits(client_state()), 1);
     }
 }
 
@@ -131,7 +131,7 @@ unsafe fn limit(limiter: *mut c_void, lift: bool, which: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{RUNNING, in_state, travel_pending};
+    use crate::state::{RUNNING, in_state};
 
     static USED: AtomicI64 = AtomicI64::new(0);
 
@@ -148,9 +148,8 @@ mod tests {
         const NORMAL: i64 = 33_333;
         LIMIT_AT.store(game_limit as *const () as usize, Ordering::Relaxed);
         let mut limiters = [[0, 0, 0, NORMAL]; 2];
-        let mut tick = |state, travels| {
+        let mut tick = |state| {
             in_state(state, || {
-                travel_pending(travels);
                 let [first, second] = limiters.each_mut().map(|limiter| limiter.as_mut_ptr().cast());
                 // SAFETY: laid out like the limiters of the game.
                 unsafe {
@@ -163,11 +162,10 @@ mod tests {
         };
         let level = 12;
         let menu = 11;
-        assert_eq!(tick(RUNNING, false), (NORMAL, NORMAL));
-        assert_eq!(tick(level, false), (SHORT, NORMAL), "only the server works");
-        assert_eq!(tick(menu, false), (SHORT, SHORT));
-        assert_eq!(tick(menu, false), (SHORT, SHORT));
-        assert_eq!(tick(RUNNING, true), (NORMAL, SHORT), "the client waits for fast travel");
-        assert_eq!(tick(RUNNING, false), (NORMAL, NORMAL), "both go back");
+        assert_eq!(tick(RUNNING), (NORMAL, NORMAL));
+        assert_eq!(tick(level), (SHORT, NORMAL), "only the server works");
+        assert_eq!(tick(menu), (SHORT, SHORT));
+        assert_eq!(tick(menu), (SHORT, SHORT));
+        assert_eq!(tick(RUNNING), (NORMAL, NORMAL), "both go back");
     }
 }

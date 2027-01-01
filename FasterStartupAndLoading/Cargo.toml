@@ -10,7 +10,7 @@ faster-startup-and-loading = ["mod_core", "blake3", "lz4_flex", "ruzstd", "windo
 
 [package]
 name = "faster-startup-and-loading"
-version = "0.3.0"
+version = "0.4.0"
 authors = ["Volitio"]
 edition = "2024"
 rust-version = "1.94"

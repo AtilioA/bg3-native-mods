@@ -712,20 +712,6 @@ pub(crate) const PATTERNS: &[(&str, Pattern)] = &[
         },
     ),
     (
-        "streaming.fast_travel 0",
-        Pattern {
-            address: Address::At(23),
-            code: "66 c7 44 24 3a 05 01 44 0f b7 4c 24 3a 0f 28 d7 48 8d 95 50 01 00 00 e8 ?? ?? ?? ?? 83 38 01",
-        },
-    ),
-    (
-        "streaming.fast_travel 1",
-        Pattern {
-            address: Address::At(23),
-            code: "66 c7 44 24 3c 05 01 44 0f b7 4c 24 3c 0f 28 d7 48 8d 95 c8 01 00 00 e8 ?? ?? ?? ?? 44 39 28",
-        },
-    ),
-    (
         "streaming.timer_start 0",
         Pattern {
             address: Address::At(32),
@@ -849,34 +835,6 @@ pub(crate) const PATTERNS: &[(&str, Pattern)] = &[
         Pattern {
             address: Address::At(0),
             code: "8b 57 0c 48 3b d6 76 17 90 48 8b 07 48 8d 0c d0 48 8b 41 f8 48 89 01 48 ff ca 48 3b d6 77 ea ff 47 0c 48 8b 07 4c 89 3c f0 49 8b c7 48 8b 9c 24 88 00 00 00",
-        },
-    ),
-    (
-        "fade.start",
-        Pattern {
-            address: Address::At(0),
-            code: "4c 8b c6 48 8d 54 24 60 48 8d 4c 24 70 e8 ?? ?? ?? ?? 48 0f bf 06 66 85 c0 0f 85 ?? ?? ?? ?? 41 0f b6 44 24 f8",
-        },
-    ),
-    (
-        "fade.next",
-        Pattern {
-            address: Address::At(0),
-            code: "48 83 c6 02 49 83 c4 0c 49 3b f7 0f 85 ?? ?? ?? ?? 83 7c 24 78 00 74 26",
-        },
-    ),
-    (
-        "fade.common",
-        Pattern {
-            address: Address::At(0),
-            code: "f3 41 0f 10 4c 24 fc f3 0f 10 83 40 0a 00 00 0f 2e c1 7a 02 74 22 f3 0f 11 8b 40 0a 00 00 4c 8d 83 44 0a 00 00 48 8b 93 38 0a 00 00 48 8b 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 41 0f b6 04 24",
-        },
-    ),
-    (
-        "fade.player",
-        Pattern {
-            address: Address::At(0),
-            code: "f3 41 0f 10 4c 24 fc f3 0f 10 87 88 07 00 00 0f 2e c1 7a 02 74 22 f3 0f 11 8f 88 07 00 00 4c 8d 87 8c 07 00 00 48 8b 97 80 07 00 00 48 8b 0d ?? ?? ?? ?? e8 ?? ?? ?? ?? 41 0f b6 04 24",
         },
     ),
     (

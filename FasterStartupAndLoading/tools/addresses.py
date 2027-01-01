@@ -85,8 +85,6 @@ ADDRESSES = {
     "story osiris": covering(0x3822BFB, 0x3822BF0, 0x3822C17),
     "streaming.menu": 0x1849B80,
     "streaming.prepare_running": 0x424F0C8,
-    "streaming.fast_travel 0": covering(0x19053B7, 0x19053A0, 0x19053BC),
-    "streaming.fast_travel 1": covering(0x1905B11, 0x1905AFA, 0x1905B16),
     "streaming.timer_start 0": 0x488DC9F,
     "streaming.timer_start 1": 0x488DD62,
     # All of it, from the chain of a hash to the end: the fields of the table and its entries, and where they are kept.
@@ -107,13 +105,6 @@ ADDRESSES = {
     "pak_loops 8": covering(0x40E7CAE, 0x40E7CAE, 0x40E7CEF),
     # The whole loop.
     "pak_index": covering(0x4182167, 0x4182167, 0x4182193),
-    # Up to the flag for the spinner.
-    # The loop over the fades of all players: its start, and where it goes on to the next one.
-    "fade.start": covering(0x12B5BB0, 0x12B5BB0, 0x12B5BCF),
-    "fade.next": covering(0x12B5DEA, 0x12B5DEA, 0x12B5DFB),
-    # The check for loaders that still work: from the one for models to the counter of terrain.
-    "fade.common": covering(0x12B5BFD, 0x12B5BFD, 0x12B5C35),
-    "fade.player": covering(0x12B5D5B, 0x12B5D5B, 0x12B5D93),
     "worker_spin": covering(0x417679F, 0x417679F, 0x41767AC),
     "tables.textures": 0xEFF5DE,
     "tables.names": 0xEF0556,

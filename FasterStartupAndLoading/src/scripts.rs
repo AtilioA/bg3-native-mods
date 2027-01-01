@@ -8,7 +8,7 @@ use std::{
 use crate::{
     Game,
     patch::{self, Splice},
-    state::{client_state, fast_travel_waiting, server_works},
+    state::{client_state, server_works},
 };
 
 /// `mov [rsp+10h], rsi`, first instruction of garbage collection (`void (State*, u8 what, i32 steps)`).
@@ -67,7 +67,7 @@ pub(crate) unsafe fn install(game: &Game) -> Result<(), patch::Error> {
 }
 
 extern "system" fn too_early(state: usize, what: u8) -> bool {
-    if what != STEPS || !(server_works(client_state()) || fast_travel_waiting()) {
+    if what != STEPS || !server_works(client_state()) {
         return false;
     }
     let mut collected = COLLECTED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -119,7 +119,7 @@ pub(crate) unsafe fn install_later(game: &Game) -> Result<(), patch::Error> {
 /// # Safety
 /// `state` must be a Lua state of the game, on the thread that uses it.
 unsafe extern "system" fn later(state: usize) -> bool {
-    if !(server_works(client_state()) || fast_travel_waiting()) {
+    if !server_works(client_state()) {
         return false;
     }
     // SAFETY: the state is valid and only this thread uses it (caller).
@@ -170,7 +170,7 @@ mod tests {
 
     #[test]
     fn garbage_waits_only_during_a_load() {
-        use crate::state::{RUNNING, in_state, travel_pending};
+        use crate::state::{RUNNING, in_state};
 
         let level = 12;
         let mut shared = Shared {
@@ -183,10 +183,6 @@ mod tests {
         let step = || unsafe { later(state.as_ptr() as usize) };
         assert!(!in_state(RUNNING, step));
         assert!(in_state(level, step));
-        assert!(in_state(RUNNING, || {
-            travel_pending(true);
-            step()
-        }));
 
         let collect = |what| too_early(77, what);
         assert!(!in_state(RUNNING, || collect(STEPS) || collect(STEPS)));
