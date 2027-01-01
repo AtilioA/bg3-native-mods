@@ -70,6 +70,16 @@ fn add(a: u32, b: u32) -> Result<u32> {
     a.checked_add(b).ok_or(DAMAGED)
 }
 
+/// The game reads the bytes of a PAK as they are. So a compressed file starts as Zlib, Zstandard or LZ4 data does.
+/// LZ4 keeps the first bytes, after one that counts them.
+fn compressed(header: &[u8]) -> bool {
+    header.starts_with(&[0x78])
+        || header.starts_with(&[0x28, 0xb5, 0x2f, 0xfd])
+        || header
+            .get(1..)
+            .is_some_and(|rest| rest.starts_with(&MAGIC.to_le_bytes()))
+}
+
 /// A node of the file's description: a tag, a type and a value.
 struct Node<'a> {
     tag: [u8; 4],
@@ -197,6 +207,9 @@ impl Source {
     pub fn read(folder: &str, mut read: impl FnMut(u64, usize) -> Option<Vec<u8>>) -> Result<Self> {
         let header = read(0, HEADER).ok_or("cannot read it")?;
         let field = |at| u32_at(&header, at).ok_or(DAMAGED);
+        if compressed(&header) {
+            return Err("it is compressed in its PAK, ask the author to pack it without compression");
+        }
         if field(0)? != MAGIC || field(4)? != VERSION {
             return Err("unknown format");
         }
@@ -740,6 +753,15 @@ mod tests {
             }
         }
         assert!(full > 10, "only {full} groups were exactly full");
+    }
+
+    #[test]
+    fn a_file_compressed_in_its_pak_is_named() {
+        // The start of a real mod's file, compressed with LZ4.
+        let mut file = vec![0x62, 0x47, 0x52, 0x50, 0x47, 5, 0, 1, 0, 0xf2, 6];
+        file.resize(HEADER, 0);
+        let error = open("", &file).err().unwrap();
+        assert!(error.contains("compressed"), "{error}");
     }
 
     #[test]

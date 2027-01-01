@@ -109,7 +109,9 @@ fn open(game: &Functions, manager: usize, path: &str) -> bool {
         unsafe { (game.open)(manager, LAYERS, &path, CHUNKED) }
     });
     if slot == NO_SLOT {
-        log::line(format_args!("failed to open VT file: damaged or unreadable, or the game already uses all 64 VT slots: {path}"));
+        log::line(format_args!(
+            "failed to open VT file: damaged or unreadable, or the game already uses all 64 VT slots: {path}"
+        ));
     }
     slot != NO_SLOT
 }
