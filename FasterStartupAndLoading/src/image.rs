@@ -43,8 +43,8 @@ unsafe fn version(base: usize) -> Option<[u16; 4]> {
     Some([word(10)?, word(8)?, word(14)?, word(12)?])
 }
 
-/// With more names missing than this, nothing is changed.
-const MOST_MISSING: usize = 25;
+/// The oldest tested Patch 8 build misses 9 targets. Patch 7 misses at least 22.
+const MOST_MISSING: usize = 19;
 
 /// `mov eax, 6; cmp ebx, eax; cmovg ebx, eax`
 const WORKER_LIMIT_CODE: [u8; 10] = [0xb8, 6, 0, 0, 0, 0x3b, 0xd8, 0x0f, 0x4f, 0xd8];
