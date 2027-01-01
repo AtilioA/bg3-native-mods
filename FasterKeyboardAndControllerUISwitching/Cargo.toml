@@ -24,7 +24,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 # Reloads in the running game, tracing and diagnostics. Never ship this feature in player releases.
-debug-tools = ["windows-sys/Win32_Security", "windows-sys/Win32_System_Kernel"]
+debug-tools = ["windows-sys/Win32_Security", "windows-sys/Win32_System_Kernel", "windows-sys/Win32_UI_WindowsAndMessaging"]
 
 [dependencies]
 mod_core = { path = "core" }

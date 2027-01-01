@@ -79,7 +79,7 @@ mod live {
     };
 
     use windows_sys::Win32::{
-        Foundation::{CloseHandle, HANDLE},
+        Foundation::{CloseHandle, HANDLE, HWND},
         System::{
             Diagnostics::Debug::{CONTEXT, CONTEXT_CONTROL_AMD64, FlushInstructionCache, GetThreadContext},
             LibraryLoader::{GetProcAddress, LoadLibraryW},
@@ -92,6 +92,7 @@ mod live {
                 SuspendThread, WaitForSingleObject,
             },
         },
+        UI::WindowsAndMessaging::{KillTimer, SetTimer},
     };
 
     use crate::log;
@@ -111,6 +112,8 @@ mod live {
     /// The edits of this copy are undone, so its code must not write any more.
     static UNDONE: AtomicBool = AtomicBool::new(false);
     static RETIRED: AtomicBool = AtomicBool::new(false);
+    /// The mod folder and this DLL, until the watcher starts.
+    static WAITING: Mutex<Option<(PathBuf, PathBuf)>> = Mutex::new(None);
 
     struct Edit {
         at: usize,
@@ -226,8 +229,30 @@ mod live {
             }
         }
         let _ = fs::create_dir_all(&hot);
-        log::line(format_args!("debug-tools enabled: reloads from {}", hot.display()));
-        watch(folder.to_owned(), dll.to_owned(), 0);
+        watch_later(folder.to_owned(), dll.to_owned());
+    }
+
+    /// Starts the watcher when the game handles window messages on this thread. A thread that starts during `Init`
+    /// would run game code that the game has not set up yet.
+    fn watch_later(folder: PathBuf, dll: PathBuf) {
+        *WAITING.lock().unwrap_or_else(PoisonError::into_inner) = Some((folder, dll));
+        // SAFETY: a timer without a window belongs to this thread, and `on_timer` has the right signature.
+        if unsafe { SetTimer(ptr::null_mut(), 0, 0, Some(on_timer)) } == 0 {
+            log::line(format_args!("debug-tools: no timer, so this session cannot reload"));
+        }
+    }
+
+    unsafe extern "system" fn on_timer(_: HWND, _: u32, timer: usize, _: u32) {
+        // SAFETY: the timer of this thread that called.
+        unsafe { KillTimer(ptr::null_mut(), timer) };
+        let waiting = WAITING.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some((folder, dll)) = waiting {
+            log::line(format_args!(
+                "debug-tools enabled: reloads from {}",
+                folder.join(HOT_FOLDER).display()
+            ));
+            watch(folder, dll, 0);
+        }
     }
 
     fn watch(folder: PathBuf, dll: PathBuf, generation: u32) {
@@ -694,6 +719,22 @@ mod live {
             journal.keep = true;
             journal.add(100, &[1, 2], &[1, 2]);
             assert_eq!(journal.edits.len(), 1);
+        }
+
+        #[test]
+        fn watcher_starts_with_the_first_window_message() {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG};
+
+            let waits = || WAITING.lock().unwrap().is_some();
+            watch_later(std::env::temp_dir(), PathBuf::new());
+            assert!(waits());
+            let mut message = MSG::default();
+            // SAFETY: the message loop of a game, on the thread of the timer.
+            unsafe {
+                GetMessageW(&raw mut message, ptr::null_mut(), 0, 0);
+                DispatchMessageW(&raw const message);
+            }
+            assert!(!waits());
         }
 
         #[test]

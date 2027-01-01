@@ -128,6 +128,12 @@ def dll_errors(folder: Path, keep: dict[str, str]) -> list[str]:
                 f"{name}: starts a thread. Return from its loop when `hot::retired()` is true. Only a "
                 f"thread that ends by itself or belongs to a `restart_only` group may skip that. {LAST_RESORT.format('hot')}"
             )
+        for installer in re.findall(r"\bfn\s+(install\w*)\s*[(<]", text):
+            if re.search(r"thread::(?:spawn|Builder)|CreateThread\(", function_body(text, installer) or ""):
+                errors.append(
+                    f"{name}: `{installer}` starts a thread. It runs from `Init`, before the game has set itself up, and Windows "
+                    "runs game code in every new thread. Start the thread in the first hook that needs it."
+                )
         if found := unexplained(path, SHARED, "loom"):
             errors.append(
                 f"{name}: `{found[1:-1]}` coordinates threads where Loom cannot test it. Move the state and its operations "
