@@ -98,16 +98,16 @@ To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.tom
 Requires Rust with the MSVC toolchain (`rust-toolchain.toml` selects the version) and Python 3.11+ for the structure check.
 
 ```powershell
-.\build.ps1            # checks, tests, and builds
-.\build.ps1 -Install   # also copies the DLL to the game (close it first)
-.\release.ps1          # packages the reproducible player zip in dist\
-.\verify.ps1           # optional: Loom, Miri and Kani (Kani needs WSL)
+.\tools\build.ps1            # checks, tests, and builds
+.\tools\build.ps1 -Install   # also copies the DLL to the game (close it first)
+.\tools\release.ps1          # packages the reproducible player zip in dist\
+.\tools\verify.ps1           # optional: Loom, Miri and Kani (Kani needs WSL)
 ```
 
 To try a change without restarting the game:
 
 1. Close the game. Copy `dist\FasterStartupAndLoading_debug.dll` to `bin\NativeMods\FasterStartupAndLoading.dll`, then start the game.
-2. Edit the code and run `.\reload.ps1`. It builds the change, replaces the running copy, and lists the groups that need a restart. Saving `FasterStartupAndLoading.toml` also reloads.
+2. Edit the code and run `.\tools\reload.ps1`. It builds the change, replaces the running copy, and lists the groups that need a restart. Saving `FasterStartupAndLoading.toml` also reloads.
 
 Do not play with the debug DLL. Put the normal one back afterwards.
 

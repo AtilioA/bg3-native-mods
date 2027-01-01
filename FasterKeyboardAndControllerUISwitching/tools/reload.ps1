@@ -3,7 +3,7 @@ param(
     # Folder that holds the debug DLL which the game loaded
     [Parameter(Mandatory)][string]$ModFolder,
     # Folder of the workspace's Cargo.toml
-    [string]$Crate = $PSScriptRoot
+    [string]$Crate = (Split-Path $PSScriptRoot)
 )
 
 $ErrorActionPreference = 'Stop'

@@ -4,7 +4,7 @@ Native BG3 patch. Loose `Data\Mods\<X>` files override a pak that contains the s
 
 ## Install
 
-1. Run `build.bat` in an x64 Native Tools Command Prompt for Visual Studio.
+1. Run `tools\build.bat` in an x64 Native Tools Command Prompt for Visual Studio.
 2. Use a native mod loader that calls `Init()`, such as [Ch4nKyy's Mod Loader](https://github.com/Ch4nKyy/Ch4nKyys_Mod_Loader). Remove any old `bin\LooseOverPak.asi`.
 3. Copy `LooseOverPak.dll` to `<BG3>\bin\NativeMods`.
 4. Check `bin\NativeMods\LooseOverPak.log`: `patched at exe+0x...`. Any other text means the patch was not applied.

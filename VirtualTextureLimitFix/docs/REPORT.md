@@ -82,7 +82,7 @@ The unmodified game avoids this because it opens all files before textures strea
 | Merge of 73 `.gts` files from installed mods | 13 files. Every tile, texture and codec is the same as in the originals |
 | The same files, with a separate reader in Python | 866 textures, 259,800 random points, all equal |
 | Hooks with stand-ins for the game, also with all slots in use | Pass |
-| Miri on the hooks, the signature search and the patch code (`verify.ps1`) | No memory error |
+| Miri on the hooks, the signature search and the patch code (`tools\verify.ps1`) | No memory error |
 | Kani on the address arithmetic of the signature search and the patch code | Proved |
 | Signatures and patches on private copies of `bg3_dx11.exe` and `bg3.exe` | Pass |
 | Damaged files: 89 cases and 600,000 random changes | No crash and no hang. Two mistakes in the merge were found and fixed: a texture position outside its file, and names that differ only in the case of letters such as É and é |
@@ -141,6 +141,6 @@ In the running game, with the DLL loaded by a debugger:
 ## Repeat the test
 
 1. Set `GTS_FILES` to a folder with `.gts` files and run `cargo test --release -p mod_core real_files -- --ignored --nocapture`.
-2. `.\build.ps1 -GameExe <bg3_dx11.exe> -RequireExe`, then `game_builds.py check bg3 VirtualTextureLimitFix` of the Rust skill. Neither starts the game.
+2. `.\tools\build.ps1 -GameExe <bg3_dx11.exe> -RequireExe`, then `game_builds.py check bg3 VirtualTextureLimitFix` of the Rust skill. Neither starts the game.
 3. Copy `dist\VirtualTextureLimitFix.dll` and the `.ini` to `bin\NativeMods` and start the game.
 4. Read `VirtualTextureLimitFix.log`. The number of slots is the integer at `+0xE4` of the manager. The manager is at `+0xA8` of the resource manager, whose pointer is at `0x6048958` (Vulkan `0x62d20b0`).

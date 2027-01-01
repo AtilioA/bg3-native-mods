@@ -7,13 +7,14 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
 
 function Invoke-Cargo {
     cargo @args
     if ($LASTEXITCODE -ne 0) { throw "cargo $args failed ($LASTEXITCODE)" }
 }
 
-Push-Location $PSScriptRoot
+Push-Location $root
 try {
     python -B tools\check_architecture.py
     if ($LASTEXITCODE -ne 0) { throw 'Architecture check failed' }
@@ -42,7 +43,7 @@ try {
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$HOME\.cargo" }
     $flags = @(
         "--remap-path-prefix=$cargoHome=cargo",
-        "--remap-path-prefix=$PSScriptRoot=src",
+        "--remap-path-prefix=$root=src",
         "-C",
         "link-arg=/Brepro"
     )
@@ -61,7 +62,7 @@ try {
         if ($bytes.Contains($text)) { throw "The player DLL contains debug-tools: $text" }
     }
     Copy-Item $player dist\
-    Write-Output "Built $PSScriptRoot\dist\FasterStartupAndLoading.dll and FasterStartupAndLoading_debug.dll"
+    Write-Output "Built $root\dist\FasterStartupAndLoading.dll and FasterStartupAndLoading_debug.dll"
     if ($Install) {
         foreach ($old in @(
             "$GameBin\NativeMods\LoadSpeedup.dll",

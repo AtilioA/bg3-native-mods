@@ -56,9 +56,9 @@ and one line per switch, with `reused` once both interfaces have been used. `dro
 Requires Rust with the MSVC toolchain and Python 3.11+. `rustup` installs the version in `rust-toolchain.toml`.
 
 ```powershell
-.\build.ps1            # checks and builds the player DLL and a debug DLL
-.\build.ps1 -Install   # also copies the DLL to the game (close it first)
-.\release.ps1          # packages user release and source zips in dist\; needs the game
+.\tools\build.ps1            # checks and builds the player DLL and a debug DLL
+.\tools\build.ps1 -Install   # also copies the DLL to the game (close it first)
+.\tools\release.ps1          # packages the player zip in dist\; needs the game
 ```
 
 ## License

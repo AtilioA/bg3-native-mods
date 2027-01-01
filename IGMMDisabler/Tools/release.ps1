@@ -7,7 +7,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$root = $PSScriptRoot
+$root = Split-Path $PSScriptRoot
 $dist = Join-Path $root 'dist'
 
 if (-not $NoBuild) {

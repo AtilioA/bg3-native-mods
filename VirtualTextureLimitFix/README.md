@@ -19,4 +19,4 @@ To uninstall, remove `VirtualTextureLimitFix.dll`, `VirtualTextureLimitFix.ini` 
 
 ## Build
 
-Use Rust and Python 3.11+ with `pefile` and `capstone`. Run `.\build.ps1 -GameExe <bg3_dx11.exe> -RequireExe`, or `.\release.ps1 -GameExe <bg3_dx11.exe>` for the ZIP. Neither starts the game. The repository's `TESTED_BUILDS.md` lists the game builds that pass the offline test.
+Use Rust and Python 3.11+ with `pefile` and `capstone`. Run `.\tools\build.ps1 -GameExe <bg3_dx11.exe> -RequireExe`, or `.\tools\release.ps1 -GameExe <bg3_dx11.exe>` for the ZIP. Neither starts the game. The repository's `TESTED_BUILDS.md` lists the game builds that pass the offline test.

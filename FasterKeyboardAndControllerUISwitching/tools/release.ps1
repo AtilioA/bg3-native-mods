@@ -1,7 +1,8 @@
 # Builds and packages a reproducible zip in dist\:
-#   FasterStartupAndLoading-<version>.zip  (user release for Native Mod Loader, no source code)
+#   FasterKeyboardAndControllerUISwitching-<version>.zip  (user release for Native Mod Loader, no source code)
 $ErrorActionPreference = 'Stop'
-& "$PSScriptRoot\build.ps1"
+$root = Split-Path $PSScriptRoot
+& "$PSScriptRoot\build.ps1" -RequireExe
 
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -48,55 +49,24 @@ function Write-CleanReadme {
     [System.IO.File]::WriteAllText($To, ($lines -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
 }
 
-function Write-ThirdPartyLicenses {
-    param([string]$To)
-    Push-Location $PSScriptRoot
-    try {
-        $meta = cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc | ConvertFrom-Json
-        if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed ($LASTEXITCODE)" }
-    }
-    finally { Pop-Location }
+$version = (Select-String "$root\Cargo.toml" -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+$dist = "$root\dist"
 
-    $out = [System.Collections.Generic.List[string]]::new()
-    $packages = $meta.packages | Where-Object { $_.source } | Sort-Object name, version
-    foreach ($pkg in $packages) {
-        $folder = Split-Path $pkg.manifest_path
-        $licenseFiles = Get-ChildItem $folder -File |
-            Where-Object { $_.Name -match '^(LICENSE|COPYING|NOTICE)([-_.].*)?$' } |
-            Sort-Object Name
-        $out.Add("===== $($pkg.name) $($pkg.version) ($($pkg.license)) =====")
-        foreach ($lf in $licenseFiles) {
-            if ($licenseFiles.Count -gt 1) {
-                $out.Add("--- $($lf.Name) ---")
-            }
-            $text = [System.IO.File]::ReadAllText($lf.FullName).Replace("`r`n", "`n").TrimEnd()
-            $out.Add($text)
-        }
-        $out.Add('')
-    }
-    [System.IO.File]::WriteAllText($To, ($out -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
-}
-
-$version = (Select-String "$PSScriptRoot\Cargo.toml" -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-$dist = "$PSScriptRoot\dist"
-
-# --- 1. User release archive (DLL + config + README/LICENSE/THIRD-PARTY-LICENSES, no source) ---
+# --- 1. User release archive (DLL + optional prefilled config + README/LICENSE, no source) ---
 $stage = "$dist\stage-user"
 $mods = "$stage\bin\NativeMods"
-$texts = "$mods\FasterStartupAndLoading"
+$texts = "$mods\FasterKeyboardAndControllerUISwitching"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item $texts -ItemType Directory -Force | Out-Null
-Copy-Item "$dist\FasterStartupAndLoading.dll" $mods
-$defaultConfig = "$PSScriptRoot\FasterStartupAndLoading.toml"
+Copy-Item "$dist\FasterKeyboardAndControllerUISwitching.dll" $mods
+$defaultConfig = "$root\FasterKeyboardAndControllerUISwitching.toml"
 if (Test-Path $defaultConfig) {
     Copy-Item $defaultConfig $mods
 }
-Copy-Item "$PSScriptRoot\LICENSE" $texts
-Write-CleanReadme "$PSScriptRoot\README.md" "$texts\README.md"
-Write-ThirdPartyLicenses "$texts\THIRD-PARTY-LICENSES.txt"
-$userZip = "$dist\FasterStartupAndLoading-$version.zip"
+Copy-Item "$root\LICENSE" $texts
+Write-CleanReadme "$root\README.md" "$texts\README.md"
+$userZip = "$dist\FasterKeyboardAndControllerUISwitching-$version.zip"
 Write-ReproducibleZip -SourceDir $stage -DestinationZip $userZip
 Remove-Item $stage -Recurse -Force
 
-Get-FileHash "$dist\FasterStartupAndLoading.dll" | Select-Object Algorithm, Hash
 Get-Item $userZip | Select-Object Name, Length

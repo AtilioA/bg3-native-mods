@@ -5,6 +5,7 @@ param(
     [string]$WslDistro
 )
 $ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
 
 # Fails when a filter matches nothing. The tools themselves report that as a success.
 function Assert-Ran([string]$Name, [string[]]$Report, [string]$Pattern) {
@@ -13,7 +14,7 @@ function Assert-Ran([string]$Name, [string[]]$Report, [string]$Pattern) {
 }
 
 $oldTemp, $oldTmp, $oldFlags = $env:TEMP, $env:TMP, $env:MIRIFLAGS
-Push-Location $PSScriptRoot
+Push-Location $root
 try {
     # Only for mods with state that threads share, see the template's README.
     if ($Tool -eq 'Loom' -or ($Tool -eq 'All' -and (Test-Path verification/loom))) {

@@ -27,7 +27,7 @@ Call sites are patched, not function entries (`src/patch.rs`). Before writing an
 ## Change hooks while the game runs
 
 1. Close the game and copy `dist\FasterKeyboardAndControllerUISwitching_debug.dll` over the DLL in `bin\NativeMods`, with the name of the player DLL. Do not use it for normal play.
-2. Start the game, change the code, and run `.\reload.ps1 -ModFolder <game>\bin\NativeMods`. It prints `ok`, or why the old hooks stay. Saving the `.toml` file also reloads.
+2. Start the game, change the code, and run `.\tools\reload.ps1 -ModFolder <game>\bin\NativeMods`. It prints `ok`, or why the old hooks stay. Saving the `.toml` file also reloads.
 
 All hooks form one group, because they share state. A reload replaces them all:
 
@@ -38,9 +38,9 @@ All hooks form one group, because they share state. A reload replaces them all:
 
 ## Checks
 
-`.\build.ps1` runs the structure check, Clippy and the tests, with and without `debug-tools`, and installs the mod into mapped copies of both executables. With `debug-tools`, that test also undoes all patches and compares every byte.
+`.\tools\build.ps1` runs the structure check, Clippy and the tests, with and without `debug-tools`, and installs the mod into mapped copies of both executables. With `debug-tools`, that test also undoes all patches and compares every byte.
 
-`.\verify.ps1` runs the optional tools. `-Tool` selects one:
+`.\tools\verify.ps1` runs the optional tools. `-Tool` selects one:
 
 | Tool | What it covers |
 |---|---|
@@ -64,7 +64,7 @@ The GOG executables of the same game version have another link time and size, an
 
 The same patterns find the code in 4.71.51.330 and later. Where an older version has different code around a target, `tools/addresses.py` gives its address there under `older`. In 4.69.95.620 and older, `GameUI` fields have other offsets and styles load in another order, so the mod does nothing.
 
-`python tools/patterns.py` writes the patterns from `tools/addresses.py` and both Steam executables. `.\build.ps1 -RequireExe` checks that they give the listed addresses.
+`python tools/patterns.py` writes the patterns from `tools/addresses.py` and both Steam executables. `.\tools\build.ps1 -RequireExe` checks that they give the listed addresses.
 
 ## Supporting a new game version
 
@@ -72,7 +72,7 @@ The same patterns find the code in 4.71.51.330 and later. Where an older version
 2. Compare the instructions of the rebuild and update functions with the old version to confirm the `GameUI` offsets.
 3. Add a `Build` to `BUILDS` in `src/game.rs`.
 4. Update `tools/addresses.py` and run `python tools/patterns.py`.
-5. `.\build.ps1 -RequireExe` checks the tables against the installed game and installs the mod into a mapped, not running, copy.
+5. `.\tools\build.ps1 -RequireExe` checks the tables against the installed game and installs the mod into a mapped, not running, copy.
 6. To run the optional in-game tests, add the directory containing the `bg3-agent-play` helper `game.py` to `PYTHONPATH`. This helper is not bundled. Run `python tools/session.py SAVE_FOLDER 24 out/shot`, then `python tools/stress.py PID SAVE_FOLDER out/stress` with a few seeds.
 
 ## Where the first switch spends its time

@@ -1,6 +1,6 @@
 # Faster Startup and Loading: concurrency checks
 
-Run `.\verify.ps1 -Tool Loom` or `-Tool Tla` from the mod's folder. TLA+ needs Java 11 or newer. The first run
+Run `.\tools\verify.ps1 -Tool Loom` or `-Tool Tla` from the mod's folder. TLA+ needs Java 11 or newer. The first run
 downloads the official TLA+ tools 1.8.0 and checks their SHA-256. For offline use, set `TLA2TOOLS_JAR`.
 
 - [loom](loom) runs `core/src/shared.rs` itself.

@@ -22,10 +22,10 @@ The mod checks the first 16 bytes of the subscription handler at an offset from 
 Requires CMake 3.21+ and Visual Studio 2022 (x64 toolchain). If CMake finds the configured game directory, the build also copies the DLL to `bin\NativeMods`.
 
 ```powershell
-.\build.ps1
+.\Tools\build.ps1
 ```
 
-`release.ps1` builds Release and packages binary and source zips into `dist\`.
+`Tools\release.ps1` builds Release and packages the mod's zip into `dist\`.
 
 ## License
 

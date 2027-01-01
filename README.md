@@ -17,7 +17,7 @@ For example, to build Faster Startup and Loading without installing it:
 
 ```powershell
 cd FasterStartupAndLoading
-.\build.ps1
+.\tools\build.ps1
 ```
 
 ## Profiling tools

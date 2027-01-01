@@ -6,6 +6,7 @@ param(
     [string]$WslDistro
 )
 $ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
 
 # Fails when a filter matches nothing. The tools themselves report that as a success.
 function Assert-Ran([string]$Name, [string[]]$Report, [string]$Pattern) {
@@ -15,7 +16,7 @@ function Assert-Ran([string]$Name, [string[]]$Report, [string]$Pattern) {
 
 $passed = '^test result: ok\. [1-9]\d* passed; 0 failed;'
 $oldTemp, $oldTmp, $oldFlags = $env:TEMP, $env:TMP, $env:MIRIFLAGS
-Push-Location $PSScriptRoot
+Push-Location $root
 try {
     if ($Tool -in 'All', 'Loom') {
         cargo test --release --locked --manifest-path verification\loom\Cargo.toml --target-dir target\loom |

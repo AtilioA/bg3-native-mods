@@ -5,6 +5,7 @@ param(
     [string]$WslDistro = 'ER-Kani'
 )
 $ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
 
 # Fails when a filter matches nothing. The tools themselves report that as a success.
 function Assert-Ran([string]$Name, [string[]]$Report, [string]$Pattern) {
@@ -18,7 +19,7 @@ function Invoke-RustTest {
 }
 
 $oldTemp, $oldTmp, $oldFlags = $env:TEMP, $env:TMP, $env:MIRIFLAGS
-Push-Location $PSScriptRoot
+Push-Location $root
 try {
     if ($Tool -in 'All', 'Loom') {
         Invoke-RustTest test --locked --release --manifest-path verification/loom/Cargo.toml

@@ -6,6 +6,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
 
 function Invoke-Cargo {
     cargo @args
@@ -21,7 +22,7 @@ elseif ($RequireExe) {
 }
 
 $previousExe = $env:GAME_EXE
-Push-Location $PSScriptRoot
+Push-Location $root
 try {
     $metadata = Invoke-Cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
     $package = @($metadata.packages | Where-Object { $_.targets.kind -contains 'cdylib' })
@@ -67,7 +68,7 @@ try {
     $flags = @(
         "-Ctarget-feature=+crt-static",
         "--remap-path-prefix=$cargoHome=cargo",
-        "--remap-path-prefix=$PSScriptRoot=src",
+        "--remap-path-prefix=$root=src",
         "-C",
         "link-arg=/Brepro"
     )

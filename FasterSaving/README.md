@@ -16,6 +16,6 @@ files to uninstall.
 - **Smaller saves:** `repack = true` by default recompresses a finished save in the background.
   This uses extra CPU and memory. A new save cancels that work.
 
-Run `./release.ps1 -GameExe <path to bg3_dx11.exe>` for the offline checks and packages.
+Run `./tools/release.ps1 -GameExe <path to bg3_dx11.exe>` for the offline checks and packages.
 They also test the `bg3.exe` next to it.
 They do not test a real save.

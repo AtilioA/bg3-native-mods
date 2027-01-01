@@ -3,7 +3,7 @@ param(
     # Folder that holds the debug DLL which the game loaded
     [string]$ModFolder = 'C:\Program Files (x86)\Steam\steamapps\common\Baldurs Gate 3\bin\NativeMods',
     # Folder of the workspace's Cargo.toml
-    [string]$Crate = $PSScriptRoot
+    [string]$Crate = (Split-Path $PSScriptRoot)
 )
 
 $ErrorActionPreference = 'Stop'

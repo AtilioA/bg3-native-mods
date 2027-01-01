@@ -8,6 +8,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot
 $name = 'FasterKeyboardAndControllerUISwitching'
 
 function Invoke-Cargo {
@@ -24,7 +25,7 @@ function Assert-Markers([string]$Dll, [bool]$Expected) {
 }
 
 $previousBin, $previousExe = $env:BG3_BIN, $env:GAME_EXE
-Push-Location $PSScriptRoot
+Push-Location $root
 try {
     python -B tools\check_architecture.py
     if ($LASTEXITCODE -ne 0) { throw 'Architecture check failed' }
@@ -54,7 +55,7 @@ try {
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$HOME\.cargo" }
     $flags = @(
         "--remap-path-prefix=$cargoHome=cargo",
-        "--remap-path-prefix=$PSScriptRoot=src",
+        "--remap-path-prefix=$root=src",
         "-C",
         "link-arg=/Brepro"
     )
@@ -69,7 +70,7 @@ try {
     New-Item dist -ItemType Directory -Force | Out-Null
     Copy-Item "$output\diagnostic\$name.dll" "dist\${name}_debug.dll"
     Copy-Item "$output\release\$name.dll" dist\
-    Write-Output "Built $PSScriptRoot\dist\$name.dll and ${name}_debug.dll"
+    Write-Output "Built $root\dist\$name.dll and ${name}_debug.dll"
     if ($Install) {
         if (Test-Path "$GameBin\NativeMods\UISwitchCache.dll") {
             throw "Remove $GameBin\NativeMods\UISwitchCache.dll first, or the mod can load twice"
