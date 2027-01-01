@@ -74,7 +74,7 @@ Version 0.1.0, commit c0aa8ac, 2026-12-31
 
 ## FasterStartupAndLoading
 
-Version 0.3.0, commit c0aa8ac, 2026-12-31
+Version 0.4.0, commit 989adad, 2027-01-01
 
 | Executable | Version (link time) | Build | Result |
 |---|---|---|---|
@@ -90,12 +90,12 @@ Version 0.3.0, commit c0aa8ac, 2026-12-31
 | bg3.exe | 4.71.51.330 (69825ae0) | 91949249316035077 | experimental, changed: honour mods, honour.load |
 | bg3_dx11.exe | 4.69.95.620 (690e51dc) | 6601274880950691662 | experimental, changed: honour mods, honour.load |
 | bg3.exe | 4.69.95.620 (690e4946) | 6601274880950691662 | experimental, changed: honour mods, honour.load |
-| bg3_dx11.exe | 4.69.46.847 (68dc0d36) | 779008707202616773 | experimental, changed: fade.common, fade.next, fade.player, fade.start, honour.load, module.bank_job, module.check, module.localization, module.sound, module.sound_end, streaming.prepare_running, partly off: module_overlap, honour_module |
-| bg3.exe | 4.69.46.847 (68dc0857) | 779008707202616773 | experimental, changed: fade.common, fade.next, fade.player, fade.start, honour.load, module.bank_job, module.check, module.localization, module.sound, module.sound_end, streaming.prepare_running, partly off: module_overlap, honour_module |
-| bg3_dx11.exe | 4.69.31.813 (68c81adc) | 2099246173540327490 | experimental, changed: fade.common, fade.next, fade.player, fade.start, honour.load, module.bank_job, module.check, module.localization, module.sound, module.sound_end, streaming.prepare_running, partly off: module_overlap, honour_module |
-| bg3.exe | 4.69.31.813 (68c8189e) | 2099246173540327490 | experimental, changed: fade.common, fade.next, fade.player, fade.start, honour.load, module.bank_job, module.check, module.localization, module.sound, module.sound_end, streaming.prepare_running, partly off: module_overlap, honour_module |
-| bg3_dx11.exe | 4.68.97.358 (68882501) | 2303718716416098654 | experimental, changed: fade.common, fade.next, fade.player, fade.start, honour.load, module.bank_job, module.check, module.localization, module.sound, module.sound_end, streaming.prepare_running, partly off: dlss_settings, module_overlap, honour_module |
-| bg3.exe | 4.68.97.358 (6888942d) | 2303718716416098654 | experimental, changed: fade.common, fade.next, fade.player, fade.start, honour.load, module.bank_job, module.check, module.localization, module.sound, module.sound_end, nvidia, streaming.prepare_running, partly off: module_overlap, honour_module |
+| bg3_dx11.exe | 4.69.46.847 (68dc0d36) | 779008707202616773 | experimental, changed: honour.load, module.bank_job, module.check, module.localization, module.sound, module.sound_end, streaming.prepare_running, partly off: module_overlap, honour_module |
+| bg3.exe | 4.69.46.847 (68dc0857) | 779008707202616773 | experimental, changed: honour.load, module.bank_job, module.check, module.localization, module.sound, module.sound_end, streaming.prepare_running, partly off: module_overlap, honour_module |
+| bg3_dx11.exe | 4.69.31.813 (68c81adc) | 2099246173540327490 | experimental, changed: honour.load, module.bank_job, module.check, module.localization, module.sound, module.sound_end, streaming.prepare_running, partly off: module_overlap, honour_module |
+| bg3.exe | 4.69.31.813 (68c8189e) | 2099246173540327490 | experimental, changed: honour.load, module.bank_job, module.check, module.localization, module.sound, module.sound_end, streaming.prepare_running, partly off: module_overlap, honour_module |
+| bg3_dx11.exe | 4.68.97.358 (68882501) | 2303718716416098654 | experimental, changed: honour.load, module.bank_job, module.check, module.localization, module.sound, module.sound_end, streaming.prepare_running, partly off: dlss_settings, module_overlap, honour_module |
+| bg3.exe | 4.68.97.358 (6888942d) | 2303718716416098654 | experimental, changed: honour.load, module.bank_job, module.check, module.localization, module.sound, module.sound_end, nvidia, streaming.prepare_running, partly off: module_overlap, honour_module |
 | bg3_dx11.exe | 4.60.72.89 (670d2d6f) | release_patch_7_hf3 | off |
 | bg3.exe | 4.60.72.89 (670d2d5a) | release_patch_7_hf3 | off |
 | bg3_dx11.exe | 4.50.22.896 (66128a14) | release_patch6_hf9 | off |
