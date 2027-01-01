@@ -180,6 +180,48 @@ pub(crate) fn with<T>(
     Some(result)
 }
 
+/// An open game file that reads byte ranges until it is dropped.
+pub(crate) struct FileHandle {
+    handle: Handle,
+}
+
+impl FileHandle {
+    /// Opens a file of the game, including a file inside a `.pak`.
+    pub(crate) fn open(path: &str) -> Option<Self> {
+        let game = SYSTEM.get()?;
+        let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
+        let mut handle = ptr::null();
+        // SAFETY: the game's function with its own object.
+        if !unsafe { (game.open)(game.object, wide.as_ptr(), &raw mut handle) } {
+            return None;
+        }
+        Some(Self { handle })
+    }
+
+    /// Reads `size` bytes at `offset` from this open file.
+    pub(crate) fn read(&mut self, offset: u64, size: usize) -> Option<Vec<u8>> {
+        let game = SYSTEM.get()?;
+        let mut bytes = vec![0_u8; size];
+        let request = Request {
+            handle: self.handle,
+            offset,
+            size: u32::try_from(size).ok()?,
+            target: bytes.as_mut_ptr(),
+        };
+        // SAFETY: the handle is open, and `bytes` has room for `size` bytes. The call returns after the read.
+        (size == 0 || unsafe { (game.read)(game.object, &raw const request) }).then_some(bytes)
+    }
+}
+
+impl Drop for FileHandle {
+    fn drop(&mut self) {
+        if let Some(game) = SYSTEM.get() {
+            // SAFETY: closes the handle once.
+            unsafe { (game.close)(game.object, self.handle) };
+        }
+    }
+}
+
 pub(crate) fn install(game: &Game) -> Result<(), String> {
     let object = game.at("files")?;
     let addresses = [

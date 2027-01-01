@@ -229,11 +229,6 @@ fn source_pages_available(path: &str, source: &gts::Source) -> bool {
     })
 }
 
-fn read_page(root: &str, name: &str, size: usize) -> Option<Vec<u8>> {
-    let full_path = format!("{root}{name}");
-    files::with(&full_path, |read| read(0, size)).flatten()
-}
-
 fn open_2d_bin(
     game: &Functions,
     manager: usize,
@@ -263,13 +258,26 @@ fn open_2d_bin(
         group.push((path, source));
     }
     let (merge_id, name) = next_merged(files);
+    let mut page_handles: HashMap<String, files::FileHandle> = HashMap::new();
     let result = gts::se2d::merge_bin(
         sources,
         &bin.members,
         bin.width,
         bin.height,
         merge_id,
-        |page_name, page_size| read_page(root, page_name, page_size),
+        |page_name, page_index, chunk_index| {
+            if !page_handles.contains_key(page_name) {
+                let full_path = format!("{root}{page_name}");
+                let handle =
+                    files::FileHandle::open(&full_path).ok_or_else(|| format!("missing page file '{page_name}'"))?;
+                page_handles.insert(page_name.to_owned(), handle);
+            }
+            let handle = page_handles
+                .get_mut(page_name)
+                .ok_or("page handle missing after insert")?;
+            let mut read = |offset, size| handle.read(offset, size);
+            gts::se2d::read_gtp_chunk_with(page_index, chunk_index, &mut read)
+        },
     );
     let (opened, generated_tiles) = match result {
         Ok(output) => (
@@ -762,5 +770,10 @@ mod tests {
         let (calls, same) = fake::library_async_original("Async.gtp").unwrap();
         assert_eq!(calls, 1);
         assert!(same);
+        let mut handle = files::FileHandle::open("Async.gtp").unwrap();
+        assert_eq!(handle.read(0, 4).unwrap(), [1, 2, 3, 4]);
+        assert!(handle.read(2, 4).is_none());
+        drop(handle);
+        assert_eq!(fake::open_files(), 0);
     }
 }

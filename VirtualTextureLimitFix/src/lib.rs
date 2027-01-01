@@ -308,6 +308,8 @@ static GLOBAL_ALLOCATOR: alloc_stats::Counting = alloc_stats::Counting;
 mod tests {
     use super::*;
     use std::collections::HashMap;
+    use std::fs::File;
+    use std::io::{Read, Seek, SeekFrom};
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::LibraryLoader::{DONT_RESOLVE_DLL_REFERENCES, LoadLibraryExW};
 
@@ -466,6 +468,8 @@ mod tests {
         let mut gts_bytes = 0_usize;
         let mut page_bytes = 0_usize;
         let mut generated_tiles = 0_usize;
+        let mut chunk_reads = 0_usize;
+        let mut opened_files: HashMap<String, File> = HashMap::new();
         for (bin_index, bin) in bins.iter().enumerate() {
             if bin.members.len() < 2 {
                 continue;
@@ -476,9 +480,22 @@ mod tests {
                 bin.width,
                 bin.height,
                 u64::try_from(bin_index + 1).unwrap(),
-                |name, size| {
-                    let bytes = std::fs::read(page_paths.get(name)?).ok()?;
-                    (bytes.len() == size).then_some(bytes)
+                |name, page, chunk| {
+                    chunk_reads += 1;
+                    if !opened_files.contains_key(name) {
+                        let path = page_paths
+                            .get(name)
+                            .ok_or_else(|| format!("missing page file '{name}'"))?;
+                        opened_files.insert(name.to_owned(), File::open(path).map_err(|error| error.to_string())?);
+                    }
+                    let file = opened_files.get_mut(name).ok_or("missing opened page file")?;
+                    let mut read = |offset: u64, size: usize| -> Option<Vec<u8>> {
+                        file.seek(SeekFrom::Start(offset)).ok()?;
+                        let mut bytes = vec![0_u8; size];
+                        file.read_exact(&mut bytes).ok()?;
+                        Some(bytes)
+                    };
+                    mod_core::gts::se2d::read_gtp_chunk_with(page, chunk, &mut read)
                 },
             ) else {
                 continue;
@@ -515,7 +532,7 @@ mod tests {
         let two_d_ms = started.elapsed().as_secs_f64() * 1000.0;
         let (two_d_peak, two_d_live) = alloc_stats::finish(live);
         println!(
-            "REAL_PROD files={} usable={} baseline_slots={} baseline_ms={baseline_ms:.2} baseline_peak_bytes={baseline_peak} baseline_live_bytes={baseline_live} baseline_gts_bytes={baseline_gts_bytes} 2d_slots={slots} leftover_1d_slots={leftover_slots} 2d_ms={two_d_ms:.2} 2d_peak_bytes={two_d_peak} 2d_live_bytes={two_d_live} 2d_gts_bytes={gts_bytes} 2d_page_bytes={page_bytes} generated_tiles={generated_tiles}",
+            "REAL_PROD files={} usable={} baseline_slots={} baseline_ms={baseline_ms:.2} baseline_peak_bytes={baseline_peak} baseline_live_bytes={baseline_live} baseline_gts_bytes={baseline_gts_bytes} 2d_slots={slots} leftover_1d_slots={leftover_slots} 2d_ms={two_d_ms:.2} 2d_peak_bytes={two_d_peak} 2d_live_bytes={two_d_live} 2d_gts_bytes={gts_bytes} 2d_page_bytes={page_bytes} generated_tiles={generated_tiles} chunk_reads={chunk_reads}",
             available.len(),
             available.iter().filter(|&&usable| usable).count(),
             baseline_slots,
