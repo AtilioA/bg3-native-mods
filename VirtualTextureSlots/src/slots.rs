@@ -305,6 +305,17 @@ mod tests {
         file
     }
 
+    /// The game keeps up to 15 bytes in the string itself, and longer text elsewhere.
+    #[test]
+    fn strings_have_the_layout_of_the_game() {
+        for length in [0, 15, 16, 200] {
+            let text = vec![b'x'; length];
+            let string = GameString::of(&text).unwrap();
+            assert_eq!(string.bytes(), text);
+            assert_eq!(string.capacity > 15, length > 15);
+        }
+    }
+
     /// One test, because the hooks share the list of files.
     #[test]
     fn files_of_mods_share_a_slot() {

@@ -649,8 +649,18 @@ mod tests {
         assert_same(&sources, &merged);
         assert_eq!(merged.width, 32);
         assert!(merged.page_files.starts_with(&utf16("Mod/a.gtp")));
+        assert!(merged.about.starts_with(b"PROJ"));
+        // The thumbnails are gone.
+        assert!(!merged.textures[0].node.windows(16).any(|part| part == [5; 16]));
         // The files are 20 tiles wide. The rest is empty.
         assert!(tile(&merged, 1, 10, 1, 0).is_none());
+    }
+
+    #[test]
+    fn hundreds_of_files_share_a_group() {
+        let files: Vec<_> = (0..200).map(|i| sample(&format!("{i}"), 1, 1, 1)).collect();
+        let sources: Vec<_> = files.iter().map(|file| open("", file).unwrap()).collect();
+        assert_eq!(groups(&sources).len(), 1);
     }
 
     #[test]
@@ -673,10 +683,72 @@ mod tests {
         );
     }
 
+    /// Random valid files, checked against the rules of the game. The seed is fixed, so a failure repeats.
+    #[test]
+    fn random_files_share_a_group_exactly_when_the_game_allows_it() {
+        const NAMES: [&str; 12] = ["a", "A", "é", "É", "b", "c", "d", "e", "f", "g", "h", "i"];
+        let mut state = 0x9e37_79b9_u32;
+        let mut random = |below: u32| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state % below
+        };
+        let mut full = 0;
+        for round in 0..90 {
+            // A few wide files fill a group exactly.
+            let wide = round % 3 == 0;
+            let files: Vec<_> = (0..2 + random(7))
+                .map(|_| {
+                    let name = NAMES[index(random(12))];
+                    let height = if wide { 1 } else { 1 << random(4) };
+                    let width = if wide { 512 } else { height } << random(2);
+                    let codec = if random(6) == 0 { 2 } else { 1 };
+                    (
+                        name.to_lowercase(),
+                        width,
+                        height,
+                        codec,
+                        sample(name, width, height, codec),
+                    )
+                })
+                .collect();
+            let fits = |group: &[usize], new: usize| {
+                let (name, width, height, codec, _) = &files[new];
+                let others = || group.iter().map(|&i| &files[i]);
+                others().all(|other| other.0 != *name && other.2 == *height && other.3 == *codec)
+                    && others().map(|other| other.1).sum::<u32>() + width <= 2048
+            };
+            let sources: Vec<_> = files.iter().map(|file| open("Mod/", &file.4).unwrap()).collect();
+            let groups = groups(&sources);
+
+            let mut all = groups.concat();
+            all.sort_unstable();
+            assert!(all.into_iter().eq(0..files.len()), "round {round}: {groups:?}");
+            for (number, group) in groups.iter().enumerate() {
+                for (position, &file) in group.iter().enumerate() {
+                    assert!(fits(&group[..position], file), "round {round}: {groups:?}");
+                    for earlier in &groups[..number] {
+                        let before: Vec<_> = earlier.iter().copied().filter(|&other| other < file).collect();
+                        assert!(!fits(&before, file), "round {round}: {file} wastes a slot, {groups:?}");
+                    }
+                }
+                let members: Vec<_> = group.iter().map(|&i| &sources[i]).collect();
+                let merged = open("", &merge(&members).unwrap()).unwrap();
+                assert_same(&members, &merged);
+                full += usize::from(group.len() > 1 && members.iter().map(|source| source.width).sum::<u32>() == 2048);
+            }
+        }
+        assert!(full > 10, "only {full} groups were exactly full");
+    }
+
     #[test]
     fn damaged_files_are_rejected() {
         let good = sample("a", 4, 4, 1);
-        let flat = index(u32_at(&good, at::FLAT_TILES + 4).unwrap());
+        let [sizes, flat, packed] =
+            [at::LEVELS, at::FLAT_TILES, at::PACKED_TILES].map(|list| index(u32_at(&good, list + 4).unwrap()));
+        let first_tile = index(u32_at(&good, sizes + 8).unwrap());
+        let tiles = u32_at(&good, at::FLAT_TILES).unwrap();
         let field = |tag: &[u8]| good.windows(4).position(|part| part == tag).unwrap() + 8;
         assert!(open("", &good).is_ok());
         assert!(open("", &good[..good.len() - 1]).is_err());
@@ -685,9 +757,20 @@ mod tests {
             (at::LEVELS, 2),
             (at::LEVELS, 12),
             (at::TILE_SIZE, 128),
+            (at::PAGE_SIZE, 1),
+            (at::LAYERS, 2),
             (at::FLAT_TILES, u32::MAX),
-            (flat, 1),            // page file that does not exist
-            (flat + 8, 0xffff),   // tile that does not exist
+            (sizes + 16, 3),     // wrong width of a level
+            (sizes + 20, 3),     // wrong height of a level
+            (first_tile, tiles), // tile that does not exist
+            (flat, 1),           // page file that does not exist
+            (flat + 8, tiles),   // packed tile that does not exist
+            (packed, 3),         // layer that does not exist
+            (packed, 3 << 4),    // level that does not exist
+            (packed, 4 << 8),    // row that does not exist
+            (packed, 4 << 20),   // column that does not exist
+            (packed, 1 << 4 | 2 << 8),
+            (packed, 1 << 4 | 2 << 20),
             (field(b"XXXX"), 65), // texture that ends outside the file
             (field(b"YYYY"), u32::MAX),
         ] {
@@ -695,6 +778,12 @@ mod tests {
             bad[at..at + 4].copy_from_slice(&value.to_le_bytes());
             assert!(open("", &bad).is_err(), "{at} = {value}");
         }
+        for (width, height) in [(4096, 1), (6, 4)] {
+            assert!(open("", &sample("a", width, height, 1)).is_err(), "{width} x {height}");
+        }
+        let long = "long".repeat(60);
+        let named = open(&long, &good).unwrap();
+        assert!(named.page_files.starts_with(&utf16(&format!("{long}a.gtp"))));
         assert!(open(&"long".repeat(64), &good).is_err());
     }
 

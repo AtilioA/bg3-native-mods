@@ -87,6 +87,8 @@ The unmodified game avoids this because it opens all files before textures strea
 | Signatures and patches on private copies of `bg3_dx11.exe` and `bg3.exe` | Pass |
 | Damaged files: 89 cases and 600,000 random changes | No crash and no hang. Two mistakes in the merge were found and fixed: a texture position outside its file, and names that differ only in the case of letters such as É and é |
 | Valid files of many kinds: 54 files, 157 textures | The pixels are the same as in the originals. Files that are taller than wide, or wider than 2,048 tiles, keep their own slot |
+| Random valid files: 90 sets, on each `cargo test` | Each file is in exactly one group, no slot is wasted, and every tile and texture is the same as before the merge |
+| Mutation test: 210 small faults put into the code of the merge and the hooks, one at a time | The tests find 201. Two of the others turn off the installation of the hooks, which only the check on the real executable tests. The other seven are harmless, for example a different log text or a larger size limit |
 
 In the running game, with the DLL loaded by a debugger:
 
