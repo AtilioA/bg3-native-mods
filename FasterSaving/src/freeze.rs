@@ -9,7 +9,7 @@ use core::{
     cell::Cell,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{Condvar, Mutex, Once, PoisonError};
 
 use mod_core::{
     address::CALL,
@@ -96,6 +96,8 @@ pub(crate) const OSI_SAVE_FN: usize = 0x447c0;
 const OSI_INITIAL_CAP: usize = 64 * 1024 * 1024;
 const OSI_FLUSH_THRESHOLD: u64 = 0x10000;
 
+/// The hooks for the parallel story are installed.
+static PARALLEL: AtomicBool = AtomicBool::new(false);
 static ZERO_COPY: AtomicBool = AtomicBool::new(false);
 static GAME: AtomicUsize = AtomicUsize::new(0);
 static OSIRIS: AtomicUsize = AtomicUsize::new(0);
@@ -169,6 +171,27 @@ static WORK: Handover = Handover {
     wake: Condvar::new(),
 };
 
+/// Starts the worker at the first save. At startup, a new thread would run game code that the game has not set up yet.
+fn start_worker() {
+    static START: Once = Once::new();
+    START.call_once(|| {
+        let reserved = {
+            let mut state = WORK.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.buf.try_reserve(OSI_INITIAL_CAP).is_ok()
+        };
+        let spawn = || {
+            std::thread::Builder::new()
+                .name("FasterSaving-osiris".into())
+                .spawn(osiris_worker_loop)
+                .is_ok()
+        };
+        // Without a worker, each snapshot saves the story itself.
+        if !reserved || !WORK.open(spawn) {
+            log::line(format_args!("parallel story: worker unavailable"));
+        }
+    });
+}
+
 fn osiris_worker_loop() {
     while let Some((osiris_ptr, buf)) = WORK.next(IDLE, hot::retired) {
         let mut file = VecOsiFile {
@@ -211,6 +234,10 @@ unsafe fn kick_osiris_snapshot(base: usize, request: *mut u8) -> bool {
     }
     // SAFETY: the wrapper holds COsiris at +0x10.
     let osiris = unsafe { *(wrapper.wrapping_add(0x10) as *const usize) };
+    if osiris == 0 || !PARALLEL.load(Ordering::Acquire) {
+        return false;
+    }
+    start_worker();
     WORK.request(osiris)
 }
 
@@ -343,26 +370,13 @@ fn install_parallel_osiris(plan: &mut Plan, base: usize, osiris: Option<usize>) 
                 == base.wrapping_add(FILE_WRITE_FN.get())
     };
     ZERO_COPY.store(compatible, Ordering::Release);
-    let reserved = {
-        let mut state = WORK.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.buf.try_reserve(OSI_INITIAL_CAP).is_ok()
-    };
-    let spawn = || {
-        std::thread::Builder::new()
-            .name("FasterSaving-osiris".into())
-            .spawn(osiris_worker_loop)
-            .is_ok()
-    };
-    // Without a worker, each snapshot saves the story itself.
-    if !reserved || !WORK.open(spawn) {
-        log::line(format_args!("parallel story: worker unavailable"));
-    }
+    PARALLEL.store(true, Ordering::Release);
 }
 
-/// The worker runs, and the story writer can borrow its bytes.
+/// The first save will start the worker, and the story writer can borrow its bytes.
 #[cfg(test)]
 pub(crate) fn ready() -> bool {
-    WORK.join().worker && ZERO_COPY.load(Ordering::Acquire)
+    PARALLEL.load(Ordering::Acquire) && !WORK.join().worker && ZERO_COPY.load(Ordering::Acquire)
 }
 
 /// Builds a compact executable stub implementing the exact non-cloning check from
@@ -890,8 +904,8 @@ mod tests {
         let _one = ONE_SAVE.lock();
         let osiris = game();
         let theirs = (vec![], 1);
-        assert_eq!(snapshot(osiris, 4), theirs, "no worker yet");
-        assert!(WORK.open(|| std::thread::Builder::new().spawn(osiris_worker_loop).is_ok()));
+        assert_eq!(snapshot(osiris, 4), theirs, "the hooks are not installed");
+        PARALLEL.store(true, Ordering::Release);
         for lend in [true, false] {
             ZERO_COPY.store(lend, Ordering::Release);
             assert_eq!(snapshot(osiris, 4), (STORY.to_vec(), 0));
