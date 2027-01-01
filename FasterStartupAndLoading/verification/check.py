@@ -10,7 +10,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parent
 URL = "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar"
-SHA256 = "660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8"
+SHA256 = "31fe0a81bb10c68f42b1a3fbfb9b3134122e866bfe6191869291b4d41a55191c"
 PASSED = "Model checking completed. No error has been found."
 # Each configuration of Overlap.tla, and what TLC must report. The last one must fail.
 CHECKS = {

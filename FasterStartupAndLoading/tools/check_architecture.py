@@ -4,6 +4,7 @@ This file, check_coverage.py, src/hot.rs and src/fake_game.rs (optional) are the
 Settings of one mod go to its root Cargo.toml:
 
     [workspace.metadata.architecture]
+    entry = "DllMain"  # only for a loader that calls no export, such as me3
     keep-in-dll = { "src/x.rs" = "why this pure module stays in the DLL crate" }
     [workspace.metadata.architecture.dependencies]
     my_mod = ["windows-sys"]
@@ -86,7 +87,7 @@ def unexplained(path: Path, pattern: str, tag: str) -> str | None:
     return None
 
 
-def dll_errors(folder: Path, keep: dict[str, str]) -> list[str]:
+def dll_errors(folder: Path, keep: dict[str, str], entry: str) -> list[str]:
     errors, files = [], sorted((folder / "src").rglob("*.rs"))
     tests = {f"{name}.rs" for path in files for name in re.findall(TEST_MODULE + r"(\w+);", read(path))}
     for path in files:
@@ -140,7 +141,10 @@ def dll_errors(folder: Path, keep: dict[str, str]) -> list[str]:
                 f"to core/src and test them in verification/loom. {LAST_RESORT.format('loom')}"
             )
     lib = folder / "src/lib.rs"
-    if lib.exists():
+    if lib.exists() and entry == "DllMain":
+        if "hot::start(" not in (function_body(code(lib), "DllMain") or ""):
+            errors.append("src/lib.rs: `DllMain` must call `hot::start` to install the mod, because Cargo.toml sets `entry = \"DllMain\"`.")
+    elif lib.exists():
         text = code(lib)
         init_body = function_body(text, "Init")
         if not re.search(INIT_EXPORT, text) or init_body is None:
@@ -238,7 +242,7 @@ def workspace_errors(folder: Path) -> list[str]:
         if any("cdylib" in target["kind"] for target in package["targets"]):
             if manifest.get("profile", {}).get("release", {}).get("panic") != "abort":
                 errors.append(f"{name}: set `panic = \"abort\"` in [profile.release] of the workspace root.")
-            errors.extend(dll_errors(path.parent, settings.get("keep-in-dll", {})))
+            errors.extend(dll_errors(path.parent, settings.get("keep-in-dll", {}), settings.get("entry", "Init")))
             if TEMPLATE.exists():
                 copies = [(path.parent / file, file) for file in ("src/hot.rs", "src/fake_game.rs", "tools/check_coverage.py")]
                 for copy, original in (*copies, (HERE, "tools/check_architecture.py")):
