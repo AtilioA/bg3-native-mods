@@ -2,11 +2,11 @@
 
 Baldur's Gate 3 can use 64 virtual texture files at once. The base game takes 16, and every active mod with such a file takes another one. When the slots run out, textures of the remaining mods are missing, and the Vulkan version can crash.
 
-This mod merges the files of all mods in memory while the game starts. Many mods then share one slot, so there is room for hundreds. You do not run a tool, and mod authors do not change anything.
+This mod merges the files of all mods in memory while the game starts. Many mods then share one slot, so there is room for about 2,250 instead of 47, even if one in 25 has a huge file (calculated). You do not run a tool, and mod authors do not change anything.
 
 The mod does not change PAKs, game files or saves. A file that it cannot merge gets a slot of its own, as without the mod.
 
-By default, mod textures are packed in 2D with generated coarse mipmaps (`compact_merging = true` in `VirtualTextureLimitFix.ini`) to use fewer slots, lower VRAM, and load faster. Set `compact_merging = false` to fall back to simpler 1D merging. The 2D virtual texture merging design was inspired by Norbyte's [BG3 Script Extender](https://github.com/Norbyte/bg3se).
+By default, mod textures are packed in 2D with generated coarse mipmaps (`compact_merging = true` in `VirtualTextureLimitFix.ini`) to use fewer slots, lower VRAM, and load faster. Set `compact_merging = false` to fall back to simpler 1D merging, which has room for about 800. The 2D virtual texture merging design was inspired by Norbyte's [BG3 Script Extender](https://github.com/Norbyte/bg3se).
 
 **If you use Script Extender, try to use v34 or newer.** With v33, skin from body texture mods can be black from a distance.
 
