@@ -8,8 +8,8 @@
 - **The limit counts files, not mods.** This mod merges the files of all mods in memory, so many mods share a slot. The game's limit stays as it is.
 - **Users and authors do nothing.** The mod changes no PAK and writes no game file.
 - **State:** the offline tests pass on both executables. The merge also frees the slots in the running game, in DX11 and Vulkan. It needs Script Extender v34 or newer, see "Black arms". The normal mod loader starts it in both.
-- **How many mods fit (2D, default):** about 2,250 mod files when one in 25 has a huge file (2,048 x 512 tiles), 48 times as many as the unmodified game. Without huge files, 8,000 files need 5 or 6 of the 47 slots. Both are calculated with the real planner on renamed copies of 97 and 41 real files. They are not tested in the game.
-- **How many mods fit (1D, `compact_merging = false`):** 834 mod files filled all 64 slots in the game, when one in 25 has a huge file. The unmodified game fits 47, so this is about 18 times as many. Without huge files, about 2,760 should fit (59 times, calculated).
+- **How many mods fit (2D, default):** about 4,300 mod files when one in 50 has a huge file (2,048 x 512 tiles), 91 times as many as the unmodified game. With one in 25, about 2,250 (48 times). Without huge files, 8,000 files need 5 or 6 of the 47 slots. All are calculated with the real planner on renamed copies of 97 and 41 real files. They are not tested in the game.
+- **How many mods fit (1D, `compact_merging = false`):** 834 mod files filled all 64 slots in the game, when one in 25 has a huge file. The unmodified game fits 47, so this is about 18 times as many. With one in 50, about 1,100 should fit (23 times, calculated). Without huge files, about 2,760 should fit (59 times, calculated).
 
 [RESEARCH.md](RESEARCH.md) compares the other approaches.
 
