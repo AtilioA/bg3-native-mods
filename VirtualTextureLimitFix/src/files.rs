@@ -198,18 +198,22 @@ impl FileHandle {
         Some(Self { handle })
     }
 
-    /// Reads `size` bytes at `offset` from this open file.
-    pub(crate) fn read(&mut self, offset: u64, size: usize) -> Option<Vec<u8>> {
-        let game = SYSTEM.get()?;
-        let mut bytes = vec![0_u8; size];
+    /// Reads `target.len()` bytes at `offset` directly into `target`.
+    pub(crate) fn read_into(&mut self, offset: u64, target: &mut [u8]) -> bool {
+        let Some(game) = SYSTEM.get() else {
+            return false;
+        };
+        let Ok(size) = u32::try_from(target.len()) else {
+            return false;
+        };
         let request = Request {
             handle: self.handle,
             offset,
-            size: u32::try_from(size).ok()?,
-            target: bytes.as_mut_ptr(),
+            size,
+            target: target.as_mut_ptr(),
         };
-        // SAFETY: the handle is open, and `bytes` has room for `size` bytes. The call returns after the read.
-        (size == 0 || unsafe { (game.read)(game.object, &raw const request) }).then_some(bytes)
+        // SAFETY: the handle is open, and `target` has room for `size` bytes. The call returns after the read.
+        target.is_empty() || unsafe { (game.read)(game.object, &raw const request) }
     }
 }
 

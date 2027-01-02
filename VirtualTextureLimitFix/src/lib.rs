@@ -309,8 +309,8 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
     use std::fs::File;
-    use std::io::{Read, Seek, SeekFrom};
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::FileExt;
     use windows_sys::Win32::System::LibraryLoader::{DONT_RESOLVE_DLL_REFERENCES, LoadLibraryExW};
 
     #[test]
@@ -474,13 +474,13 @@ mod tests {
             if bin.members.len() < 2 {
                 continue;
             }
-            let Ok(output) = mod_core::gts::se2d::merge_bin(
+            let Ok(output) = mod_core::gts::se2d::merge_bin_ranges(
                 &sources,
                 &bin.members,
                 bin.width,
                 bin.height,
                 u64::try_from(bin_index + 1).unwrap(),
-                |name, page, chunk| {
+                |name, offset, buf| {
                     chunk_reads += 1;
                     if !opened_files.contains_key(name) {
                         let path = page_paths
@@ -488,14 +488,18 @@ mod tests {
                             .ok_or_else(|| format!("missing page file '{name}'"))?;
                         opened_files.insert(name.to_owned(), File::open(path).map_err(|error| error.to_string())?);
                     }
-                    let file = opened_files.get_mut(name).ok_or("missing opened page file")?;
-                    let mut read = |offset: u64, size: usize| -> Option<Vec<u8>> {
-                        file.seek(SeekFrom::Start(offset)).ok()?;
-                        let mut bytes = vec![0_u8; size];
-                        file.read_exact(&mut bytes).ok()?;
-                        Some(bytes)
-                    };
-                    mod_core::gts::se2d::read_gtp_chunk_with(page, chunk, &mut read)
+                    let file = opened_files.get(name).ok_or("missing opened page file")?;
+                    let mut done = 0_usize;
+                    while done < buf.len() {
+                        let got = file
+                            .seek_read(&mut buf[done..], offset + done as u64)
+                            .map_err(|error| error.to_string())?;
+                        if got == 0 {
+                            return Err("unexpected eof".to_string());
+                        }
+                        done += got;
+                    }
+                    Ok(())
                 },
             ) else {
                 continue;

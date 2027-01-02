@@ -219,16 +219,31 @@ fn open_merged(game: &Functions, manager: usize, files: &mut Files, group: &[(&S
     open_merged_contents(game, manager, files, group, root, &name, contents, None)
 }
 
-fn source_pages_available(path: &str, source: &gts::Source) -> bool {
+fn source_pages_available(path: &str, source: &gts::Source, handles: &mut HashMap<String, files::FileHandle>) -> bool {
     let Some((root, _)) = split(path) else {
         return false;
     };
+    let mut header = [0_u8; 4];
     gts::se2d::page_files(source).iter().all(|(name, _)| {
+        if let Some(handle) = handles.get_mut(name) {
+            return handle.read_into(0, &mut header);
+        }
         let full_path = format!("{root}{name}");
-        files::with(&full_path, |read| read(0, 4)).flatten().is_some()
+        let Some(mut handle) = files::FileHandle::open(&full_path) else {
+            return false;
+        };
+        if !handle.read_into(0, &mut header) {
+            return false;
+        }
+        handles.insert(name.clone(), handle);
+        true
     })
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "2D bin opening passes shared game hooks, file table, source metadata and open handles"
+)]
 fn open_2d_bin(
     game: &Functions,
     manager: usize,
@@ -236,6 +251,7 @@ fn open_2d_bin(
     paths: &[String],
     sources: &[gts::Source],
     bin: &gts::se2d::Bin,
+    page_handles: &mut HashMap<String, files::FileHandle>,
     merged_2d: &mut [bool],
 ) -> bool {
     if bin.members.len() < 2 {
@@ -258,14 +274,13 @@ fn open_2d_bin(
         group.push((path, source));
     }
     let (merge_id, name) = next_merged(files);
-    let mut page_handles: HashMap<String, files::FileHandle> = HashMap::new();
-    let result = gts::se2d::merge_bin(
+    let result = gts::se2d::merge_bin_ranges(
         sources,
         &bin.members,
         bin.width,
         bin.height,
         merge_id,
-        |page_name, page_index, chunk_index| {
+        |page_name, offset, buf| {
             if !page_handles.contains_key(page_name) {
                 let full_path = format!("{root}{page_name}");
                 let handle =
@@ -275,8 +290,11 @@ fn open_2d_bin(
             let handle = page_handles
                 .get_mut(page_name)
                 .ok_or("page handle missing after insert")?;
-            let mut read = |offset, size| handle.read(offset, size);
-            gts::se2d::read_gtp_chunk_with(page_index, chunk_index, &mut read)
+            if handle.read_into(offset, buf) {
+                Ok(())
+            } else {
+                Err(format!("short read on page file '{page_name}'"))
+            }
         },
     );
     let (opened, generated_tiles) = match result {
@@ -326,10 +344,11 @@ fn open_2d(
     sources: &[gts::Source],
     merged_2d: &mut [bool],
 ) -> usize {
+    let mut page_handles: HashMap<String, files::FileHandle> = HashMap::new();
     let usable: Vec<bool> = paths
         .iter()
         .zip(sources)
-        .map(|(path, source)| source_pages_available(path, source))
+        .map(|(path, source)| source_pages_available(path, source, &mut page_handles))
         .collect();
     let bins = gts::se2d::plan(sources, &usable);
     log::line(format_args!(
@@ -338,7 +357,7 @@ fn open_2d(
         usable.iter().filter(|&&usable| usable).count()
     ));
     bins.iter()
-        .filter(|bin| open_2d_bin(game, manager, files, paths, sources, bin, merged_2d))
+        .filter(|bin| open_2d_bin(game, manager, files, paths, sources, bin, &mut page_handles, merged_2d))
         .count()
 }
 
@@ -771,8 +790,10 @@ mod tests {
         assert_eq!(calls, 1);
         assert!(same);
         let mut handle = files::FileHandle::open("Async.gtp").unwrap();
-        assert_eq!(handle.read(0, 4).unwrap(), [1, 2, 3, 4]);
-        assert!(handle.read(2, 4).is_none());
+        let mut buf = [0_u8; 4];
+        assert!(handle.read_into(0, &mut buf));
+        assert_eq!(buf, [1, 2, 3, 4]);
+        assert!(!handle.read_into(2, &mut buf));
         drop(handle);
         assert_eq!(fake::open_files(), 0);
     }

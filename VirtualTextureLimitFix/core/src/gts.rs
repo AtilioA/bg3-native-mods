@@ -970,7 +970,13 @@ pub mod se2d {
                 .and_then(|pages| pages.checked_add(1))
                 .is_some_and(|pages| pages <= usize::from(u16::MAX))
                 && self.layers.as_ref().is_none_or(|layers| *layers == source.layers)
-                && !source.names().any(|name| self.names.contains(&name.to_lowercase()))
+                && !source.names().any(|name| {
+                    if name.is_ascii() {
+                        self.names.contains(&name.to_ascii_lowercase())
+                    } else {
+                        self.names.contains(&name.to_lowercase())
+                    }
+                })
                 && codecs_compatible(&self.codecs, &source.codecs)
         }
 
@@ -1342,8 +1348,8 @@ pub mod se2d {
                     return Err("chunk does not fit a page".to_string());
                 }
                 self.pages.push(GtpPage {
-                    chunks: Vec::new(),
-                    offsets: Vec::new(),
+                    chunks: Vec::with_capacity(256 * 1024),
+                    offsets: Vec::with_capacity(128),
                     budget,
                 });
             }
@@ -1354,26 +1360,18 @@ pub mod se2d {
             let offset = u32::try_from(page.chunks.len()).map_err(|_| "page too large")?;
             let size = u32::try_from(data.len()).map_err(|_| "chunk too large")?;
             page.offsets.push(offset);
-            let start = page.chunks.len();
-            let needed = start
-                .checked_add(12)
-                .and_then(|len| len.checked_add(data.len()))
-                .ok_or("page size overflow")?;
-            page.chunks.resize(needed, 0);
-            let mut at = start;
-            page.chunks[at..at + 4].copy_from_slice(&codec.to_le_bytes());
-            page.chunks[at + 4..at + 8].copy_from_slice(&parameter_block.to_le_bytes());
-            page.chunks[at + 8..at + 12].copy_from_slice(&size.to_le_bytes());
-            at += 12;
-            page.chunks[at..at + data.len()].copy_from_slice(data);
+            page.chunks.extend_from_slice(&codec.to_le_bytes());
+            page.chunks.extend_from_slice(&parameter_block.to_le_bytes());
+            page.chunks.extend_from_slice(&size.to_le_bytes());
+            page.chunks.extend_from_slice(data);
             page.budget = page.budget.saturating_add(chunk_size);
             Ok((page_index, chunk_index))
         }
 
         fn write(&self) -> Vec<u8> {
-            let mut out = Vec::with_capacity(self.pages.len() * GTP_PAGE);
+            let mut out = vec![0_u8; self.pages.len() * GTP_PAGE];
             for (page_index, page) in self.pages.iter().enumerate() {
-                let mut buf = vec![0_u8; GTP_PAGE];
+                let buf = &mut out[page_index * GTP_PAGE..(page_index + 1) * GTP_PAGE];
                 let mut at = 0;
                 if page_index == 0 {
                     buf[0..4].copy_from_slice(&GTP_MAGIC.to_le_bytes());
@@ -1391,7 +1389,6 @@ pub mod se2d {
                         .copy_from_slice(&u32::try_from(position).unwrap().to_le_bytes());
                 }
                 buf[chunks_start..chunks_start + page.chunks.len()].copy_from_slice(&page.chunks);
-                out.extend_from_slice(&buf);
             }
             out
         }
@@ -1474,7 +1471,8 @@ pub mod se2d {
         Ok((codec, parameter, data))
     }
 
-    fn lz4_compress(data: &[u8]) -> Vec<u8> {
+    fn lz4_compress_with(data: &[u8], table: &mut [u16; 2048], out: &mut Vec<u8>) {
+        #[inline]
         fn write_length(out: &mut Vec<u8>, mut length: usize) {
             while length >= 255 {
                 out.push(255);
@@ -1486,64 +1484,109 @@ pub mod se2d {
         const MIN_MATCH: usize = 4;
         const LAST_LITERALS: usize = 5;
         const MFLIMIT: usize = 12;
-        const TABLE_SIZE: usize = 4096;
-        let mut out = Vec::with_capacity(data.len());
-        let mut table = [u32::MAX; TABLE_SIZE];
+        const ACCEL_SHIFT: u32 = 4;
+        out.clear();
+        table.fill(u16::MAX);
+        let len = data.len();
         let mut anchor = 0_usize;
         let mut pos = 0_usize;
-        let max_match_end = data.len().saturating_sub(LAST_LITERALS);
-        while pos.checked_add(MIN_MATCH).is_some_and(|end| end <= max_match_end)
-            && pos.checked_add(MFLIMIT).is_some_and(|limit| limit <= data.len())
-        {
-            let key = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
-            let slot = (key.wrapping_mul(2_654_435_761) >> 20) as usize;
-            let previous = table[slot];
-            table[slot] = u32::try_from(pos).unwrap_or(u32::MAX);
-            if previous != u32::MAX {
-                let previous = previous as usize;
-                let offset = pos.wrapping_sub(previous);
-                if previous < pos
-                    && offset <= 65_535
-                    && data.get(previous..previous + MIN_MATCH) == data.get(pos..pos + MIN_MATCH)
-                {
-                    let mut match_len = MIN_MATCH;
-                    while pos.checked_add(match_len).is_some_and(|end| end < max_match_end)
-                        && data.get(previous + match_len) == data.get(pos + match_len)
-                    {
-                        match_len += 1;
+        let max_match_end = len.saturating_sub(LAST_LITERALS);
+        let limit = len.saturating_sub(MFLIMIT).min(max_match_end.saturating_sub(MIN_MATCH));
+        let mut miss_step = 1_usize << ACCEL_SHIFT;
+        if len <= usize::from(u16::MAX) {
+            while pos <= limit {
+                let key = u32::from_le_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]);
+                let slot = (key.wrapping_mul(2_654_435_761) >> 21) as usize;
+                let previous = table[slot];
+                table[slot] = pos as u16;
+                if previous != u16::MAX {
+                    let prev = usize::from(previous);
+                    if prev < pos {
+                        let prev_key = u32::from_le_bytes([data[prev], data[prev + 1], data[prev + 2], data[prev + 3]]);
+                        if prev_key == key {
+                            let offset = pos - prev;
+                            let mut match_len = MIN_MATCH;
+                            while pos + match_len + 8 <= max_match_end {
+                                let a = u64::from_le_bytes(
+                                    data[prev + match_len..prev + match_len + 8].try_into().unwrap(),
+                                );
+                                let b =
+                                    u64::from_le_bytes(data[pos + match_len..pos + match_len + 8].try_into().unwrap());
+                                let diff = a ^ b;
+                                if diff == 0 {
+                                    match_len += 8;
+                                } else {
+                                    match_len += (diff.trailing_zeros() / 8) as usize;
+                                    break;
+                                }
+                            }
+                            while pos + match_len < max_match_end && data[prev + match_len] == data[pos + match_len] {
+                                match_len += 1;
+                            }
+                            let literals = &data[anchor..pos];
+                            let literal_code = literals.len().min(15);
+                            let match_code = match_len - MIN_MATCH;
+                            out.push(((literal_code as u8) << 4) | match_code.min(15) as u8);
+                            if literals.len() >= 15 {
+                                write_length(out, literals.len() - 15);
+                            }
+                            out.extend_from_slice(literals);
+                            out.extend_from_slice(&(offset as u16).to_le_bytes());
+                            if match_code >= 15 {
+                                write_length(out, match_code - 15);
+                            }
+                            pos += match_len;
+                            anchor = pos;
+                            miss_step = 1_usize << ACCEL_SHIFT;
+                            continue;
+                        }
                     }
-                    let literals = &data[anchor..pos];
-                    let literal_code = literals.len().min(15);
-                    let match_code = match_len - MIN_MATCH;
-                    out.push(((literal_code as u8) << 4) | match_code.min(15) as u8);
-                    if literals.len() >= 15 {
-                        write_length(&mut out, literals.len() - 15);
-                    }
-                    out.extend_from_slice(literals);
-                    out.extend_from_slice(&(offset as u16).to_le_bytes());
-                    if match_code >= 15 {
-                        write_length(&mut out, match_code - 15);
-                    }
-                    pos += match_len;
-                    anchor = pos;
-                    continue;
                 }
+                pos += miss_step >> ACCEL_SHIFT;
+                miss_step += 1;
             }
-            pos += 1;
         }
         let literals = &data[anchor..];
         let literal_code = literals.len().min(15);
         out.push((literal_code as u8) << 4);
         if literals.len() >= 15 {
-            write_length(&mut out, literals.len() - 15);
+            write_length(out, literals.len() - 15);
         }
         out.extend_from_slice(literals);
+    }
+
+    fn lz4_compress(data: &[u8]) -> Vec<u8> {
+        let mut table = [u16::MAX; 2048];
+        let mut out = Vec::with_capacity(data.len() + data.len() / 255 + 16);
+        lz4_compress_with(data, &mut table, &mut out);
         out
     }
 
-    fn lz4_decompress(data: &[u8], max_out: usize) -> std::result::Result<Vec<u8>, String> {
+    fn copy_match(out: &mut Vec<u8>, ref_pos: usize, len: usize) {
+        let dist = out.len() - ref_pos;
+        if dist >= len {
+            out.extend_from_within(ref_pos..ref_pos + len);
+        } else if dist == 1 {
+            let byte = out[ref_pos];
+            out.resize(out.len() + len, byte);
+        } else {
+            let mut remaining = len;
+            while remaining > 0 {
+                let step = (out.len() - ref_pos).min(remaining);
+                out.extend_from_within(ref_pos..ref_pos + step);
+                remaining -= step;
+            }
+        }
+    }
+
+    fn lz4_decompress_into(
+        data: &[u8],
+        max_out: usize,
+        stop_at: usize,
+        out: &mut Vec<u8>,
+    ) -> std::result::Result<(), String> {
         let mut at = 0_usize;
-        let mut out = Vec::new();
+        out.clear();
         if data.is_empty() {
             return Err("empty lz4 block".to_string());
         }
@@ -1563,12 +1606,12 @@ pub mod se2d {
             }
             let literal_end = at.checked_add(literal).ok_or("lz4 literal overflow")?;
             let literals = data.get(at..literal_end).ok_or("truncated lz4 literals")?;
-            out.extend_from_slice(literals);
-            if out.len() > max_out {
+            if out.len().checked_add(literals.len()).is_none_or(|len| len > max_out) {
                 return Err("lz4 output too large".to_string());
             }
+            out.extend_from_slice(literals);
             at = literal_end;
-            if at >= data.len() {
+            if at >= data.len() || out.len() >= stop_at {
                 break;
             }
             let low = data.get(at..at + 2).ok_or("truncated lz4 offset")?;
@@ -1591,17 +1634,27 @@ pub mod se2d {
             if out.len().checked_add(match_len).is_none_or(|len| len > max_out) {
                 return Err("lz4 match output too large".to_string());
             }
-            let mut source = out.len() - offset;
-            for _ in 0..match_len {
-                let byte = *out.get(source).ok_or("lz4 match before output")?;
-                out.push(byte);
-                source += 1;
+            let ref_pos = out.len() - offset;
+            copy_match(out, ref_pos, match_len);
+            if out.len() >= stop_at {
+                break;
             }
         }
+        Ok(())
+    }
+
+    fn lz4_decompress(data: &[u8], max_out: usize) -> std::result::Result<Vec<u8>, String> {
+        let mut out = Vec::with_capacity(max_out);
+        lz4_decompress_into(data, max_out, max_out, &mut out)?;
         Ok(out)
     }
 
-    fn fastlz1_decompress(data: &[u8], max_out: usize) -> std::result::Result<Vec<u8>, String> {
+    fn fastlz1_decompress_into(
+        data: &[u8],
+        max_out: usize,
+        stop_at: usize,
+        out: &mut Vec<u8>,
+    ) -> std::result::Result<(), String> {
         if data.len() < 2 {
             return Err("truncated fastlz1 block".to_string());
         }
@@ -1609,7 +1662,7 @@ pub mod se2d {
         let ip_bound = ip_limit - 2;
         let mut ip = 1_usize;
         let mut ctrl = u32::from(data[0] & 31);
-        let mut out = Vec::new();
+        out.clear();
         loop {
             if ctrl >= 32 {
                 let mut len = (ctrl >> 5) - 1;
@@ -1639,12 +1692,7 @@ pub mod se2d {
                 if ref_pos >= base {
                     return Err("fastlz1 invalid distance".to_string());
                 }
-                let mut source = ref_pos;
-                for _ in 0..len {
-                    let byte = *out.get(source).ok_or("fastlz1 match before output")?;
-                    out.push(byte);
-                    source += 1;
-                }
+                copy_match(out, ref_pos, len);
             } else {
                 let count = ctrl as usize + 1;
                 if ip.checked_add(count).is_none_or(|end| end > ip_limit) {
@@ -1656,16 +1704,21 @@ pub mod se2d {
                 out.extend_from_slice(&data[ip..ip + count]);
                 ip += count;
             }
-            if ip > ip_bound {
+            if ip > ip_bound || out.len() >= stop_at {
                 break;
             }
             ctrl = u32::from(data[ip]);
             ip += 1;
         }
-        Ok(out)
+        Ok(())
     }
 
-    fn fastlz2_decompress(data: &[u8], max_out: usize) -> std::result::Result<Vec<u8>, String> {
+    fn fastlz2_decompress_into(
+        data: &[u8],
+        max_out: usize,
+        stop_at: usize,
+        out: &mut Vec<u8>,
+    ) -> std::result::Result<(), String> {
         if data.len() < 2 {
             return Err("truncated fastlz2 block".to_string());
         }
@@ -1673,7 +1726,7 @@ pub mod se2d {
         let ip_bound = ip_limit - 2;
         let mut ip = 1_usize;
         let mut ctrl = u32::from(data[0] & 31);
-        let mut out = Vec::new();
+        out.clear();
         loop {
             if ctrl >= 32 {
                 let mut len = (ctrl >> 5) - 1;
@@ -1722,12 +1775,7 @@ pub mod se2d {
                 if ref_pos >= base {
                     return Err("fastlz2 invalid distance".to_string());
                 }
-                let mut source = ref_pos;
-                for _ in 0..len {
-                    let byte = *out.get(source).ok_or("fastlz2 match before output")?;
-                    out.push(byte);
-                    source += 1;
-                }
+                copy_match(out, ref_pos, len);
             } else {
                 let count = ctrl as usize + 1;
                 if ip.checked_add(count).is_none_or(|end| end > ip_limit) {
@@ -1739,22 +1787,33 @@ pub mod se2d {
                 out.extend_from_slice(&data[ip..ip + count]);
                 ip += count;
             }
-            if ip >= ip_limit {
+            if ip >= ip_limit || out.len() >= stop_at {
                 break;
             }
             ctrl = u32::from(data[ip]);
             ip += 1;
         }
-        Ok(out)
+        Ok(())
+    }
+
+    fn fastlz_decompress_into(
+        data: &[u8],
+        max_out: usize,
+        stop_at: usize,
+        out: &mut Vec<u8>,
+    ) -> std::result::Result<(), String> {
+        let first = *data.first().ok_or("empty fastlz block")?;
+        match (first >> 5) + 1 {
+            1 => fastlz1_decompress_into(data, max_out, stop_at, out),
+            2 => fastlz2_decompress_into(data, max_out, stop_at, out),
+            level => Err(format!("unsupported fastlz level {level}")),
+        }
     }
 
     fn fastlz_decompress(data: &[u8], max_out: usize) -> std::result::Result<Vec<u8>, String> {
-        let first = *data.first().ok_or("empty fastlz block")?;
-        match (first >> 5) + 1 {
-            1 => fastlz1_decompress(data, max_out),
-            2 => fastlz2_decompress(data, max_out),
-            level => Err(format!("unsupported fastlz level {level}")),
-        }
+        let mut out = Vec::with_capacity(max_out);
+        fastlz_decompress_into(data, max_out, max_out, &mut out)?;
+        Ok(out)
     }
 
     const fn rgb5_table() -> [u8; 32] {
@@ -1814,47 +1873,346 @@ pub mod se2d {
         (TO5_LUT[usize::from(rgb[0])] << 11) | (TO6_LUT[usize::from(rgb[1])] << 5) | TO5_LUT[usize::from(rgb[2])]
     }
 
+    #[inline]
+    fn div3_u32(v: u32) -> u8 {
+        ((v * 21_846) >> 16) as u8
+    }
+
+    #[inline]
+    fn div5_u32(v: u32) -> u8 {
+        ((v * 13_108) >> 16) as u8
+    }
+
+    #[inline]
+    fn div7_u32(v: u32) -> u8 {
+        ((v * 9_363) >> 16) as u8
+    }
+
     fn decode_bc3_block(block: &[u8], out: &mut [u8], stride: usize, ox: usize, oy: usize) {
-        let a0 = i32::from(block[0]);
-        let a1 = i32::from(block[1]);
-        let mut alpha_bits = 0_u64;
-        for (i, &byte) in block[2..8].iter().enumerate() {
-            alpha_bits |= u64::from(byte) << (i * 8);
-        }
-        let mut alpha = [0_u8; 8];
-        alpha[0] = a0 as u8;
-        alpha[1] = a1 as u8;
-        if a0 > a1 {
-            for i in 1..=6 {
-                alpha[i + 1] = (((7 - i as i32) * a0 + i as i32 * a1) / 7).clamp(0, 255) as u8;
-            }
-        } else {
-            for i in 1..=4 {
-                alpha[i + 1] = (((5 - i as i32) * a0 + i as i32 * a1) / 5).clamp(0, 255) as u8;
-            }
-            alpha[6] = 0;
-            alpha[7] = 255;
-        }
+        let a0 = u32::from(block[0]);
+        let a1 = u32::from(block[1]);
         let c0 = u16::from_le_bytes([block[8], block[9]]);
         let c1 = u16::from_le_bytes([block[10], block[11]]);
+        if a0 == a1 && c0 == c1 {
+            let rgb = rgb565(c0);
+            let px4 = [rgb[0], rgb[1], rgb[2], a0 as u8];
+            for py in 0..4 {
+                let row = ((oy + py) * stride + ox) * 4;
+                let dst = &mut out[row..row + 16];
+                dst[0..4].copy_from_slice(&px4);
+                dst[4..8].copy_from_slice(&px4);
+                dst[8..12].copy_from_slice(&px4);
+                dst[12..16].copy_from_slice(&px4);
+            }
+            return;
+        }
+        let mut alpha = [a0 as u8; 8];
+        let alpha_bits = if a0 != a1 {
+            alpha[1] = a1 as u8;
+            if a0 > a1 {
+                alpha[2] = div7_u32(6 * a0 + a1);
+                alpha[3] = div7_u32(5 * a0 + 2 * a1);
+                alpha[4] = div7_u32(4 * a0 + 3 * a1);
+                alpha[5] = div7_u32(3 * a0 + 4 * a1);
+                alpha[6] = div7_u32(2 * a0 + 5 * a1);
+                alpha[7] = div7_u32(a0 + 6 * a1);
+            } else {
+                alpha[2] = div5_u32(4 * a0 + a1);
+                alpha[3] = div5_u32(3 * a0 + 2 * a1);
+                alpha[4] = div5_u32(2 * a0 + 3 * a1);
+                alpha[5] = div5_u32(a0 + 4 * a1);
+                alpha[6] = 0;
+                alpha[7] = 255;
+            }
+            u64::from(block[2])
+                | (u64::from(block[3]) << 8)
+                | (u64::from(block[4]) << 16)
+                | (u64::from(block[5]) << 24)
+                | (u64::from(block[6]) << 32)
+                | (u64::from(block[7]) << 40)
+        } else {
+            0
+        };
         let mut color = [[0_u8; 3]; 4];
         color[0] = rgb565(c0);
-        color[1] = rgb565(c1);
-        // BC3 always interpolates four colours; the three-colour mode is BC1-only.
-        for ch in 0..3 {
-            color[2][ch] = ((2 * u16::from(color[0][ch]) + u16::from(color[1][ch])) / 3) as u8;
-            color[3][ch] = ((u16::from(color[0][ch]) + 2 * u16::from(color[1][ch])) / 3) as u8;
+        if c0 == c1 {
+            color[1] = color[0];
+            color[2] = color[0];
+            color[3] = color[0];
+        } else {
+            color[1] = rgb565(c1);
+            // BC3 always interpolates four colours; the three-colour mode is BC1-only.
+            for ch in 0..3 {
+                let p0 = u32::from(color[0][ch]);
+                let p1 = u32::from(color[1][ch]);
+                color[2][ch] = div3_u32(2 * p0 + p1);
+                color[3][ch] = div3_u32(p0 + 2 * p1);
+            }
         }
         let color_bits = u32::from_le_bytes([block[12], block[13], block[14], block[15]]);
         for py in 0..4 {
             let row = ((oy + py) * stride + ox) * 4;
+            let dst = &mut out[row..row + 16];
             for px in 0..4 {
                 let pixel = px + py * 4;
-                let ai = ((alpha_bits >> (pixel * 3)) & 7) as usize;
+                let ai = if a0 == a1 {
+                    0
+                } else {
+                    ((alpha_bits >> (pixel * 3)) & 7) as usize
+                };
                 let ci = ((color_bits >> (pixel * 2)) & 3) as usize;
-                let at = row + px * 4;
-                out[at..at + 3].copy_from_slice(&color[ci]);
-                out[at + 3] = alpha[ai];
+                let at = px * 4;
+                dst[at..at + 3].copy_from_slice(&color[ci]);
+                dst[at + 3] = alpha[ai];
+            }
+        }
+    }
+
+    struct TileEdges {
+        top: [[u8; 4]; SIDE],
+        bottom: [[u8; 4]; SIDE],
+        left: [[u8; 4]; SIDE],
+        right: [[u8; 4]; SIDE],
+    }
+
+    impl TileEdges {
+        fn new() -> Self {
+            Self {
+                top: [[0; 4]; SIDE],
+                bottom: [[0; 4]; SIDE],
+                left: [[0; 4]; SIDE],
+                right: [[0; 4]; SIDE],
+            }
+        }
+
+        fn fill_uniform(&mut self, px: [u8; 4]) {
+            self.top.fill(px);
+            self.bottom.fill(px);
+            self.left.fill(px);
+            self.right.fill(px);
+        }
+    }
+
+    #[inline]
+    fn pack_rgb_u64(rgb: [u8; 3]) -> u64 {
+        u64::from(rgb[0]) | (u64::from(rgb[1]) << 16) | (u64::from(rgb[2]) << 32)
+    }
+
+    /// Decodes the inner `128x128` region of a `144x144` BC3 tile and directly writes its
+    /// 2x2 box-downsampled `64x64` output into quadrant `(dx, dy)` of `raw` (`128x128` RGBA).
+    /// Bit-for-bit identical to `decode_bc3_cropped` followed by `downsample`.
+    fn decode_bc3_quadrant_downsample(
+        bc_tile: &[u8],
+        raw: &mut [u8],
+        dx: usize,
+        dy: usize,
+        mut edges: Option<&mut TileEdges>,
+    ) {
+        const BLOCKS: usize = PAD_SIDE / 4; // 36
+        const SKIP: usize = BORDER as usize / 4; // 2
+        const INNER: usize = SIDE / 4; // 32
+        const HALF: usize = SIDE / 2; // 64
+        const ROUND_RGB: u64 = 0x0002_0002_0002;
+        let qx_base = dx * HALF;
+        let qy_base = dy * HALF;
+        for iy in 0..INNER {
+            let by = iy + SKIP;
+            let row_blocks = by * BLOCKS;
+            let out_y0 = qy_base + iy * 2;
+            let out_y1 = out_y0 + 1;
+            let is_edge_y = edges.is_some() && (iy == 0 || iy == INNER - 1);
+            for ix in 0..INNER {
+                let bx = ix + SKIP;
+                let at = (row_blocks + bx) * 16;
+                let block = &bc_tile[at..at + 16];
+                let a0 = u32::from(block[0]);
+                let a1 = u32::from(block[1]);
+                let c0 = u16::from_le_bytes([block[8], block[9]]);
+                let c1 = u16::from_le_bytes([block[10], block[11]]);
+                let out_x0 = qx_base + ix * 2;
+                let dst00 = (out_y0 * SIDE + out_x0) * 4;
+                let dst10 = (out_y1 * SIDE + out_x0) * 4;
+                if a0 == a1 && c0 == c1 {
+                    let rgb = rgb565(c0);
+                    let px = [rgb[0], rgb[1], rgb[2], a0 as u8];
+                    raw[dst00..dst00 + 4].copy_from_slice(&px);
+                    raw[dst00 + 4..dst00 + 8].copy_from_slice(&px);
+                    raw[dst10..dst10 + 4].copy_from_slice(&px);
+                    raw[dst10 + 4..dst10 + 8].copy_from_slice(&px);
+                    if let Some(e) = edges.as_deref_mut() {
+                        if iy == 0 {
+                            e.top[ix * 4..ix * 4 + 4].fill(px);
+                        }
+                        if iy == INNER - 1 {
+                            e.bottom[ix * 4..ix * 4 + 4].fill(px);
+                        }
+                        if ix == 0 {
+                            e.left[iy * 4..iy * 4 + 4].fill(px);
+                        }
+                        if ix == INNER - 1 {
+                            e.right[iy * 4..iy * 4 + 4].fill(px);
+                        }
+                    }
+                    continue;
+                }
+                let rgb0 = rgb565(c0);
+                let mut color = [rgb0; 4];
+                let mut color64 = [pack_rgb_u64(rgb0); 4];
+                if c0 != c1 {
+                    let rgb1 = rgb565(c1);
+                    let rgb2 = [
+                        div3_u32(2 * u32::from(rgb0[0]) + u32::from(rgb1[0])),
+                        div3_u32(2 * u32::from(rgb0[1]) + u32::from(rgb1[1])),
+                        div3_u32(2 * u32::from(rgb0[2]) + u32::from(rgb1[2])),
+                    ];
+                    let rgb3 = [
+                        div3_u32(u32::from(rgb0[0]) + 2 * u32::from(rgb1[0])),
+                        div3_u32(u32::from(rgb0[1]) + 2 * u32::from(rgb1[1])),
+                        div3_u32(u32::from(rgb0[2]) + 2 * u32::from(rgb1[2])),
+                    ];
+                    color[1] = rgb1;
+                    color[2] = rgb2;
+                    color[3] = rgb3;
+                    color64[1] = pack_rgb_u64(rgb1);
+                    color64[2] = pack_rgb_u64(rgb2);
+                    color64[3] = pack_rgb_u64(rgb3);
+                }
+                let cb = u32::from_le_bytes([block[12], block[13], block[14], block[15]]) as usize;
+                let q00 = color64[cb & 3]
+                    + color64[(cb >> 2) & 3]
+                    + color64[(cb >> 8) & 3]
+                    + color64[(cb >> 10) & 3]
+                    + ROUND_RGB;
+                let q01 = color64[(cb >> 4) & 3]
+                    + color64[(cb >> 6) & 3]
+                    + color64[(cb >> 12) & 3]
+                    + color64[(cb >> 14) & 3]
+                    + ROUND_RGB;
+                let q10 = color64[(cb >> 16) & 3]
+                    + color64[(cb >> 18) & 3]
+                    + color64[(cb >> 24) & 3]
+                    + color64[(cb >> 26) & 3]
+                    + ROUND_RGB;
+                let q11 = color64[(cb >> 20) & 3]
+                    + color64[(cb >> 22) & 3]
+                    + color64[(cb >> 28) & 3]
+                    + color64[(cb >> 30) & 3]
+                    + ROUND_RGB;
+                let (av00, av01, av10, av11, alpha_pal, alpha_bits) = if a0 == a1 {
+                    let a = a0 as u8;
+                    (a, a, a, a, [a; 8], 0_u64)
+                } else {
+                    let mut alpha = [a0 as u8; 8];
+                    alpha[1] = a1 as u8;
+                    if a0 > a1 {
+                        alpha[2] = div7_u32(6 * a0 + a1);
+                        alpha[3] = div7_u32(5 * a0 + 2 * a1);
+                        alpha[4] = div7_u32(4 * a0 + 3 * a1);
+                        alpha[5] = div7_u32(3 * a0 + 4 * a1);
+                        alpha[6] = div7_u32(2 * a0 + 5 * a1);
+                        alpha[7] = div7_u32(a0 + 6 * a1);
+                    } else {
+                        alpha[2] = div5_u32(4 * a0 + a1);
+                        alpha[3] = div5_u32(3 * a0 + 2 * a1);
+                        alpha[4] = div5_u32(2 * a0 + 3 * a1);
+                        alpha[5] = div5_u32(a0 + 4 * a1);
+                        alpha[6] = 0;
+                        alpha[7] = 255;
+                    }
+                    let ab = u64::from(block[2])
+                        | (u64::from(block[3]) << 8)
+                        | (u64::from(block[4]) << 16)
+                        | (u64::from(block[5]) << 24)
+                        | (u64::from(block[6]) << 32)
+                        | (u64::from(block[7]) << 40);
+                    let a_avg = |i0: u32, i1: u32, i2: u32, i3: u32| -> u8 {
+                        ((2 + u32::from(alpha[((ab >> (i0 * 3)) & 7) as usize])
+                            + u32::from(alpha[((ab >> (i1 * 3)) & 7) as usize])
+                            + u32::from(alpha[((ab >> (i2 * 3)) & 7) as usize])
+                            + u32::from(alpha[((ab >> (i3 * 3)) & 7) as usize]))
+                            >> 2) as u8
+                    };
+                    (
+                        a_avg(0, 1, 4, 5),
+                        a_avg(2, 3, 6, 7),
+                        a_avg(8, 9, 12, 13),
+                        a_avg(10, 11, 14, 15),
+                        alpha,
+                        ab,
+                    )
+                };
+                raw[dst00] = ((q00 >> 2) & 0xff) as u8;
+                raw[dst00 + 1] = ((q00 >> 18) & 0xff) as u8;
+                raw[dst00 + 2] = ((q00 >> 34) & 0xff) as u8;
+                raw[dst00 + 3] = av00;
+                raw[dst00 + 4] = ((q01 >> 2) & 0xff) as u8;
+                raw[dst00 + 5] = ((q01 >> 18) & 0xff) as u8;
+                raw[dst00 + 6] = ((q01 >> 34) & 0xff) as u8;
+                raw[dst00 + 7] = av01;
+                raw[dst10] = ((q10 >> 2) & 0xff) as u8;
+                raw[dst10 + 1] = ((q10 >> 18) & 0xff) as u8;
+                raw[dst10 + 2] = ((q10 >> 34) & 0xff) as u8;
+                raw[dst10 + 3] = av10;
+                raw[dst10 + 4] = ((q11 >> 2) & 0xff) as u8;
+                raw[dst10 + 5] = ((q11 >> 18) & 0xff) as u8;
+                raw[dst10 + 6] = ((q11 >> 34) & 0xff) as u8;
+                raw[dst10 + 7] = av11;
+
+                if is_edge_y || (edges.is_some() && (ix == 0 || ix == INNER - 1)) {
+                    let e = edges.as_deref_mut().unwrap();
+                    let px_at = |i: usize| -> [u8; 4] {
+                        let ci = (cb >> (i * 2)) & 3;
+                        let ai = if a0 == a1 {
+                            0
+                        } else {
+                            ((alpha_bits >> (i * 3)) & 7) as usize
+                        };
+                        [color[ci][0], color[ci][1], color[ci][2], alpha_pal[ai]]
+                    };
+                    if iy == 0 {
+                        for k in 0..4 {
+                            e.top[ix * 4 + k] = px_at(k);
+                        }
+                    }
+                    if iy == INNER - 1 {
+                        for k in 0..4 {
+                            e.bottom[ix * 4 + k] = px_at(12 + k);
+                        }
+                    }
+                    if ix == 0 {
+                        for k in 0..4 {
+                            e.left[iy * 4 + k] = px_at(k * 4);
+                        }
+                    }
+                    if ix == INNER - 1 {
+                        for k in 0..4 {
+                            e.right[iy * 4 + k] = px_at(k * 4 + 3);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Decodes only the block rectangle `[bx0..bx1) x [by0..by1)` of a `144x144` BC3 tile
+    /// directly into `padded` (`144x144` RGBA) at pixel offset `(dst_ox, dst_oy)`.
+    fn decode_bc3_rect_into(
+        bc_tile: &[u8],
+        bx0: usize,
+        bx1: usize,
+        by0: usize,
+        by1: usize,
+        padded: &mut [u8],
+        dst_ox: usize,
+        dst_oy: usize,
+    ) {
+        const BLOCKS: usize = PAD_SIDE / 4;
+        for by in by0..by1 {
+            let row_blocks = by * BLOCKS;
+            let oy = dst_oy + (by - by0) * 4;
+            for bx in bx0..bx1 {
+                let at = (row_blocks + bx) * 16;
+                decode_bc3_block(&bc_tile[at..at + 16], padded, PAD_SIDE, dst_ox + (bx - bx0) * 4, oy);
             }
         }
     }
@@ -1914,6 +2272,19 @@ pub mod se2d {
         best
     }
 
+    const fn alpha_inv_table() -> [u32; 256] {
+        let mut table = [0_u32; 256];
+        let mut i = 1_u32;
+        while i < 256 {
+            table[i as usize] = ((7 << 16) + i / 2) / i;
+            i += 1;
+        }
+        table
+    }
+
+    const ALPHA_INV_LUT: [u32; 256] = alpha_inv_table();
+    const ALPHA_CODE_MAP: [u64; 8] = [0, 2, 3, 4, 5, 6, 7, 1];
+
     fn encode_bc3_block(rgba: &[[u8; 4]; 16]) -> [u8; 16] {
         let mut out = [0_u8; 16];
         let mut amin = 255_u8;
@@ -1924,43 +2295,36 @@ pub mod se2d {
         let mut gmax = 0_u8;
         let mut bmin = 255_u8;
         let mut bmax = 0_u8;
+        let mut sum_r = 0_i32;
+        let mut sum_g = 0_i32;
+        let mut sum_b = 0_i32;
         for pixel in rgba {
-            amin = amin.min(pixel[3]);
-            amax = amax.max(pixel[3]);
-            rmin = rmin.min(pixel[0]);
-            rmax = rmax.max(pixel[0]);
-            gmin = gmin.min(pixel[1]);
-            gmax = gmax.max(pixel[1]);
-            bmin = bmin.min(pixel[2]);
-            bmax = bmax.max(pixel[2]);
+            let (r, g, b, a) = (pixel[0], pixel[1], pixel[2], pixel[3]);
+            amin = amin.min(a);
+            amax = amax.max(a);
+            rmin = rmin.min(r);
+            rmax = rmax.max(r);
+            gmin = gmin.min(g);
+            gmax = gmax.max(g);
+            bmin = bmin.min(b);
+            bmax = bmax.max(b);
+            sum_r += i32::from(r);
+            sum_g += i32::from(g);
+            sum_b += i32::from(b);
         }
-        if amax == amin {
-            out[0] = amin;
-            out[1] = amin;
-        } else {
-            let mut palette = [0_i32; 8];
-            palette[0] = i32::from(amax);
-            palette[1] = i32::from(amin);
-            for i in 1..=6 {
-                palette[i + 1] = (((7 - i as i32) * i32::from(amax) + i as i32 * i32::from(amin)) / 7).clamp(0, 255);
-            }
-            out[0] = amax;
-            out[1] = amin;
+        out[0] = amax;
+        out[1] = amin;
+        if amax != amin {
+            let range = usize::from(amax - amin);
+            let inv = ALPHA_INV_LUT[range];
             let mut alpha_bits = 0_u64;
             for (i, pixel) in rgba.iter().enumerate() {
-                let mut best = (0_u8, i32::MAX);
-                for (index, &value) in palette.iter().enumerate() {
-                    let diff = i32::from(pixel[3]) - value;
-                    let error = diff * diff;
-                    if error < best.1 {
-                        best = (index as u8, error);
-                    }
-                }
-                alpha_bits |= u64::from(best.0) << (i * 3);
+                let d = u32::from(amax - pixel[3]);
+                let q = ((d * inv + (1 << 15)) >> 16).min(7) as usize;
+                alpha_bits |= ALPHA_CODE_MAP[q] << (i * 3);
             }
-            for i in 0..6 {
-                out[2 + i] = ((alpha_bits >> (i * 8)) & 0xff) as u8;
-            }
+            let bytes = alpha_bits.to_le_bytes();
+            out[2..8].copy_from_slice(&bytes[0..6]);
         }
 
         if rmin == rmax && gmin == gmax && bmin == bmax {
@@ -1970,84 +2334,201 @@ pub mod se2d {
             return out;
         }
 
-        let (mut black_marker, mut white_marker) = (0_usize, 0_usize);
-        let mut best_distance = -1_i32;
-        for i in 0..rgba.len() {
-            for j in i + 1..rgba.len() {
-                let mut distance = 0_i32;
-                for ch in 0..3 {
-                    let diff = i32::from(rgba[i][ch]) - i32::from(rgba[j][ch]);
-                    distance += diff * diff;
-                }
-                if distance > best_distance {
-                    best_distance = distance;
-                    black_marker = i;
-                    white_marker = j;
-                }
+        // Sign-aligned bounding box (O(16)): align non-dominant channels by covariance sign
+        // with the widest-range channel, so both anti-correlated edges and noise stay bounded.
+        let dr_box = rmax - rmin;
+        let dg_box = gmax - gmin;
+        let db_box = bmax - bmin;
+        let mr = (sum_r + 8) >> 4;
+        let mg = (sum_g + 8) >> 4;
+        let mb = (sum_b + 8) >> 4;
+        let (e0, e1) = if dr_box >= dg_box && dr_box >= db_box {
+            let (mut cov_rg, mut cov_rb) = (0_i32, 0_i32);
+            for pixel in rgba {
+                let dr = i32::from(pixel[0]) - mr;
+                cov_rg += dr * (i32::from(pixel[1]) - mg);
+                cov_rb += dr * (i32::from(pixel[2]) - mb);
             }
-        }
-        let c0 = to_rgb565([rgba[black_marker][0], rgba[black_marker][1], rgba[black_marker][2]]);
-        let c1 = to_rgb565([rgba[white_marker][0], rgba[white_marker][1], rgba[white_marker][2]]);
+            let (g0, g1) = if cov_rg < 0 { (gmax, gmin) } else { (gmin, gmax) };
+            let (b0, b1) = if cov_rb < 0 { (bmax, bmin) } else { (bmin, bmax) };
+            ([rmin, g0, b0], [rmax, g1, b1])
+        } else if dg_box >= db_box {
+            let (mut cov_gr, mut cov_gb) = (0_i32, 0_i32);
+            for pixel in rgba {
+                let dg = i32::from(pixel[1]) - mg;
+                cov_gr += dg * (i32::from(pixel[0]) - mr);
+                cov_gb += dg * (i32::from(pixel[2]) - mb);
+            }
+            let (r0, r1) = if cov_gr < 0 { (rmax, rmin) } else { (rmin, rmax) };
+            let (b0, b1) = if cov_gb < 0 { (bmax, bmin) } else { (bmin, bmax) };
+            ([r0, gmin, b0], [r1, gmax, b1])
+        } else {
+            let (mut cov_br, mut cov_bg) = (0_i32, 0_i32);
+            for pixel in rgba {
+                let db = i32::from(pixel[2]) - mb;
+                cov_br += db * (i32::from(pixel[0]) - mr);
+                cov_bg += db * (i32::from(pixel[1]) - mg);
+            }
+            let (r0, r1) = if cov_br < 0 { (rmax, rmin) } else { (rmin, rmax) };
+            let (g0, g1) = if cov_bg < 0 { (gmax, gmin) } else { (gmin, gmax) };
+            ([r0, g0, bmin], [r1, g1, bmax])
+        };
+        let c0 = to_rgb565(e0);
+        let c1 = to_rgb565(e1);
         out[8..10].copy_from_slice(&c0.to_le_bytes());
         out[10..12].copy_from_slice(&c1.to_le_bytes());
+        if c0 == c1 {
+            return out;
+        }
         let base0 = rgb565(c0);
         let base1 = rgb565(c1);
-        let mut palette = [[0_u8; 3]; 4];
-        palette[0] = base0;
-        palette[1] = base1;
-        // BC3 always uses four interpolated colours.
-        for ch in 0..3 {
-            palette[2][ch] = ((2 * u16::from(base0[ch]) + u16::from(base1[ch])) / 3) as u8;
-            palette[3][ch] = ((u16::from(base0[ch]) + 2 * u16::from(base1[ch])) / 3) as u8;
-        }
+        let dr = i32::from(base1[0]) - i32::from(base0[0]);
+        let dg = i32::from(base1[1]) - i32::from(base0[1]);
+        let db = i32::from(base1[2]) - i32::from(base0[2]);
+        let m0 = i32::from(base0[0]) * dr + i32::from(base0[1]) * dg + i32::from(base0[2]) * db;
+        let m1 = i32::from(base1[0]) * dr + i32::from(base1[1]) * dg + i32::from(base1[2]) * db;
+        // BC3 always uses four collinear colours at t = 0, 1/3, 2/3, 1.
+        // Midpoint thresholds at t = 1/6, 1/2, 5/6 (scaled by 6):
+        const COLOR_MAP: [u32; 4] = [0, 2, 3, 1];
+        let t0 = 5 * m0 + m1;
+        let t1 = 3 * m0 + 3 * m1;
+        let t2 = m0 + 5 * m1;
+        let (dr6, dg6, db6) = (dr * 6, dg * 6, db * 6);
         let mut color_bits = 0_u32;
         for (i, pixel) in rgba.iter().enumerate() {
-            let (index, _) = nearest_color(&palette, [pixel[0], pixel[1], pixel[2]], 4);
-            color_bits |= (index as u32) << (i * 2);
+            let proj = i32::from(pixel[0]) * dr6 + i32::from(pixel[1]) * dg6 + i32::from(pixel[2]) * db6;
+            let step = usize::from(proj >= t0) + usize::from(proj >= t1) + usize::from(proj >= t2);
+            color_bits |= COLOR_MAP[step] << (i * 2);
         }
         out[12..16].copy_from_slice(&color_bits.to_le_bytes());
         out
     }
 
-    fn encode_bc3(pixels: &[u8], side: usize) -> Vec<u8> {
-        let mut out = Vec::with_capacity(side * side);
+    fn encode_bc3_into(pixels: &[u8], side: usize, out: &mut [u8]) {
         let blocks = side / 4;
+        let row_bytes = side * 4;
+        let mut out_at = 0;
         for by in 0..blocks {
+            let r0 = by * 4 * row_bytes;
+            let r1 = r0 + row_bytes;
+            let r2 = r1 + row_bytes;
+            let r3 = r2 + row_bytes;
             for bx in 0..blocks {
+                let x = bx * 16;
                 let mut block = [[0_u8; 4]; 16];
-                for py in 0..4 {
-                    for px in 0..4 {
-                        let at = ((by * 4 + py) * side + (bx * 4 + px)) * 4;
-                        block[px + py * 4].copy_from_slice(&pixels[at..at + 4]);
-                    }
+                for (row_idx, row_off) in [r0, r1, r2, r3].into_iter().enumerate() {
+                    let s = &pixels[row_off + x..row_off + x + 16];
+                    block[row_idx * 4].copy_from_slice(&s[0..4]);
+                    block[row_idx * 4 + 1].copy_from_slice(&s[4..8]);
+                    block[row_idx * 4 + 2].copy_from_slice(&s[8..12]);
+                    block[row_idx * 4 + 3].copy_from_slice(&s[12..16]);
                 }
-                out.extend_from_slice(&encode_bc3_block(&block));
+                out[out_at..out_at + 16].copy_from_slice(&encode_bc3_block(&block));
+                out_at += 16;
             }
         }
+    }
+
+    fn encode_bc3(pixels: &[u8], side: usize) -> Vec<u8> {
+        let mut out = vec![0_u8; side * side];
+        encode_bc3_into(pixels, side, &mut out);
         out
     }
 
     fn downsample_into(src: &[u8], width: usize, height: usize, out: &mut [u8]) {
         let (dw, dh) = (width / 2, height / 2);
-        let needed = dw * dh * 4;
+        let src_stride = width * 4;
+        let dst_stride = dw * 4;
         for y in 0..dh {
-            let row0 = (y * 2) * width * 4;
-            let row1 = (y * 2 + 1) * width * 4;
-            for x in 0..dw {
-                let a = row0 + x * 8;
-                let b = row1 + x * 8;
-                let dst = (y * dw + x) * 4;
-                for ch in 0..4 {
-                    let sum = 2
-                        + u32::from(src[a + ch])
-                        + u32::from(src[a + 4 + ch])
-                        + u32::from(src[b + ch])
-                        + u32::from(src[b + 4 + ch]);
-                    out[dst + ch] = (sum >> 2) as u8;
-                }
+            let s0 = &src[y * 2 * src_stride..(y * 2 + 1) * src_stride];
+            let s1 = &src[(y * 2 + 1) * src_stride..(y * 2 + 2) * src_stride];
+            let d = &mut out[y * dst_stride..(y + 1) * dst_stride];
+            for ((p0, p1), dst) in s0.chunks_exact(8).zip(s1.chunks_exact(8)).zip(d.chunks_exact_mut(4)) {
+                dst[0] = ((2 + u32::from(p0[0]) + u32::from(p0[4]) + u32::from(p1[0]) + u32::from(p1[4])) >> 2) as u8;
+                dst[1] = ((2 + u32::from(p0[1]) + u32::from(p0[5]) + u32::from(p1[1]) + u32::from(p1[5])) >> 2) as u8;
+                dst[2] = ((2 + u32::from(p0[2]) + u32::from(p0[6]) + u32::from(p1[2]) + u32::from(p1[6])) >> 2) as u8;
+                dst[3] = ((2 + u32::from(p0[3]) + u32::from(p0[7]) + u32::from(p1[3]) + u32::from(p1[7])) >> 2) as u8;
             }
         }
-        debug_assert!(out.len() >= needed);
+    }
+
+    fn downsample_rgba_quadrant(src: &[u8], raw: &mut [u8], dx: usize, dy: usize, edges: Option<&mut TileEdges>) {
+        const HALF: usize = SIDE / 2;
+        const SRC_STRIDE: usize = SIDE * 4;
+        let qx_bytes = dx * HALF * 4;
+        let qy_base = dy * HALF;
+        for ty in 0..HALF {
+            let s0 = &src[ty * 2 * SRC_STRIDE..(ty * 2 + 1) * SRC_STRIDE];
+            let s1 = &src[(ty * 2 + 1) * SRC_STRIDE..(ty * 2 + 2) * SRC_STRIDE];
+            let dst_off = (qy_base + ty) * SRC_STRIDE + qx_bytes;
+            let d = &mut raw[dst_off..dst_off + HALF * 4];
+            for ((p0, p1), dst) in s0.chunks_exact(8).zip(s1.chunks_exact(8)).zip(d.chunks_exact_mut(4)) {
+                dst[0] = ((2 + u32::from(p0[0]) + u32::from(p0[4]) + u32::from(p1[0]) + u32::from(p1[4])) >> 2) as u8;
+                dst[1] = ((2 + u32::from(p0[1]) + u32::from(p0[5]) + u32::from(p1[1]) + u32::from(p1[5])) >> 2) as u8;
+                dst[2] = ((2 + u32::from(p0[2]) + u32::from(p0[6]) + u32::from(p1[2]) + u32::from(p1[6])) >> 2) as u8;
+                dst[3] = ((2 + u32::from(p0[3]) + u32::from(p0[7]) + u32::from(p1[3]) + u32::from(p1[7])) >> 2) as u8;
+            }
+        }
+        if let Some(e) = edges {
+            for x in 0..SIDE {
+                e.top[x].copy_from_slice(&src[x * 4..x * 4 + 4]);
+                let bot = (SIDE - 1) * SRC_STRIDE + x * 4;
+                e.bottom[x].copy_from_slice(&src[bot..bot + 4]);
+            }
+            for y in 0..SIDE {
+                let row = y * SRC_STRIDE;
+                e.left[y].copy_from_slice(&src[row..row + 4]);
+                e.right[y].copy_from_slice(&src[row + (SIDE - 1) * 4..row + SIDE * 4]);
+            }
+        }
+    }
+
+    fn fill_missing_quadrant(raw: &mut [u8], dx: usize, dy: usize, edges: &TileEdges, edge_x: bool, edge_y: bool) {
+        const HALF: usize = SIDE / 2;
+        const STRIDE: usize = SIDE * 4;
+        let qx_bytes = dx * HALF * 4;
+        let qy_base = dy * HALF;
+        let avg2 = |a: [u8; 4], b: [u8; 4]| -> [u8; 4] {
+            [
+                ((1 + u32::from(a[0]) + u32::from(b[0])) >> 1) as u8,
+                ((1 + u32::from(a[1]) + u32::from(b[1])) >> 1) as u8,
+                ((1 + u32::from(a[2]) + u32::from(b[2])) >> 1) as u8,
+                ((1 + u32::from(a[3]) + u32::from(b[3])) >> 1) as u8,
+            ]
+        };
+        if edge_x && edge_y {
+            let corner = match (dx, dy) {
+                (0, 0) => edges.top[0],
+                (1, 0) => edges.top[SIDE - 1],
+                (0, 1) => edges.bottom[0],
+                _ => edges.bottom[SIDE - 1],
+            };
+            for ty in 0..HALF {
+                let dst_off = (qy_base + ty) * STRIDE + qx_bytes;
+                for px in raw[dst_off..dst_off + HALF * 4].chunks_exact_mut(4) {
+                    px.copy_from_slice(&corner);
+                }
+            }
+        } else if edge_x {
+            let col = if dx == 1 { &edges.right } else { &edges.left };
+            for ty in 0..HALF {
+                let px = avg2(col[ty * 2], col[ty * 2 + 1]);
+                let dst_off = (qy_base + ty) * STRIDE + qx_bytes;
+                for dst in raw[dst_off..dst_off + HALF * 4].chunks_exact_mut(4) {
+                    dst.copy_from_slice(&px);
+                }
+            }
+        } else {
+            let row = if dy == 1 { &edges.bottom } else { &edges.top };
+            let mut line = [0_u8; HALF * 4];
+            for tx in 0..HALF {
+                line[tx * 4..tx * 4 + 4].copy_from_slice(&avg2(row[tx * 2], row[tx * 2 + 1]));
+            }
+            for ty in 0..HALF {
+                let dst_off = (qy_base + ty) * STRIDE + qx_bytes;
+                raw[dst_off..dst_off + HALF * 4].copy_from_slice(&line);
+            }
+        }
     }
 
     fn downsample(src: &[u8], width: usize, height: usize) -> Vec<u8> {
@@ -2470,19 +2951,527 @@ pub mod se2d {
         Ok(padded)
     }
 
-    fn encode_tile_payload(padded: &[u8]) -> (u32, Vec<u8>) {
-        let first_pixel = &padded[0..4];
-        if padded.chunks_exact(4).all(|pixel| pixel == first_pixel) {
-            return (0, first_pixel.to_vec());
+    #[derive(Clone, Copy)]
+    enum ChunkCompression {
+        Raw,
+        Lz4,
+        FastLz,
+    }
+
+    #[derive(Clone, Copy)]
+    struct RawChunkRef {
+        codec: u32,
+        parameter: u32,
+        start: usize,
+        len: usize,
+    }
+
+    struct RawChunkStore {
+        arena: Vec<u8>,
+        entries: Vec<(usize, RawChunkRef)>,
+    }
+
+    impl RawChunkStore {
+        fn new() -> Self {
+            Self {
+                arena: Vec::new(),
+                entries: Vec::new(),
+            }
         }
-        let bc_tile = encode_bc3(padded, PAD_SIDE);
-        let mut mip_pixels = vec![0_u8; MIP_SIDE * MIP_SIDE * 4];
-        downsample_into(padded, PAD_SIDE, PAD_SIDE, &mut mip_pixels);
-        let bc_mip = encode_bc3(&mip_pixels, MIP_SIDE);
-        let mut bc = Vec::with_capacity(BC_TILE + BC_MIP);
-        bc.extend_from_slice(&bc_tile);
-        bc.extend_from_slice(&bc_mip);
-        (9, lz4_compress(&bc))
+
+        fn clear(&mut self) {
+            self.arena.clear();
+            self.entries.clear();
+        }
+
+        fn push(&mut self, flat_index: usize, codec: u32, parameter: u32, data: &[u8]) {
+            let start = self.arena.len();
+            self.arena.extend_from_slice(data);
+            self.entries.push((
+                flat_index,
+                RawChunkRef {
+                    codec,
+                    parameter,
+                    start,
+                    len: data.len(),
+                },
+            ));
+        }
+
+        fn finish(&mut self) {
+            self.entries.sort_unstable_by_key(|&(fi, _)| fi);
+        }
+
+        #[inline]
+        fn get(&self, flat_index: usize) -> Option<(u32, u32, &[u8])> {
+            let idx = self.entries.binary_search_by_key(&flat_index, |&(fi, _)| fi).ok()?;
+            let r = self.entries[idx].1;
+            Some((r.codec, r.parameter, &self.arena[r.start..r.start + r.len]))
+        }
+    }
+
+    fn resolve_codec_methods(codecs: &[Codec]) -> HashMap<u32, ChunkCompression> {
+        let mut map = HashMap::with_capacity(codecs.len());
+        for codec in codecs {
+            if codec.kind == 9 && codec.settings.len() >= 18 {
+                let bytes = &codec.settings[2..18];
+                let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+                let method = match &bytes[..end] {
+                    b"raw" => Some(ChunkCompression::Raw),
+                    b"lz4" => Some(ChunkCompression::Lz4),
+                    b"lz77" | b"fastlz" => Some(ChunkCompression::FastLz),
+                    _ => None,
+                };
+                if let Some(method) = method {
+                    map.insert(codec.id, method);
+                }
+            }
+        }
+        map
+    }
+
+    fn decompress_chunk_prefix<'a>(
+        parameter: u32,
+        data: &'a [u8],
+        methods: &HashMap<u32, ChunkCompression>,
+        stop_at: usize,
+        decomp_buf: &'a mut Vec<u8>,
+    ) -> std::result::Result<&'a [u8], String> {
+        let method = methods
+            .get(&parameter)
+            .copied()
+            .ok_or_else(|| "unknown or unsupported codec parameter block".to_string())?;
+        let slice = match method {
+            ChunkCompression::Raw => {
+                if data.len() < stop_at {
+                    return Err("raw tile is too short".to_string());
+                }
+                &data[..stop_at]
+            }
+            ChunkCompression::Lz4 => {
+                lz4_decompress_into(data, BC_TILE + BC_MIP, stop_at, decomp_buf)?;
+                if decomp_buf.len() < stop_at {
+                    return Err("decompressed tile is too short".to_string());
+                }
+                &decomp_buf[..stop_at]
+            }
+            ChunkCompression::FastLz => {
+                fastlz_decompress_into(data, BC_TILE + BC_MIP, stop_at, decomp_buf)?;
+                if decomp_buf.len() < stop_at {
+                    return Err("decompressed tile is too short".to_string());
+                }
+                &decomp_buf[..stop_at]
+            }
+        };
+        Ok(slice)
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "downsample helper takes chunk fields, destination quadrant and scratch buffer"
+    )]
+    fn downsample_source_chunk_quadrant(
+        codec: u32,
+        parameter: u32,
+        data: &[u8],
+        methods: &HashMap<u32, ChunkCompression>,
+        raw: &mut [u8],
+        dx: usize,
+        dy: usize,
+        edges: Option<&mut TileEdges>,
+        decomp_buf: &mut Vec<u8>,
+    ) -> std::result::Result<(), String> {
+        match codec {
+            0 => {
+                if data.len() != 4 {
+                    return Err("uniform chunk is not four bytes".to_string());
+                }
+                let px = [data[0], data[1], data[2], data[3]];
+                const HALF: usize = SIDE / 2;
+                const STRIDE: usize = SIDE * 4;
+                let qx_bytes = dx * HALF * 4;
+                let qy_base = dy * HALF;
+                for ty in 0..HALF {
+                    let dst_off = (qy_base + ty) * STRIDE + qx_bytes;
+                    for dst in raw[dst_off..dst_off + HALF * 4].chunks_exact_mut(4) {
+                        dst.copy_from_slice(&px);
+                    }
+                }
+                if let Some(e) = edges {
+                    e.fill_uniform(px);
+                }
+                Ok(())
+            }
+            9 => {
+                let bc = decompress_chunk_prefix(parameter, data, methods, BC_TILE, decomp_buf)?;
+                decode_bc3_quadrant_downsample(bc, raw, dx, dy, edges);
+                Ok(())
+            }
+            other => Err(format!("unsupported tile codec {other}")),
+        }
+    }
+
+    struct WorkerScratch {
+        padded: Vec<u8>,
+        mip: Vec<u8>,
+        bc: Vec<u8>,
+        decomp: Vec<u8>,
+        lz4_table: [u16; 2048],
+        lz4_out: Vec<u8>,
+    }
+
+    impl WorkerScratch {
+        fn new() -> Self {
+            Self {
+                padded: vec![0_u8; PAD_SIDE * PAD_SIDE * 4],
+                mip: vec![0_u8; MIP_SIDE * MIP_SIDE * 4],
+                bc: vec![0_u8; BC_TILE + BC_MIP],
+                decomp: Vec::with_capacity(BC_TILE + BC_MIP),
+                lz4_table: [u16::MAX; 2048],
+                lz4_out: Vec::with_capacity(BC_TILE + BC_MIP + 256),
+            }
+        }
+    }
+
+    const TILE_RGBA_BYTES: usize = SIDE * SIDE * 4;
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "pad-and-encode helper takes immutable level tables and reusable worker scratch"
+    )]
+    fn pad_and_encode_tile(
+        x: u32,
+        y: u32,
+        layer: u32,
+        lw: u32,
+        lh: u32,
+        level_grid: &[u32],
+        curr_gen_idx: &[u32],
+        curr_tiles: &[Vec<u8>],
+        raw_chunks: &RawChunkStore,
+        methods: &HashMap<u32, ChunkCompression>,
+        scratch: &mut WorkerScratch,
+    ) -> std::result::Result<(u32, Vec<u8>), String> {
+        let center_slot = curr_gen_idx[(layer + (x + y * lw) * LAYERS) as usize];
+        if center_slot == NO_TILE {
+            return Err("generated tile has no centre".to_string());
+        }
+        let center = curr_tiles[center_slot as usize].as_slice();
+        let padded = &mut scratch.padded;
+        let border = BORDER as usize;
+        const CENTER_ROW: usize = SIDE * 4;
+        const PAD_ROW: usize = PAD_SIDE * 4;
+        for row in 0..SIDE {
+            let src = row * CENTER_ROW;
+            let dst = (row + border) * PAD_ROW + border * 4;
+            padded[dst..dst + CENTER_ROW].copy_from_slice(&center[src..src + CENTER_ROW]);
+        }
+        let first_row = &center[..CENTER_ROW];
+        let last_row = &center[(SIDE - 1) * CENTER_ROW..SIDE * CENTER_ROW];
+        for row in 0..border {
+            let top = row * PAD_ROW + border * 4;
+            padded[top..top + CENTER_ROW].copy_from_slice(first_row);
+            let bottom = (border + SIDE + row) * PAD_ROW + border * 4;
+            padded[bottom..bottom + CENTER_ROW].copy_from_slice(last_row);
+        }
+        for row in 0..PAD_SIDE {
+            let row_start = row * PAD_ROW;
+            let left = row_start + border * 4;
+            let left_pixel = [padded[left], padded[left + 1], padded[left + 2], padded[left + 3]];
+            for dst in padded[row_start..left].chunks_exact_mut(4) {
+                dst.copy_from_slice(&left_pixel);
+            }
+            let right = row_start + (border + SIDE - 1) * 4;
+            let right_pixel = [padded[right], padded[right + 1], padded[right + 2], padded[right + 3]];
+            for dst in padded[row_start + (border + SIDE) * 4..row_start + PAD_ROW].chunks_exact_mut(4) {
+                dst.copy_from_slice(&right_pixel);
+            }
+        }
+        for dy in -1_i32..=1 {
+            for dx in -1_i32..=1 {
+                if dx == 0 && dy == 0 {
+                    continue;
+                }
+                let nx = x as i32 + dx;
+                let ny = y as i32 + dy;
+                if nx < 0 || ny < 0 || nx >= lw as i32 || ny >= lh as i32 {
+                    continue;
+                }
+                let (nx, ny) = (nx as u32, ny as u32);
+                let src_offset_x = if dx < 0 { SIDE - border } else { 0 };
+                let src_offset_y = if dy < 0 { SIDE - border } else { 0 };
+                let dst_offset_x = if dx < 0 {
+                    0
+                } else if dx == 0 {
+                    border
+                } else {
+                    border + SIDE
+                };
+                let dst_offset_y = if dy < 0 {
+                    0
+                } else if dy == 0 {
+                    border
+                } else {
+                    border + SIDE
+                };
+                let extent_x = if dx == 0 { SIDE } else { border };
+                let extent_y = if dy == 0 { SIDE } else { border };
+                let n_cell = (layer + (nx + ny * lw) * LAYERS) as usize;
+                let gen_slot = curr_gen_idx[n_cell];
+                if gen_slot != NO_TILE {
+                    let pixels = curr_tiles[gen_slot as usize].as_slice();
+                    for py in 0..extent_y {
+                        let src = ((src_offset_y + py) * SIDE + src_offset_x) * 4;
+                        let dst = ((dst_offset_y + py) * PAD_SIDE + dst_offset_x) * 4;
+                        padded[dst..dst + extent_x * 4].copy_from_slice(&pixels[src..src + extent_x * 4]);
+                    }
+                } else {
+                    let index = level_grid[n_cell];
+                    if index == NO_TILE || (index & OTHER_LEVEL) != 0 {
+                        continue;
+                    }
+                    let (codec, parameter, data) =
+                        raw_chunks.get(index as usize).ok_or("missing neighbor source chunk")?;
+                    match codec {
+                        0 => {
+                            if data.len() != 4 {
+                                return Err("uniform chunk is not four bytes".to_string());
+                            }
+                            let px = [data[0], data[1], data[2], data[3]];
+                            for py in 0..extent_y {
+                                let dst = ((dst_offset_y + py) * PAD_SIDE + dst_offset_x) * 4;
+                                for out_px in padded[dst..dst + extent_x * 4].chunks_exact_mut(4) {
+                                    out_px.copy_from_slice(&px);
+                                }
+                            }
+                        }
+                        9 => {
+                            const SKIP: usize = BORDER as usize / 4;
+                            const BLOCKS: usize = PAD_SIDE / 4;
+                            let bx0 = SKIP + src_offset_x / 4;
+                            let bx1 = bx0 + extent_x / 4;
+                            let by0 = SKIP + src_offset_y / 4;
+                            let by1 = by0 + extent_y / 4;
+                            let stop_at = by1 * BLOCKS * 16;
+                            let bc = decompress_chunk_prefix(parameter, data, methods, stop_at, &mut scratch.decomp)?;
+                            decode_bc3_rect_into(bc, bx0, bx1, by0, by1, padded, dst_offset_x, dst_offset_y);
+                        }
+                        other => return Err(format!("unsupported tile codec {other}")),
+                    }
+                }
+            }
+        }
+        let first_word = u32::from_ne_bytes([padded[0], padded[1], padded[2], padded[3]]);
+        if padded
+            .chunks_exact(4)
+            .all(|pixel| u32::from_ne_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]) == first_word)
+        {
+            return Ok((0, padded[0..4].to_vec()));
+        }
+        encode_bc3_into(padded, PAD_SIDE, &mut scratch.bc[..BC_TILE]);
+        downsample_into(padded, PAD_SIDE, PAD_SIDE, &mut scratch.mip);
+        encode_bc3_into(&scratch.mip, MIP_SIDE, &mut scratch.bc[BC_TILE..]);
+        lz4_compress_with(&scratch.bc, &mut scratch.lz4_table, &mut scratch.lz4_out);
+        Ok((9, scratch.lz4_out.clone()))
+    }
+
+    struct CachedPage {
+        entries_end: u32,
+        offsets: Vec<u32>,
+        next_offsets: Vec<u32>,
+        prefix_start: u32,
+        prefix: Vec<u8>,
+    }
+
+    struct GtpPageCache {
+        pages: HashMap<(u16, u16), CachedPage>,
+        io_buf: Vec<u8>,
+        items_buf: Vec<(usize, u32, u32)>,
+        exact_buf: Vec<u8>,
+    }
+
+    impl GtpPageCache {
+        fn new() -> Self {
+            Self {
+                pages: HashMap::new(),
+                io_buf: Vec::new(),
+                items_buf: Vec::new(),
+                exact_buf: Vec::new(),
+            }
+        }
+
+        fn ensure_page(
+            &mut self,
+            page_file: u16,
+            page_index: u16,
+            name: &str,
+            read_into: &mut dyn FnMut(&str, u64, &mut [u8]) -> std::result::Result<(), String>,
+        ) -> std::result::Result<&CachedPage, String> {
+            let key = (page_file, page_index);
+            if !self.pages.contains_key(&key) {
+                let page_start = u64::from(page_index)
+                    .checked_mul(GTP_PAGE as u64)
+                    .ok_or("page offset overflow")?;
+                let table_rel: u32 = if page_index == 0 { GTP_HEADER as u32 } else { 0 };
+                let table_offset = page_start
+                    .checked_add(u64::from(table_rel))
+                    .ok_or("page table overflow")?;
+                let prefix_len = 4096_usize.min(GTP_PAGE - table_rel as usize);
+                let mut prefix = vec![0_u8; prefix_len];
+                read_into(name, table_offset, &mut prefix)?;
+                let num = read_u32(&prefix, 0).ok_or("short page chunk table")? as usize;
+                let table_bytes = num
+                    .checked_mul(4)
+                    .and_then(|n| n.checked_add(4))
+                    .ok_or("page table overflow")?;
+                let entries_end = u64::from(table_rel)
+                    .checked_add(table_bytes as u64)
+                    .ok_or("page table overflow")?;
+                if entries_end > GTP_PAGE as u64 {
+                    return Err("page chunk table exceeds page".to_string());
+                }
+                if table_bytes > prefix.len() {
+                    let old_len = prefix.len();
+                    prefix.resize(table_bytes, 0);
+                    read_into(name, table_offset + old_len as u64, &mut prefix[old_len..])?;
+                }
+                let mut offsets = Vec::with_capacity(num);
+                let mut strictly_inc = true;
+                let mut prev = 0_u32;
+                for i in 0..num {
+                    let off = read_u32(&prefix, 4 + i * 4).ok_or("short chunk offset")?;
+                    if i > 0 && off <= prev {
+                        strictly_inc = false;
+                    }
+                    prev = off;
+                    offsets.push(off);
+                }
+                let mut next_offsets = vec![GTP_PAGE as u32; num];
+                if strictly_inc {
+                    for i in 0..num.saturating_sub(1) {
+                        next_offsets[i] = offsets[i + 1];
+                    }
+                }
+                self.pages.insert(
+                    key,
+                    CachedPage {
+                        entries_end: entries_end as u32,
+                        offsets,
+                        next_offsets,
+                        prefix_start: table_rel,
+                        prefix,
+                    },
+                );
+            }
+            self.pages.get(&key).ok_or_else(|| "cached page missing".to_string())
+        }
+
+        fn read_batch(
+            &mut self,
+            requests: &mut [(usize, u16, u16, u16)],
+            page_files: &[u8],
+            page_names: &mut [Option<String>],
+            read_into: &mut dyn FnMut(&str, u64, &mut [u8]) -> std::result::Result<(), String>,
+            out: &mut RawChunkStore,
+        ) -> std::result::Result<(), String> {
+            requests.sort_unstable_by_key(|&(_, pf, pi, ci)| (pf, pi, ci));
+            let mut idx = 0;
+            while idx < requests.len() {
+                let (_, pf, pi, _) = requests[idx];
+                let mut end = idx + 1;
+                while end < requests.len() && requests[end].1 == pf && requests[end].2 == pi {
+                    end += 1;
+                }
+                let slot = page_names
+                    .get_mut(usize::from(pf))
+                    .ok_or("page file index out of range")?;
+                if slot.is_none() {
+                    *slot = Some(page_name(page_files, pf).ok_or("page file index out of range")?);
+                }
+                let name = slot.as_deref().ok_or("page file index out of range")?;
+                self.ensure_page(pf, pi, name, read_into)?;
+                let page_start = u64::from(pi) * GTP_PAGE as u64;
+                self.items_buf.clear();
+                {
+                    let page = self.pages.get(&(pf, pi)).ok_or("cached page missing")?;
+                    for &(flat_index, _, _, chunk_index) in &requests[idx..end] {
+                        let ci = usize::from(chunk_index);
+                        let rel = *page.offsets.get(ci).ok_or("page chunk index out of range")?;
+                        if rel < page.entries_end {
+                            return Err("chunk offset inside table".to_string());
+                        }
+                        if u64::from(rel) + 12 > GTP_PAGE as u64 {
+                            return Err("chunk header exceeds page".to_string());
+                        }
+                        let max_chunk_span = (12 + BC_TILE + BC_MIP) as u32;
+                        let end_hint = page.next_offsets[ci]
+                            .min(rel.saturating_add(max_chunk_span))
+                            .max(rel + 12)
+                            .min(GTP_PAGE as u32);
+                        self.items_buf.push((flat_index, rel, end_hint));
+                    }
+                }
+                self.items_buf.sort_unstable_by_key(|&(_, rel, _)| rel);
+                const MAX_GAP: u32 = 32 * 1024;
+                const MAX_SPAN: u32 = 256 * 1024;
+                let mut j = 0;
+                while j < self.items_buf.len() {
+                    let span_start = self.items_buf[j].1;
+                    let mut span_end = self.items_buf[j].2;
+                    let mut k = j + 1;
+                    while k < self.items_buf.len() {
+                        let (_, next_rel, next_end) = self.items_buf[k];
+                        let candidate_end = span_end.max(next_end);
+                        if next_rel <= span_end.saturating_add(MAX_GAP)
+                            && candidate_end.saturating_sub(span_start) <= MAX_SPAN
+                        {
+                            span_end = candidate_end;
+                            k += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    let span_len = (span_end - span_start) as usize;
+                    let page = self.pages.get(&(pf, pi)).ok_or("cached page missing")?;
+                    let prefix_end = page.prefix_start + page.prefix.len() as u32;
+                    let in_prefix = span_start >= page.prefix_start && span_end <= prefix_end;
+                    if !in_prefix {
+                        self.io_buf.resize(span_len, 0);
+                        read_into(name, page_start + u64::from(span_start), &mut self.io_buf)?;
+                    }
+                    for &(flat_index, rel, _) in &self.items_buf[j..k] {
+                        let off = (rel - span_start) as usize;
+                        let buf: &[u8] = if in_prefix {
+                            let p_off = (span_start - page.prefix_start) as usize;
+                            &page.prefix[p_off..p_off + span_len]
+                        } else {
+                            &self.io_buf[..span_len]
+                        };
+                        let codec = read_u32(buf, off).ok_or("short chunk header")?;
+                        let parameter = read_u32(buf, off + 4).ok_or("short chunk header")?;
+                        let size = read_u32(buf, off + 8).ok_or("short chunk header")? as usize;
+                        let data_end = u64::from(rel)
+                            .checked_add(12)
+                            .and_then(|v| v.checked_add(size as u64))
+                            .ok_or("chunk data overflow")?;
+                        if data_end > GTP_PAGE as u64 {
+                            return Err("chunk data exceeds page".to_string());
+                        }
+                        if off + 12 + size <= buf.len() {
+                            out.push(flat_index, codec, parameter, &buf[off + 12..off + 12 + size]);
+                        } else {
+                            self.exact_buf.resize(size, 0);
+                            read_into(name, page_start + u64::from(rel) + 12, &mut self.exact_buf)?;
+                            out.push(flat_index, codec, parameter, &self.exact_buf);
+                        }
+                    }
+                    j = k;
+                }
+                idx = end;
+            }
+            out.finish();
+            Ok(())
+        }
     }
 
     struct Merged2D {
@@ -2492,17 +3481,199 @@ pub mod se2d {
         generated_page_name: Option<String>,
     }
 
+    enum ChunkSource<'a> {
+        PerChunk(&'a mut dyn FnMut(&str, u16, u16) -> std::result::Result<(u32, u32, Vec<u8>), String>),
+        Ranges {
+            read_into: &'a mut dyn FnMut(&str, u64, &mut [u8]) -> std::result::Result<(), String>,
+            cache: GtpPageCache,
+        },
+    }
+
+    impl ChunkSource<'_> {
+        fn read_batch(
+            &mut self,
+            requests: &mut [(usize, u16, u16, u16)],
+            page_files: &[u8],
+            page_names: &mut [Option<String>],
+            out: &mut RawChunkStore,
+        ) -> std::result::Result<(), String> {
+            match self {
+                ChunkSource::PerChunk(read_chunk) => {
+                    requests.sort_unstable_by_key(|&(_, pf, pi, ci)| (pf, pi, ci));
+                    for &(flat_index, pf, pi, ci) in requests.iter() {
+                        let slot = page_names
+                            .get_mut(usize::from(pf))
+                            .ok_or("page file index out of range")?;
+                        if slot.is_none() {
+                            *slot = Some(page_name(page_files, pf).ok_or("page file index out of range")?);
+                        }
+                        let name = slot.as_deref().ok_or("page file index out of range")?;
+                        let (codec, parameter, data) = read_chunk(name, pi, ci)?;
+                        out.push(flat_index, codec, parameter, &data);
+                    }
+                    out.finish();
+                    Ok(())
+                }
+                ChunkSource::Ranges { read_into, cache } => {
+                    cache.read_batch(requests, page_files, page_names, *read_into, out)
+                }
+            }
+        }
+    }
+
+    fn validate_flat_request(
+        flat_index: usize,
+        flat: &[u8],
+        packed: &[u32],
+        page_files: &[u8],
+    ) -> std::result::Result<(usize, u16, u16, u16), String> {
+        let entry = flat
+            .get(flat_index * FLAT_TILE..flat_index * FLAT_TILE + FLAT_TILE)
+            .ok_or("flat tile index out of range")?;
+        let page_file = read_u16(entry, 0).ok_or("short flat tile entry")?;
+        let page_index = read_u16(entry, 2).ok_or("short flat tile entry")?;
+        let chunk_index = read_u16(entry, 4).ok_or("short flat tile entry")?;
+        let packed_index =
+            usize::try_from(read_u32(entry, 8).ok_or("short flat tile entry")?).map_err(|_| "packed index overflow")?;
+        let packed_id = *packed.get(packed_index).ok_or("packed tile index out of range")?;
+        if packed_id & 0xf >= LAYERS || ((packed_id >> 4) & 0xf) >= MAX_LEVELS {
+            return Err("packed tile id is invalid".to_string());
+        }
+        let page_entry = page_files
+            .get(usize::from(page_file) * PAGE_FILE..usize::from(page_file) * PAGE_FILE + PAGE_FILE)
+            .ok_or("page file index out of range")?;
+        let num_pages = read_u32(page_entry, 512).ok_or("short page file entry")?;
+        if u32::from(page_index) >= num_pages {
+            return Err("page index out of range".to_string());
+        }
+        Ok((flat_index, page_file, page_index, chunk_index))
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "tile generator writes directly into pre-allocated slab slice"
+    )]
+    fn generate_tile_raw_into(
+        x: u32,
+        y: u32,
+        layer: u32,
+        prev_w: u32,
+        prev_h: u32,
+        prev_grid: &[u32],
+        prev_gen_idx: &[u32],
+        prev_tiles: &[Vec<u8>],
+        raw_chunks: &RawChunkStore,
+        methods: &HashMap<u32, ChunkCompression>,
+        decomp_buf: &mut Vec<u8>,
+        raw: &mut [u8],
+    ) -> std::result::Result<(), String> {
+        #[derive(Clone, Copy)]
+        enum QuadSrc<'a> {
+            Missing,
+            Generated(&'a [u8]),
+            Chunk(u32, u32, &'a [u8]),
+        }
+        let mut quads = [QuadSrc::Missing; 4];
+        let mut present_count = 0_usize;
+        let mut first_existing = 0_usize;
+        for dy in 0..2_u32 {
+            for dx in 0..2_u32 {
+                let px = x * 2 + dx;
+                let py = y * 2 + dy;
+                let q = (dy * 2 + dx) as usize;
+                if px >= prev_w || py >= prev_h {
+                    continue;
+                }
+                let cell = (layer + (px + py * prev_w) * LAYERS) as usize;
+                let prev_slot = prev_gen_idx.get(cell).copied().unwrap_or(NO_TILE);
+                let src = if prev_slot != NO_TILE {
+                    QuadSrc::Generated(prev_tiles[prev_slot as usize].as_slice())
+                } else {
+                    let prev_index = prev_grid[cell];
+                    if prev_index == NO_TILE || (prev_index & OTHER_LEVEL) != 0 {
+                        QuadSrc::Missing
+                    } else {
+                        let (codec, param, data) = raw_chunks
+                            .get(prev_index as usize)
+                            .ok_or("missing source quadrant chunk")?;
+                        QuadSrc::Chunk(codec, param, data)
+                    }
+                };
+                if !matches!(src, QuadSrc::Missing) {
+                    if present_count == 0 {
+                        first_existing = q;
+                    }
+                    present_count += 1;
+                }
+                quads[q] = src;
+            }
+        }
+        let need_edges = present_count < 4;
+        let mut edges_arr = if need_edges {
+            Some([TileEdges::new(), TileEdges::new(), TileEdges::new(), TileEdges::new()])
+        } else {
+            None
+        };
+        for dy in 0..2_usize {
+            for dx in 0..2_usize {
+                let q = dy * 2 + dx;
+                let edges = edges_arr.as_mut().map(|arr| &mut arr[q]);
+                match quads[q] {
+                    QuadSrc::Missing => {}
+                    QuadSrc::Generated(pixels) => {
+                        downsample_rgba_quadrant(pixels, raw, dx, dy, edges);
+                    }
+                    QuadSrc::Chunk(codec, param, data) => {
+                        downsample_source_chunk_quadrant(codec, param, data, methods, raw, dx, dy, edges, decomp_buf)?;
+                    }
+                }
+            }
+        }
+        if let Some(edges_arr) = &edges_arr {
+            for dy in 0..2_u32 {
+                for dx in 0..2_u32 {
+                    let q = (dy * 2 + dx) as usize;
+                    if !matches!(quads[q], QuadSrc::Missing) {
+                        continue;
+                    }
+                    let sx = first_existing as u32 % 2;
+                    let sy = first_existing as u32 / 2;
+                    let want_x = if dx == 0 { 1 } else { 0 };
+                    let want_y = if dy == 0 { 1 } else { 0 };
+                    let (sdx, sdy) = if !matches!(quads[(sy * 2 + want_x) as usize], QuadSrc::Missing) {
+                        (want_x, sy)
+                    } else if !matches!(quads[(want_y * 2 + sx) as usize], QuadSrc::Missing) {
+                        (sx, want_y)
+                    } else {
+                        (sx, sy)
+                    };
+                    let sq = (sdy * 2 + sdx) as usize;
+                    fill_missing_quadrant(raw, dx as usize, dy as usize, &edges_arr[sq], dx != sdx, dy != sdy);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn extend_u32_le(file: &mut Vec<u8>, words: &[u32]) {
+        let start = file.len();
+        file.resize(start + words.len() * 4, 0);
+        for (dst, &word) in file[start..].chunks_exact_mut(4).zip(words) {
+            dst.copy_from_slice(&word.to_le_bytes());
+        }
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "decode/write helpers take one argument per format field"
     )]
-    fn merge_2d_reader(
+    fn merge_2d_with_source(
         sources: &[Source],
         placement: &[(usize, u32, u32)],
         width: u32,
         height: u32,
         merge_id: u64,
-        read_chunk: &mut dyn FnMut(&str, u16, u16) -> std::result::Result<(u32, u32, Vec<u8>), String>,
+        chunk_source: &mut ChunkSource<'_>,
     ) -> std::result::Result<Merged2D, String> {
         if placement.is_empty()
             || width < height
@@ -2545,9 +3716,10 @@ pub mod se2d {
             texture_capacity = texture_capacity
                 .saturating_add(source.textures.iter().map(|texture| texture.node.len()).sum::<usize>());
         }
-        let mut flat: Vec<u8> = Vec::with_capacity(flat_capacity);
-        let mut packed: Vec<u32> = Vec::with_capacity(packed_capacity);
-        let mut page_files: Vec<u8> = Vec::with_capacity(page_capacity);
+        let mip_headroom = 2048_usize;
+        let mut flat: Vec<u8> = Vec::with_capacity(flat_capacity.saturating_add(mip_headroom * FLAT_TILE));
+        let mut packed: Vec<u32> = Vec::with_capacity(packed_capacity.saturating_add(mip_headroom));
+        let mut page_files: Vec<u8> = Vec::with_capacity(page_capacity.saturating_add(PAGE_FILE));
         let mut codecs: Vec<Codec> = Vec::new();
         let mut textures: Vec<u8> = Vec::with_capacity(texture_capacity);
 
@@ -2567,21 +3739,21 @@ pub mod se2d {
             let page_offset = u16::try_from(page_files.len() / PAGE_FILE).map_err(|_| "too many source page files")?;
             page_files.extend_from_slice(&source.page_files);
             let flat_offset = u32::try_from(flat.len() / FLAT_TILE).map_err(|_| "too many flat tiles")?;
-            if flat_offset >= 0x8000_0000 {
+            if flat_offset >= OTHER_LEVEL {
                 return Err("flat tile index exceeds 31 bits".to_string());
             }
             let packed_offset = u32::try_from(packed.len()).map_err(|_| "too many packed tiles")?;
-            for entry in source.flat_tiles.chunks_exact(FLAT_TILE) {
-                let mut copy: [u8; FLAT_TILE] = entry.try_into().map_err(|_| "short flat tile entry".to_string())?;
-                let page_file = read_u16(entry, 0)
-                    .and_then(|value| value.checked_add(page_offset))
+            let flat_start = flat.len();
+            flat.extend_from_slice(&source.flat_tiles);
+            for dst in flat[flat_start..].chunks_exact_mut(FLAT_TILE) {
+                let page_file = u16::from_le_bytes([dst[0], dst[1]])
+                    .checked_add(page_offset)
                     .ok_or("page file index overflow")?;
-                copy[0..2].copy_from_slice(&page_file.to_le_bytes());
-                let packed_index = read_u32(entry, 8)
-                    .and_then(|value| value.checked_add(packed_offset))
+                dst[0..2].copy_from_slice(&page_file.to_le_bytes());
+                let packed_index = u32::from_le_bytes([dst[8], dst[9], dst[10], dst[11]])
+                    .checked_add(packed_offset)
                     .ok_or("packed tile index overflow")?;
-                copy[8..12].copy_from_slice(&packed_index.to_le_bytes());
-                flat.extend_from_slice(&copy);
+                dst[8..12].copy_from_slice(&packed_index.to_le_bytes());
             }
             for &tile in &source.packed_tiles {
                 let layer = tile & 0xf;
@@ -2595,37 +3767,43 @@ pub mod se2d {
                 }
                 packed.push(layer | (level << 4) | (ny << 8) | (nx << 20));
             }
+            let source_flat_count =
+                u32::try_from(source.flat_tiles.len() / FLAT_TILE).map_err(|_| "too many flat tiles")?;
+            if flat_offset
+                .checked_add(source_flat_count)
+                .is_none_or(|end| end >= OTHER_LEVEL)
+            {
+                return Err("flat tile index overflow".to_string());
+            }
             for (level, source_tiles) in source.levels.iter().enumerate() {
                 if level >= level_count {
                     return Err("source has too many levels".to_string());
                 }
                 let shift = u32::try_from(level).map_err(|_| "level overflow")?;
-                let sw = source.width >> shift;
-                let sh = source.height >> shift;
-                let dx = x >> shift;
-                let dy = y >> shift;
-                let dw = width >> shift;
+                let sw = (source.width >> shift) as usize;
+                let sh = (source.height >> shift) as usize;
+                let dx = (x >> shift) as usize;
+                let dy = (y >> shift) as usize;
+                let dw = (width >> shift) as usize;
+                let src_row_len = sw * LAYERS as usize;
+                let dst_row_len = dw * LAYERS as usize;
+                let dst_start_col = dx * LAYERS as usize;
+                let dst_grid = levels.get_mut(level).ok_or("level out of range")?;
+                if source_tiles.len() < sh * src_row_len || (dy + sh) * dst_row_len > dst_grid.len() {
+                    return Err("source tile index out of range".to_string());
+                }
                 for yy in 0..sh {
-                    for xx in 0..sw {
-                        for layer in 0..LAYERS {
-                            let from = source_tiles
-                                .get((layer + (xx + yy * sw) * LAYERS) as usize)
-                                .copied()
-                                .ok_or("source tile index out of range")?;
-                            if from == NO_TILE {
-                                continue;
-                            }
-                            let value = from.checked_add(flat_offset).ok_or("flat tile index overflow")?;
-                            let to = (layer + ((dx + xx) + (dy + yy) * dw) * LAYERS) as usize;
-                            let slot = levels
-                                .get_mut(level)
-                                .and_then(|grid| grid.get_mut(to))
-                                .ok_or("destination tile outside grid")?;
-                            if *slot != NO_TILE {
-                                return Err("overlapping placement".to_string());
-                            }
-                            *slot = value;
+                    let src_row = &source_tiles[yy * src_row_len..(yy + 1) * src_row_len];
+                    let dst_base = (dy + yy) * dst_row_len + dst_start_col;
+                    let dst_row = &mut dst_grid[dst_base..dst_base + src_row_len];
+                    for (&from, slot) in src_row.iter().zip(dst_row.iter_mut()) {
+                        if from == NO_TILE {
+                            continue;
                         }
+                        if *slot != NO_TILE {
+                            return Err("overlapping placement".to_string());
+                        }
+                        *slot = from.checked_add(flat_offset).ok_or("flat tile index overflow")?;
                     }
                 }
             }
@@ -2639,202 +3817,341 @@ pub mod se2d {
                 }
             }
             for texture in &source.textures {
-                let mut node = texture.node.clone();
-                let add_at = |node: &mut Vec<u8>, at: usize, value: u32| {
-                    let old = u32::from_le_bytes(node[at..at + 4].try_into().unwrap());
-                    node[at..at + 4].copy_from_slice(&old.wrapping_add(value).to_le_bytes());
-                };
-                add_at(&mut node, texture.column, x.wrapping_mul(PIXELS));
-                add_at(&mut node, texture.row, y.wrapping_mul(PIXELS));
-                textures.extend_from_slice(&node);
+                let start = textures.len();
+                textures.extend_from_slice(&texture.node);
+                let col_at = start + texture.column;
+                let old_x = u32::from_le_bytes(textures[col_at..col_at + 4].try_into().unwrap());
+                textures[col_at..col_at + 4].copy_from_slice(&old_x.wrapping_add(x.wrapping_mul(PIXELS)).to_le_bytes());
+                let row_at = start + texture.row;
+                let old_y = u32::from_le_bytes(textures[row_at..row_at + 4].try_into().unwrap());
+                textures[row_at..row_at + 4].copy_from_slice(&old_y.wrapping_add(y.wrapping_mul(PIXELS)).to_le_bytes());
             }
         }
 
         // Generate the missing coarse mip levels, following SE's GTSMipGenerator.
-        let generated_page_index = u16::try_from(page_files.len() / PAGE_FILE)
+        let num_page_files = page_files.len() / PAGE_FILE;
+        let generated_page_index = u16::try_from(num_page_files)
             .ok()
             .filter(|&index| index < u16::MAX)
             .ok_or("too many source page files for a generated page")?;
         let generated_page_name = format!("VTFL2D_{merge_id}_Mips.gtp");
         let mut gtp = GtpWriter::new(merge_id);
-        let mut decoded: HashMap<usize, TilePixels> = HashMap::new();
-        let mut generated_pixels: HashMap<(usize, u32, u32, u32), TilePixels> = HashMap::new();
+        let mut page_names: Vec<Option<String>> = vec![None; num_page_files];
+        let methods = resolve_codec_methods(&codecs);
+        let mut layer_data_types = [0_u32; LAYERS as usize];
+        for layer in 0..LAYERS as usize {
+            layer_data_types[layer] = u32::from_le_bytes(
+                first
+                    .layers
+                    .get(layer * 8..layer * 8 + 4)
+                    .ok_or("layer data type out of range")?
+                    .try_into()
+                    .map_err(|_| "layer data type size")?,
+            );
+        }
+        let mut cached_uniform_param = [None; LAYERS as usize];
+        let mut cached_lz4_param = [None; LAYERS as usize];
+        let max_threads = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(1)
+            .min(12);
+
+        let mut prev_gen_idx: Vec<u32> = Vec::new();
+        let mut prev_tiles: Vec<Vec<u8>> = Vec::new();
+        let mut raw_chunks = RawChunkStore::new();
+        let mut scratches: Vec<WorkerScratch> = Vec::new();
         let mut generated_tiles = 0_usize;
+
         for level in 1..level_count {
             let lw = width >> level;
             let lh = height >> level;
             let prev_w = width >> (level - 1);
             let prev_h = height >> (level - 1);
             let mut new_tiles: Vec<(u32, u32, u32)> = Vec::new();
-            for y in 0..lh {
-                for x in 0..lw {
-                    for layer in 0..LAYERS {
-                        let index = (layer + (x + y * lw) * LAYERS) as usize;
-                        if levels[level][index] != NO_TILE {
-                            continue;
-                        }
-                        let mut quadrants: [Option<TilePixels>; 4] = [None, None, None, None];
-                        let mut has_data = false;
-                        for dy in 0..2_u32 {
-                            for dx in 0..2_u32 {
-                                let px = x * 2 + dx;
-                                let py = y * 2 + dy;
-                                let quadrant = (dy * 2 + dx) as usize;
-                                if px >= prev_w || py >= prev_h {
-                                    continue;
-                                }
-                                let pixels = if let Some(pixels) = generated_pixels.get(&(level - 1, px, py, layer)) {
-                                    Some(pixels.clone())
-                                } else {
-                                    let prev_lw = prev_w;
-                                    let prev_index = levels[level - 1][(layer + (px + py * prev_lw) * LAYERS) as usize];
-                                    if prev_index == NO_TILE || (prev_index & 0x8000_0000) != 0 {
-                                        None
-                                    } else {
-                                        Some(decode_flat_tile_chunk(
-                                            prev_index as usize,
-                                            &flat,
-                                            &packed,
-                                            &page_files,
-                                            &codecs,
-                                            read_chunk,
-                                            &mut decoded,
-                                        )?)
-                                    }
-                                };
-                                if pixels.is_some() {
-                                    has_data = true;
-                                }
-                                quadrants[quadrant] = pixels;
+            let mut needed_seen: HashSet<usize> = HashSet::new();
+            let mut needed_requests: Vec<(usize, u16, u16, u16)> = Vec::new();
+
+            // 1. Identify tiles to generate at `level` and collect unique source chunks needed
+            //    from `level - 1` (quadrants) and `level` (existing source neighbors).
+            {
+                let curr_grid = &levels[level];
+                let prev_grid = &levels[level - 1];
+                let has_prev_gen = !prev_gen_idx.is_empty();
+                for y in 0..lh {
+                    for x in 0..lw {
+                        for layer in 0..LAYERS {
+                            let index = (layer + (x + y * lw) * LAYERS) as usize;
+                            if curr_grid[index] != NO_TILE {
+                                continue;
                             }
-                        }
-                        if !has_data {
-                            continue;
-                        }
-                        let first_existing = quadrants.iter().position(Option::is_some).ok_or("no quadrant data")?;
-                        let mut raw = vec![0_u8; SIDE * SIDE * 4];
-                        let half = SIDE / 2;
-                        for dy in 0..2_u32 {
-                            for dx in 0..2_u32 {
-                                let quadrant = (dy * 2 + dx) as usize;
-                                let (source_quadrant, sample_x_edge, sample_y_edge) = if quadrants[quadrant].is_some() {
-                                    (quadrant, false, false)
-                                } else {
-                                    let sx = first_existing as u32 % 2;
-                                    let sy = first_existing as u32 / 2;
-                                    let want_x = if dx == 0 { 1 } else { 0 };
-                                    let want_y = if dy == 0 { 1 } else { 0 };
-                                    let (sdx, sdy) = if quadrants[(sy * 2 + want_x) as usize].is_some() {
-                                        (want_x, sy)
-                                    } else if quadrants[(want_y * 2 + sx) as usize].is_some() {
-                                        (sx, want_y)
+                            let mut has_data = false;
+                            for dy in 0..2_u32 {
+                                for dx in 0..2_u32 {
+                                    let px = x * 2 + dx;
+                                    let py = y * 2 + dy;
+                                    if px >= prev_w || py >= prev_h {
+                                        continue;
+                                    }
+                                    let pcell = (layer + (px + py * prev_w) * LAYERS) as usize;
+                                    if has_prev_gen && prev_gen_idx[pcell] != NO_TILE {
+                                        has_data = true;
                                     } else {
-                                        (sx, sy)
-                                    };
-                                    ((sdy * 2 + sdx) as usize, dx != sdx, dy != sdy)
-                                };
-                                let src_pixels =
-                                    quadrants[source_quadrant].as_ref().ok_or("missing quadrant source")?;
-                                for ty in 0..half {
-                                    let sy0 = if sample_y_edge {
-                                        if dy == 1 { SIDE - 1 } else { 0 }
-                                    } else {
-                                        ty * 2
-                                    };
-                                    let sy1 = if sample_y_edge { sy0 } else { ty * 2 + 1 };
-                                    for tx in 0..half {
-                                        let sx0 = if sample_x_edge {
-                                            if dx == 1 { SIDE - 1 } else { 0 }
-                                        } else {
-                                            tx * 2
-                                        };
-                                        let sx1 = if sample_x_edge { sx0 } else { tx * 2 + 1 };
-                                        let dst = ((dy as usize * half + ty) * SIDE + dx as usize * half + tx) * 4;
-                                        let a = (sy0 * SIDE + sx0) * 4;
-                                        let b = (sy0 * SIDE + sx1) * 4;
-                                        let c = (sy1 * SIDE + sx0) * 4;
-                                        let d = (sy1 * SIDE + sx1) * 4;
-                                        for ch in 0..4 {
-                                            let sum = 2
-                                                + u32::from(src_pixels[a + ch])
-                                                + u32::from(src_pixels[b + ch])
-                                                + u32::from(src_pixels[c + ch])
-                                                + u32::from(src_pixels[d + ch]);
-                                            raw[dst + ch] = (sum >> 2) as u8;
+                                        let prev_index = prev_grid[pcell];
+                                        if prev_index != NO_TILE && (prev_index & OTHER_LEVEL) == 0 {
+                                            has_data = true;
+                                            let fi = prev_index as usize;
+                                            if needed_seen.insert(fi) {
+                                                needed_requests.push(validate_flat_request(
+                                                    fi,
+                                                    &flat,
+                                                    &packed,
+                                                    &page_files,
+                                                )?);
+                                            }
                                         }
                                     }
                                 }
                             }
+                            if has_data {
+                                new_tiles.push((layer, x, y));
+                            }
                         }
-                        generated_pixels.insert((level, x, y, layer), Rc::new(raw));
-                        new_tiles.push((layer, x, y));
+                    }
+                }
+                for &(layer, x, y) in &new_tiles {
+                    for dy in -1_i32..=1 {
+                        for dx in -1_i32..=1 {
+                            if dx == 0 && dy == 0 {
+                                continue;
+                            }
+                            let nx = x as i32 + dx;
+                            let ny = y as i32 + dy;
+                            if nx < 0 || ny < 0 || nx >= lw as i32 || ny >= lh as i32 {
+                                continue;
+                            }
+                            let idx = (layer + (nx as u32 + ny as u32 * lw) * LAYERS) as usize;
+                            let flat_idx = curr_grid[idx];
+                            if flat_idx != NO_TILE && (flat_idx & OTHER_LEVEL) == 0 {
+                                let fi = flat_idx as usize;
+                                if needed_seen.insert(fi) {
+                                    needed_requests.push(validate_flat_request(fi, &flat, &packed, &page_files)?);
+                                }
+                            }
+                        }
                     }
                 }
             }
-            let mut prepared: Vec<(u32, u32, u32, Vec<u8>)> = Vec::with_capacity(new_tiles.len());
-            for (layer, x, y) in new_tiles {
-                let padded = build_padded_tile(
-                    level,
-                    x,
-                    y,
-                    layer,
-                    width,
-                    height,
-                    &levels,
-                    &flat,
-                    &packed,
-                    &page_files,
-                    &codecs,
-                    read_chunk,
-                    &mut decoded,
-                    &generated_pixels,
-                )?;
-                prepared.push((layer, x, y, padded));
+
+            if new_tiles.is_empty() {
+                prev_gen_idx.clear();
+                continue;
             }
-            let encoded: Vec<(u32, Vec<u8>)> = if prepared.is_empty() {
-                Vec::new()
+
+            // 2. Coalesced batch read of all source chunks needed at this level into a flat arena.
+            raw_chunks.clear();
+            if !needed_requests.is_empty() {
+                chunk_source.read_batch(&mut needed_requests, &page_files, &mut page_names, &mut raw_chunks)?;
+            }
+
+            // 3. Build strided work order and flat `curr_gen_idx` mapping grid cell -> slab slot.
+            let n = new_tiles.len();
+            let thread_count = if n < 12 { 1 } else { max_threads.min(n.div_ceil(5)) };
+            while scratches.len() < thread_count {
+                scratches.push(WorkerScratch::new());
+            }
+            let mut work_order: Vec<usize> = Vec::with_capacity(n);
+            if thread_count == 1 {
+                work_order.extend(0..n);
             } else {
-                let thread_count = std::thread::available_parallelism()
-                    .map(std::num::NonZeroUsize::get)
-                    .unwrap_or(1)
-                    .min(prepared.len());
-                let chunk_size = prepared.len().div_ceil(thread_count);
+                for r in 0..thread_count {
+                    let mut i = r;
+                    while i < n {
+                        work_order.push(i);
+                        i += thread_count;
+                    }
+                }
+            }
+            let mut curr_gen_idx = vec![NO_TILE; levels[level].len()];
+            for (slot, &orig_i) in work_order.iter().enumerate() {
+                let (layer, x, y) = new_tiles[orig_i];
+                curr_gen_idx[(layer + (x + y * lw) * LAYERS) as usize] = slot as u32;
+            }
+
+            // Pass 1: Parallel fused decode + downsample; each thread allocates its own 64 KB tiles
+            // so allocation/faulting runs in parallel instead of stalling the main thread.
+            let prev_grid = &levels[level - 1];
+            let curr_tiles: Vec<Vec<u8>> = if thread_count == 1 {
+                let decomp = &mut scratches[0].decomp;
+                let mut out = Vec::with_capacity(n);
+                for &orig_i in &work_order {
+                    let (layer, x, y) = new_tiles[orig_i];
+                    let mut raw = vec![0_u8; TILE_RGBA_BYTES];
+                    generate_tile_raw_into(
+                        x,
+                        y,
+                        layer,
+                        prev_w,
+                        prev_h,
+                        prev_grid,
+                        &prev_gen_idx,
+                        &prev_tiles,
+                        &raw_chunks,
+                        &methods,
+                        decomp,
+                        &mut raw,
+                    )?;
+                    out.push(raw);
+                }
+                out
+            } else {
+                let chunk_tiles = n.div_ceil(thread_count);
+                let prev_gen_idx_ref = &prev_gen_idx;
+                let prev_tiles_ref = &prev_tiles;
+                let raw_chunks_ref = &raw_chunks;
+                let methods_ref = &methods;
+                let new_tiles_ref = &new_tiles;
+                let work_order_ref = &work_order;
                 std::thread::scope(|scope| {
-                    let mut handles = Vec::new();
-                    for chunk in prepared.chunks(chunk_size) {
-                        handles.push(scope.spawn(move || {
-                            chunk
-                                .iter()
-                                .map(|(_, _, _, padded)| encode_tile_payload(padded))
-                                .collect::<Vec<_>>()
+                    let mut handles = Vec::with_capacity(thread_count);
+                    for (tid, scratch) in scratches[..thread_count].iter_mut().enumerate() {
+                        let start = tid * chunk_tiles;
+                        if start >= n {
+                            break;
+                        }
+                        let end = (start + chunk_tiles).min(n);
+                        let order_slice = &work_order_ref[start..end];
+                        handles.push(scope.spawn(move || -> std::result::Result<Vec<Vec<u8>>, String> {
+                            let mut local = Vec::with_capacity(order_slice.len());
+                            for &orig_i in order_slice {
+                                let (layer, x, y) = new_tiles_ref[orig_i];
+                                let mut raw = vec![0_u8; TILE_RGBA_BYTES];
+                                generate_tile_raw_into(
+                                    x,
+                                    y,
+                                    layer,
+                                    prev_w,
+                                    prev_h,
+                                    prev_grid,
+                                    prev_gen_idx_ref,
+                                    prev_tiles_ref,
+                                    raw_chunks_ref,
+                                    methods_ref,
+                                    &mut scratch.decomp,
+                                    &mut raw,
+                                )?;
+                                local.push(raw);
+                            }
+                            Ok(local)
                         }));
                     }
-                    let mut results = Vec::with_capacity(prepared.len());
+                    let mut all = Vec::with_capacity(n);
                     for handle in handles {
-                        results.extend(handle.join().expect("tile encoder panicked"));
+                        all.extend(handle.join().expect("tile generator panicked")?);
                     }
-                    results
-                })
+                    Ok::<_, String>(all)
+                })?
             };
-            for ((layer, x, y, _padded), (codec, data)) in prepared.into_iter().zip(encoded) {
-                let data_type = u32::from_le_bytes(
-                    first
-                        .layers
-                        .get(layer as usize * 8..layer as usize * 8 + 4)
-                        .ok_or("layer data type out of range")?
-                        .try_into()
-                        .map_err(|_| "layer data type size")?,
-                );
+            prev_tiles.clear();
+            prev_gen_idx.clear();
+
+            // 4. Pass 2: Parallel zero-alloc padding + BC3 encode + LZ4 compress.
+            let curr_grid = &levels[level];
+            let mut encoded_by_orig: Vec<Option<(u32, Vec<u8>)>> = vec![None; n];
+            if thread_count == 1 {
+                let scratch = &mut scratches[0];
+                for &orig_i in &work_order {
+                    let (layer, x, y) = new_tiles[orig_i];
+                    let res = pad_and_encode_tile(
+                        x,
+                        y,
+                        layer,
+                        lw,
+                        lh,
+                        curr_grid,
+                        &curr_gen_idx,
+                        &curr_tiles,
+                        &raw_chunks,
+                        &methods,
+                        scratch,
+                    )?;
+                    encoded_by_orig[orig_i] = Some(res);
+                }
+            } else {
+                let chunk_tiles = n.div_ceil(thread_count);
+                let curr_gen_idx_ref = &curr_gen_idx;
+                let curr_tiles_ref = &curr_tiles;
+                let raw_chunks_ref = &raw_chunks;
+                let methods_ref = &methods;
+                let new_tiles_ref = &new_tiles;
+                let work_order_ref = &work_order;
+                let batches = std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(thread_count);
+                    for (tid, scratch) in scratches[..thread_count].iter_mut().enumerate() {
+                        let start = tid * chunk_tiles;
+                        if start >= n {
+                            break;
+                        }
+                        let end = (start + chunk_tiles).min(n);
+                        let order_slice = &work_order_ref[start..end];
+                        handles.push(scope.spawn(move || -> std::result::Result<Vec<_>, String> {
+                            let mut local = Vec::with_capacity(order_slice.len());
+                            for &orig_i in order_slice {
+                                let (layer, x, y) = new_tiles_ref[orig_i];
+                                let res = pad_and_encode_tile(
+                                    x,
+                                    y,
+                                    layer,
+                                    lw,
+                                    lh,
+                                    curr_grid,
+                                    curr_gen_idx_ref,
+                                    curr_tiles_ref,
+                                    raw_chunks_ref,
+                                    methods_ref,
+                                    scratch,
+                                )?;
+                                local.push((orig_i, res));
+                            }
+                            Ok(local)
+                        }));
+                    }
+                    let mut all = Vec::with_capacity(handles.len());
+                    for handle in handles {
+                        all.push(handle.join().expect("tile encoder panicked")?);
+                    }
+                    Ok::<_, String>(all)
+                })?;
+                for batch in batches {
+                    for (orig_i, res) in batch {
+                        encoded_by_orig[orig_i] = Some(res);
+                    }
+                }
+            }
+            // 5. Commit encoded tiles in deterministic order.
+            for ((layer, x, y), item) in new_tiles.into_iter().zip(encoded_by_orig) {
+                let (codec, data) = item.ok_or("missing encoded tile")?;
+                let li = layer as usize;
+                let data_type = layer_data_types[li];
                 let parameter = if codec == 0 {
-                    ensure_uniform_codec(&mut codecs, data_type)?
+                    if let Some(id) = cached_uniform_param[li] {
+                        id
+                    } else {
+                        let id = ensure_uniform_codec(&mut codecs, data_type)?;
+                        cached_uniform_param[li] = Some(id);
+                        id
+                    }
+                } else if let Some(id) = cached_lz4_param[li] {
+                    id
                 } else {
-                    ensure_lz4_bc_codec(&mut codecs, data_type)?
+                    let id = ensure_lz4_bc_codec(&mut codecs, data_type)?;
+                    cached_lz4_param[li] = Some(id);
+                    id
                 };
                 let (page, chunk) = gtp.add(codec, parameter, &data)?;
                 let packed_index = u32::try_from(packed.len()).map_err(|_| "too many packed tiles")?;
                 packed.push(layer | (u32::try_from(level).map_err(|_| "level overflow")? << 4) | (y << 8) | (x << 20));
                 let flat_index = u32::try_from(flat.len() / FLAT_TILE).map_err(|_| "too many flat tiles")?;
-                if flat_index >= 0x8000_0000 {
+                if flat_index >= OTHER_LEVEL {
                     return Err("flat tile index exceeds 31 bits".to_string());
                 }
                 flat.extend_from_slice(&generated_page_index.to_le_bytes());
@@ -2842,16 +4159,17 @@ pub mod se2d {
                 flat.extend_from_slice(&chunk.to_le_bytes());
                 flat.extend_from_slice(&1_u16.to_le_bytes());
                 flat.extend_from_slice(&packed_index.to_le_bytes());
-                let lw = width >> level;
                 let tile_index = (layer + (x + y * lw) * LAYERS) as usize;
                 levels[level][tile_index] = flat_index;
                 generated_tiles += 1;
             }
-            // Drop the previous level's decoded tiles; only generated pixels of the
-            // previous level are retained for the next mip step.
-            decoded.clear();
-            generated_pixels.retain(|&(pixel_level, _, _, _), _| pixel_level >= level);
+            prev_gen_idx = curr_gen_idx;
+            prev_tiles = curr_tiles;
         }
+        drop(prev_gen_idx);
+        drop(prev_tiles);
+        drop(raw_chunks);
+        drop(scratches);
 
         let generated_page_name = if gtp.pages.is_empty() {
             None
@@ -2861,11 +4179,13 @@ pub mod se2d {
             page_files.extend_from_slice(&page_entry(&generated_page_name, page_count, gtp.guid));
             Some((generated_page_name, bytes))
         };
+        drop(gtp);
         let (generated_page_name, generated_pages) = match generated_page_name {
             Some((name, bytes)) => (Some(name), bytes),
             None => (None, Vec::new()),
         };
         let atlas = parent(*b"ATLS", &parent(*b"TXTS", &textures).unwrap()).map_err(|error| error.to_string())?;
+        drop(textures);
         let meta = parent(*b"META", &[atlas, first.about.clone()].concat()).map_err(|error| error.to_string())?;
         let gts = write_merged(
             &first.layers,
@@ -2885,6 +4205,22 @@ pub mod se2d {
             generated_pages,
             generated_page_name,
         })
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "decode/write helpers take one argument per format field"
+    )]
+    fn merge_2d_reader(
+        sources: &[Source],
+        placement: &[(usize, u32, u32)],
+        width: u32,
+        height: u32,
+        merge_id: u64,
+        read_chunk: &mut dyn FnMut(&str, u16, u16) -> std::result::Result<(u32, u32, Vec<u8>), String>,
+    ) -> std::result::Result<Merged2D, String> {
+        let mut source = ChunkSource::PerChunk(read_chunk);
+        merge_2d_with_source(sources, placement, width, height, merge_id, &mut source)
     }
 
     #[allow(
@@ -2930,6 +4266,32 @@ pub mod se2d {
         })
     }
 
+    /// Merges one planned bin using cached GTP page tables and coalesced byte-range reads.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "2D merge helpers take one argument per placement field"
+    )]
+    pub fn merge_bin_ranges(
+        sources: &[Source],
+        members: &[(usize, u32, u32)],
+        width: u32,
+        height: u32,
+        merge_id: u64,
+        mut read_into: impl FnMut(&str, u64, &mut [u8]) -> std::result::Result<(), String>,
+    ) -> std::result::Result<Output, String> {
+        let mut reader = |name: &str, offset: u64, buf: &mut [u8]| read_into(name, offset, buf);
+        let mut source = ChunkSource::Ranges {
+            read_into: &mut reader,
+            cache: GtpPageCache::new(),
+        };
+        let merged = merge_2d_with_source(sources, members, width, height, merge_id, &mut source)?;
+        Ok(Output {
+            gts: merged.gts,
+            generated_page: merged.generated_page_name.map(|name| (name, merged.generated_pages)),
+            generated_tiles: merged.generated_tiles,
+        })
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "decode/write helpers take one argument per format field"
@@ -2946,34 +4308,49 @@ pub mod se2d {
         flat: &[u8],
         guid: &Vec<u8>,
     ) -> std::result::Result<Vec<u8>, String> {
-        let mut out = Writer { file: vec![0; HEADER] };
-        let tile = bytes(&[TILE, TILE, BORDER]);
-        let magic = bytes(&[MAGIC, VERSION]);
-        let page_size = PAGE_SIZE.to_le_bytes().to_vec();
-        for (at, value) in [
-            (0, &magic),
-            (at::GUID, guid),
-            (at::TILE_SIZE, &tile),
-            (at::PAGE_SIZE, &page_size),
-        ] {
-            out.set(at, value).map_err(|error| error.to_string())?;
-        }
+        let level_bytes: usize = levels.iter().map(|t| t.len() * 4).sum();
+        let codec_settings_bytes: usize = codecs.iter().map(|c| c.settings.len()).sum();
+        let total_size = HEADER
+            + layers.len()
+            + level_bytes
+            + levels.len() * 16
+            + codec_settings_bytes
+            + codecs.len() * CODEC
+            + page_files.len()
+            + meta.len()
+            + 12
+            + packed.len() * 4
+            + flat.len();
+        let mut file = Vec::with_capacity(total_size);
+        file.resize(HEADER, 0);
+        let mut out = Writer { file };
+        let tile = [TILE.to_le_bytes(), TILE.to_le_bytes(), BORDER.to_le_bytes()].concat();
+        let magic = [MAGIC.to_le_bytes(), VERSION.to_le_bytes()].concat();
+        let page_size = PAGE_SIZE.to_le_bytes();
+        out.set(0, &magic).map_err(|error| error.to_string())?;
+        out.set(at::GUID, guid).map_err(|error| error.to_string())?;
+        out.set(at::TILE_SIZE, &tile).map_err(|error| error.to_string())?;
+        out.set(at::PAGE_SIZE, &page_size).map_err(|error| error.to_string())?;
         out.list(at::LAYERS, 8, layers).map_err(|error| error.to_string())?;
-        let mut level_table = Vec::new();
+        let mut level_table = Vec::with_capacity(levels.len() * 16);
         for (level, tiles) in levels.iter().enumerate() {
             let shift = u32::try_from(level).map_err(|_| "level overflow")?;
-            let offset = out.append(bytes(tiles));
+            let offset = out.file.len() as u64;
+            extend_u32_le(&mut out.file, tiles);
             level_table.extend_from_slice(&(width >> shift).to_le_bytes());
             level_table.extend_from_slice(&(height >> shift).to_le_bytes());
             level_table.extend_from_slice(&offset.to_le_bytes());
         }
         out.list(at::LEVELS, 16, &level_table)
             .map_err(|error| error.to_string())?;
-        let mut codec_table = Vec::new();
+        let mut codec_table = Vec::with_capacity(codecs.len() * CODEC);
         for codec in codecs {
-            let offset = out.append(codec.settings.iter().copied());
+            let offset = out.file.len() as u64;
+            out.file.extend_from_slice(&codec.settings);
             let settings_len = count(codec.settings.len()).map_err(|error| error.to_string())?;
-            codec_table.extend_from_slice(&[codec.id, codec.kind, settings_len].map(u32::to_le_bytes).concat());
+            codec_table.extend_from_slice(&codec.id.to_le_bytes());
+            codec_table.extend_from_slice(&codec.kind.to_le_bytes());
+            codec_table.extend_from_slice(&settings_len.to_le_bytes());
             codec_table.extend_from_slice(&offset.to_le_bytes());
         }
         out.list(at::CODECS, CODEC, &codec_table)
@@ -2984,7 +4361,12 @@ pub mod se2d {
         let thumbnails = out.append([0; 12]);
         out.set(at::THUMBNAILS, &thumbnails.to_le_bytes())
             .map_err(|error| error.to_string())?;
-        out.list(at::PACKED_TILES, 4, &bytes(packed))
+        let packed_entries = count(packed.len()).map_err(|error| error.to_string())?;
+        let packed_offset = out.file.len() as u64;
+        extend_u32_le(&mut out.file, packed);
+        out.set(at::PACKED_TILES, &packed_entries.to_le_bytes())
+            .map_err(|error| error.to_string())?;
+        out.set(at::PACKED_TILES + 4, &packed_offset.to_le_bytes())
             .map_err(|error| error.to_string())?;
         out.list(at::FLAT_TILES, FLAT_TILE, flat)
             .map_err(|error| error.to_string())?;
@@ -3527,6 +4909,48 @@ pub mod se2d {
         assert!(output.generated_page.is_some());
         let parsed = open_bytes(&output.gts).unwrap();
         assert_eq!(parsed.names().count(), 2);
+
+        let mut range_calls = 0;
+        let ranged = merge_bin_ranges(
+            &sources,
+            &bins[0].members,
+            bins[0].width,
+            bins[0].height,
+            7,
+            |name, offset, buf| {
+                range_calls += 1;
+                let bytes = pages.get(name).ok_or_else(|| format!("missing page file '{name}'"))?;
+                let start = usize::try_from(offset).map_err(|_| "offset overflow".to_string())?;
+                let end = start
+                    .checked_add(buf.len())
+                    .ok_or_else(|| "range overflow".to_string())?;
+                let slice = bytes
+                    .get(start..end)
+                    .ok_or_else(|| "short read on page file".to_string())?;
+                buf.copy_from_slice(slice);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(range_calls > 0);
+        assert_eq!(ranged.gts, output.gts);
+        assert_eq!(ranged.generated_page, output.generated_page);
+        assert_eq!(ranged.generated_tiles, output.generated_tiles);
+
+        let range_missing = merge_bin_ranges(
+            &sources,
+            &bins[0].members,
+            bins[0].width,
+            bins[0].height,
+            8,
+            |_, _, _| Err("missing page file".to_string()),
+        );
+        assert!(
+            range_missing
+                .err()
+                .expect("merge_bin_ranges must reject missing pages")
+                .contains("missing page file")
+        );
 
         let missing = merge_bin(
             &sources,
