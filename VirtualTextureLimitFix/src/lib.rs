@@ -470,52 +470,54 @@ mod tests {
         let mut generated_tiles = 0_usize;
         let mut chunk_reads = 0_usize;
         let mut opened_files: HashMap<String, File> = HashMap::new();
-        for (bin_index, bin) in bins.iter().enumerate() {
-            if bin.members.len() < 2 {
-                continue;
-            }
-            let Ok(output) = mod_core::gts::se2d::merge_bin_ranges(
-                &sources,
-                &bin.members,
-                bin.width,
-                bin.height,
-                u64::try_from(bin_index + 1).unwrap(),
-                |name, offset, buf| {
-                    chunk_reads += 1;
-                    if !opened_files.contains_key(name) {
-                        let path = page_paths
-                            .get(name)
-                            .ok_or_else(|| format!("missing page file '{name}'"))?;
-                        opened_files.insert(name.to_owned(), File::open(path).map_err(|error| error.to_string())?);
-                    }
-                    let file = opened_files.get(name).ok_or("missing opened page file")?;
-                    let mut done = 0_usize;
-                    while done < buf.len() {
-                        let got = file
-                            .seek_read(&mut buf[done..], offset + done as u64)
-                            .map_err(|error| error.to_string())?;
-                        if got == 0 {
-                            return Err("unexpected eof".to_string());
+        slots::with_merge_pool(slots::default_merge_threads(), |pool| {
+            for (bin_index, bin) in bins.iter().enumerate() {
+                if bin.members.len() < 2 {
+                    continue;
+                }
+                let Ok(output) = pool.merge_bin_ranges(
+                    &sources,
+                    &bin.members,
+                    bin.width,
+                    bin.height,
+                    u64::try_from(bin_index + 1).unwrap(),
+                    |name, offset, buf| {
+                        chunk_reads += 1;
+                        if !opened_files.contains_key(name) {
+                            let path = page_paths
+                                .get(name)
+                                .ok_or_else(|| format!("missing page file '{name}'"))?;
+                            opened_files.insert(name.to_owned(), File::open(path).map_err(|error| error.to_string())?);
                         }
-                        done += got;
-                    }
-                    Ok(())
-                },
-            ) else {
-                continue;
-            };
-            slots += 1;
-            gts_bytes += output.gts.len();
-            page_bytes += output.generated_page.as_ref().map_or(0, |(_, bytes)| bytes.len());
-            generated_tiles += output.generated_tiles;
-            for &(index, _, _) in &bin.members {
-                merged_2d[index] = true;
+                        let file = opened_files.get(name).ok_or("missing opened page file")?;
+                        let mut done = 0_usize;
+                        while done < buf.len() {
+                            let got = file
+                                .seek_read(&mut buf[done..], offset + done as u64)
+                                .map_err(|error| error.to_string())?;
+                            if got == 0 {
+                                return Err("unexpected eof".to_string());
+                            }
+                            done += got;
+                        }
+                        Ok(())
+                    },
+                ) else {
+                    continue;
+                };
+                slots += 1;
+                gts_bytes += output.gts.len();
+                page_bytes += output.generated_page.as_ref().map_or(0, |(_, bytes)| bytes.len());
+                generated_tiles += output.generated_tiles;
+                for &(index, _, _) in &bin.members {
+                    merged_2d[index] = true;
+                }
+                outputs.push(output.gts);
+                if let Some(page) = output.generated_page {
+                    generated_pages.push(page);
+                }
             }
-            outputs.push(output.gts);
-            if let Some(page) = output.generated_page {
-                generated_pages.push(page);
-            }
-        }
+        });
         let mut leftover = Vec::new();
         for (source, was_merged) in sources.into_iter().zip(merged_2d) {
             if !was_merged {

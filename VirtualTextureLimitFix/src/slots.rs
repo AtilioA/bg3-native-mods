@@ -13,6 +13,7 @@ use std::{
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     time::Instant,
 };
@@ -244,6 +245,251 @@ fn source_pages_available(path: &str, source: &gts::Source, handles: &mut HashMa
     clippy::too_many_arguments,
     reason = "2D bin opening passes shared game hooks, file table, source metadata and open handles"
 )]
+enum PoolJob {
+    Pass1 {
+        work: Arc<gts::se2d::LevelPass1>,
+        start: usize,
+        end: usize,
+    },
+    Pass2 {
+        work: Arc<gts::se2d::LevelPass2>,
+        start: usize,
+        end: usize,
+    },
+}
+
+type EncodedBatch = Vec<gts::se2d::EncodedTile>;
+
+enum PoolResult {
+    Pass1(usize, Result<Vec<Vec<u8>>, String>),
+    Pass2(Result<EncodedBatch, String>),
+}
+
+/// Persistent worker pool living inside one `std::thread::scope` across all 2D levels and bins.
+pub(crate) struct MergePool {
+    max_threads: usize,
+    workers: Vec<mpsc::Sender<PoolJob>>,
+    results: mpsc::Receiver<PoolResult>,
+    main_scratch: gts::se2d::WorkerScratch,
+}
+
+impl MergePool {
+    /// Merges one 2D bin using the pool's persistent worker threads and cached range reads.
+    pub(crate) fn merge_bin_ranges(
+        &mut self,
+        sources: &[gts::Source],
+        members: &[(usize, u32, u32)],
+        width: u32,
+        height: u32,
+        merge_id: u64,
+        mut read_into: impl FnMut(&str, u64, &mut [u8]) -> Result<(), String>,
+    ) -> Result<gts::se2d::Output, String> {
+        let mut merger = gts::se2d::BinMerger::new(sources, members, width, height, merge_id, self.max_threads)?;
+        for level in 1..merger.level_count() {
+            let Some(pass1) = merger.prepare_level(level, &mut read_into)? else {
+                continue;
+            };
+            let n = pass1.tile_count();
+            let thread_count = pass1.thread_count().min(self.max_threads);
+            let (pass1, curr_tiles) = self.run_pass1(pass1, n, thread_count)?;
+            let pass2 = merger.start_pass2(level, pass1, curr_tiles);
+            let (pass2, batches) = self.run_pass2(pass2, n, thread_count)?;
+            merger.commit_level(level, pass2, batches)?;
+        }
+        merger.finish()
+    }
+
+    fn run_pass1(
+        &mut self,
+        pass1: gts::se2d::LevelPass1,
+        n: usize,
+        thread_count: usize,
+    ) -> Result<(gts::se2d::LevelPass1, Vec<Vec<u8>>), String> {
+        if thread_count <= 1 || self.workers.is_empty() {
+            let tiles = pass1.run_shard(0, n, &mut self.main_scratch)?;
+            return Ok((pass1, tiles));
+        }
+        let chunk_tiles = n.div_ceil(thread_count);
+        let work = Arc::new(pass1);
+        let mut dispatched = 0_usize;
+        for (idx, tx) in self.workers.iter().take(thread_count.saturating_sub(1)).enumerate() {
+            let tid = idx.saturating_add(1);
+            let start = tid.saturating_mul(chunk_tiles);
+            if start >= n {
+                break;
+            }
+            let end = start.saturating_add(chunk_tiles).min(n);
+            if tx
+                .send(PoolJob::Pass1 {
+                    work: Arc::clone(&work),
+                    start,
+                    end,
+                })
+                .is_err()
+            {
+                return Err("merge worker disconnected".to_owned());
+            }
+            dispatched = dispatched.saturating_add(1);
+        }
+        let first_res = work.run_shard(0, chunk_tiles.min(n), &mut self.main_scratch);
+        let mut ordered: Vec<Option<Vec<Vec<u8>>>> = vec![None; dispatched.saturating_add(1)];
+        let mut first_err: Option<String> = None;
+        match first_res {
+            Ok(tiles) => {
+                if let Some(slot) = ordered.first_mut() {
+                    *slot = Some(tiles);
+                }
+            }
+            Err(error) => first_err = Some(error),
+        }
+        for _ in 0..dispatched {
+            match self.results.recv() {
+                Ok(PoolResult::Pass1(tid, Ok(tiles))) => {
+                    if let Some(slot) = ordered.get_mut(tid) {
+                        *slot = Some(tiles);
+                    }
+                }
+                Ok(PoolResult::Pass1(_, Err(error))) => {
+                    if first_err.is_none() {
+                        first_err = Some(error);
+                    }
+                }
+                Ok(PoolResult::Pass2(_)) | Err(_) => {
+                    if first_err.is_none() {
+                        first_err = Some("merge worker failed".to_owned());
+                    }
+                }
+            }
+        }
+        if let Some(error) = first_err {
+            return Err(error);
+        }
+        let pass1 = Arc::into_inner(work).ok_or_else(|| "pass1 worker reference leaked".to_owned())?;
+        let mut all = Vec::with_capacity(n);
+        for chunk in ordered {
+            all.extend(chunk.ok_or_else(|| "missing pass1 shard".to_owned())?);
+        }
+        Ok((pass1, all))
+    }
+
+    fn run_pass2(
+        &mut self,
+        pass2: gts::se2d::LevelPass2,
+        n: usize,
+        thread_count: usize,
+    ) -> Result<(gts::se2d::LevelPass2, Vec<EncodedBatch>), String> {
+        if thread_count <= 1 || self.workers.is_empty() {
+            let batch = pass2.run_shard(0, n, &mut self.main_scratch)?;
+            return Ok((pass2, vec![batch]));
+        }
+        let chunk_tiles = n.div_ceil(thread_count);
+        let work = Arc::new(pass2);
+        let mut dispatched = 0_usize;
+        for (idx, tx) in self.workers.iter().take(thread_count.saturating_sub(1)).enumerate() {
+            let tid = idx.saturating_add(1);
+            let start = tid.saturating_mul(chunk_tiles);
+            if start >= n {
+                break;
+            }
+            let end = start.saturating_add(chunk_tiles).min(n);
+            if tx
+                .send(PoolJob::Pass2 {
+                    work: Arc::clone(&work),
+                    start,
+                    end,
+                })
+                .is_err()
+            {
+                return Err("merge worker disconnected".to_owned());
+            }
+            dispatched = dispatched.saturating_add(1);
+        }
+        let first_res = work.run_shard(0, chunk_tiles.min(n), &mut self.main_scratch);
+        let mut batches = Vec::with_capacity(dispatched.saturating_add(1));
+        let mut first_err: Option<String> = None;
+        match first_res {
+            Ok(batch) => batches.push(batch),
+            Err(error) => first_err = Some(error),
+        }
+        for _ in 0..dispatched {
+            match self.results.recv() {
+                Ok(PoolResult::Pass2(Ok(batch))) => batches.push(batch),
+                Ok(PoolResult::Pass2(Err(error))) => {
+                    if first_err.is_none() {
+                        first_err = Some(error);
+                    }
+                }
+                Ok(PoolResult::Pass1(..)) | Err(_) => {
+                    if first_err.is_none() {
+                        first_err = Some("merge worker failed".to_owned());
+                    }
+                }
+            }
+        }
+        if let Some(error) = first_err {
+            return Err(error);
+        }
+        let pass2 = Arc::into_inner(work).ok_or_else(|| "pass2 worker reference leaked".to_owned())?;
+        Ok((pass2, batches))
+    }
+}
+
+/// Default worker count for 2D mip generation.
+pub(crate) fn default_merge_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(12)
+}
+
+/// Runs `f` with a persistent scoped worker pool reused across all 2D bins and mip levels.
+pub(crate) fn with_merge_pool<R>(max_threads: usize, f: impl FnOnce(&mut MergePool) -> R) -> R {
+    let max_threads = max_threads.max(1);
+    let worker_count = max_threads.saturating_sub(1);
+    std::thread::scope(|scope| {
+        let (res_tx, res_rx) = mpsc::channel();
+        let mut workers = Vec::with_capacity(worker_count);
+        for tid in 1..=worker_count {
+            let (job_tx, job_rx) = mpsc::channel::<PoolJob>();
+            let tx = res_tx.clone();
+            scope.spawn(move || {
+                let mut scratch = gts::se2d::WorkerScratch::new();
+                while let Ok(job) = job_rx.recv() {
+                    let result = match job {
+                        PoolJob::Pass1 { work, start, end } => {
+                            let res = work.run_shard(start, end, &mut scratch);
+                            drop(work);
+                            PoolResult::Pass1(tid, res)
+                        }
+                        PoolJob::Pass2 { work, start, end } => {
+                            let res = work.run_shard(start, end, &mut scratch);
+                            drop(work);
+                            PoolResult::Pass2(res)
+                        }
+                    };
+                    if tx.send(result).is_err() {
+                        break;
+                    }
+                }
+            });
+            workers.push(job_tx);
+        }
+        drop(res_tx);
+        let mut pool = MergePool {
+            max_threads,
+            workers,
+            results: res_rx,
+            main_scratch: gts::se2d::WorkerScratch::new(),
+        };
+        let out = f(&mut pool);
+        drop(pool);
+        out
+    })
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "2D bin opener updates shared slot state and page handle cache"
+)]
 fn open_2d_bin(
     game: &Functions,
     manager: usize,
@@ -252,6 +498,7 @@ fn open_2d_bin(
     sources: &[gts::Source],
     bin: &gts::se2d::Bin,
     page_handles: &mut HashMap<String, files::FileHandle>,
+    pool: &mut MergePool,
     merged_2d: &mut [bool],
 ) -> bool {
     if bin.members.len() < 2 {
@@ -274,7 +521,7 @@ fn open_2d_bin(
         group.push((path, source));
     }
     let (merge_id, name) = next_merged(files);
-    let result = gts::se2d::merge_bin_ranges(
+    let result = pool.merge_bin_ranges(
         sources,
         &bin.members,
         bin.width,
@@ -356,9 +603,26 @@ fn open_2d(
         bins.len(),
         usable.iter().filter(|&&usable| usable).count()
     ));
-    bins.iter()
-        .filter(|bin| open_2d_bin(game, manager, files, paths, sources, bin, &mut page_handles, merged_2d))
-        .count()
+    if !bins.iter().any(|bin| bin.members.len() >= 2) {
+        return 0;
+    }
+    with_merge_pool(default_merge_threads(), |pool| {
+        bins.iter()
+            .filter(|bin| {
+                open_2d_bin(
+                    game,
+                    manager,
+                    files,
+                    paths,
+                    sources,
+                    bin,
+                    &mut page_handles,
+                    pool,
+                    merged_2d,
+                )
+            })
+            .count()
+    })
 }
 
 fn open_waiting(game: &Functions, manager: usize, files: &mut Files) {

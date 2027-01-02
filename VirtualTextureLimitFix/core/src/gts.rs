@@ -1968,6 +1968,7 @@ pub mod se2d {
         }
     }
 
+    #[derive(Clone, Copy)]
     struct TileEdges {
         top: [[u8; 4]; SIDE],
         bottom: [[u8; 4]; SIDE],
@@ -2407,6 +2408,9 @@ pub mod se2d {
     fn encode_bc3_into(pixels: &[u8], side: usize, out: &mut [u8]) {
         let blocks = side / 4;
         let row_bytes = side * 4;
+        if pixels.len() < side * row_bytes || out.len() < blocks * blocks * 16 {
+            return;
+        }
         let mut out_at = 0;
         for by in 0..blocks {
             let r0 = by * 4 * row_bytes;
@@ -2415,14 +2419,51 @@ pub mod se2d {
             let r3 = r2 + row_bytes;
             for bx in 0..blocks {
                 let x = bx * 16;
-                let mut block = [[0_u8; 4]; 16];
-                for (row_idx, row_off) in [r0, r1, r2, r3].into_iter().enumerate() {
-                    let s = &pixels[row_off + x..row_off + x + 16];
-                    block[row_idx * 4].copy_from_slice(&s[0..4]);
-                    block[row_idx * 4 + 1].copy_from_slice(&s[4..8]);
-                    block[row_idx * 4 + 2].copy_from_slice(&s[8..12]);
-                    block[row_idx * 4 + 3].copy_from_slice(&s[12..16]);
+                let mut s0 = [0_u8; 16];
+                let mut s1 = [0_u8; 16];
+                let mut s2 = [0_u8; 16];
+                let mut s3 = [0_u8; 16];
+                s0.copy_from_slice(&pixels[r0 + x..r0 + x + 16]);
+                s1.copy_from_slice(&pixels[r1 + x..r1 + x + 16]);
+                s2.copy_from_slice(&pixels[r2 + x..r2 + x + 16]);
+                s3.copy_from_slice(&pixels[r3 + x..r3 + x + 16]);
+                let p0 = u32::from_ne_bytes([s0[0], s0[1], s0[2], s0[3]]);
+                let splat = u128::from(p0) | (u128::from(p0) << 32) | (u128::from(p0) << 64) | (u128::from(p0) << 96);
+                if u128::from_ne_bytes(s0) == splat
+                    && u128::from_ne_bytes(s1) == splat
+                    && u128::from_ne_bytes(s2) == splat
+                    && u128::from_ne_bytes(s3) == splat
+                {
+                    let c0 = to_rgb565([s0[0], s0[1], s0[2]]).to_le_bytes();
+                    let dst = &mut out[out_at..out_at + 16];
+                    dst.fill(0);
+                    dst[0] = s0[3];
+                    dst[1] = s0[3];
+                    dst[8] = c0[0];
+                    dst[9] = c0[1];
+                    dst[10] = c0[0];
+                    dst[11] = c0[1];
+                    out_at += 16;
+                    continue;
                 }
+                let block = [
+                    [s0[0], s0[1], s0[2], s0[3]],
+                    [s0[4], s0[5], s0[6], s0[7]],
+                    [s0[8], s0[9], s0[10], s0[11]],
+                    [s0[12], s0[13], s0[14], s0[15]],
+                    [s1[0], s1[1], s1[2], s1[3]],
+                    [s1[4], s1[5], s1[6], s1[7]],
+                    [s1[8], s1[9], s1[10], s1[11]],
+                    [s1[12], s1[13], s1[14], s1[15]],
+                    [s2[0], s2[1], s2[2], s2[3]],
+                    [s2[4], s2[5], s2[6], s2[7]],
+                    [s2[8], s2[9], s2[10], s2[11]],
+                    [s2[12], s2[13], s2[14], s2[15]],
+                    [s3[0], s3[1], s3[2], s3[3]],
+                    [s3[4], s3[5], s3[6], s3[7]],
+                    [s3[8], s3[9], s3[10], s3[11]],
+                    [s3[12], s3[13], s3[14], s3[15]],
+                ];
                 out[out_at..out_at + 16].copy_from_slice(&encode_bc3_block(&block));
                 out_at += 16;
             }
@@ -2448,37 +2489,6 @@ pub mod se2d {
                 dst[1] = ((2 + u32::from(p0[1]) + u32::from(p0[5]) + u32::from(p1[1]) + u32::from(p1[5])) >> 2) as u8;
                 dst[2] = ((2 + u32::from(p0[2]) + u32::from(p0[6]) + u32::from(p1[2]) + u32::from(p1[6])) >> 2) as u8;
                 dst[3] = ((2 + u32::from(p0[3]) + u32::from(p0[7]) + u32::from(p1[3]) + u32::from(p1[7])) >> 2) as u8;
-            }
-        }
-    }
-
-    fn downsample_rgba_quadrant(src: &[u8], raw: &mut [u8], dx: usize, dy: usize, edges: Option<&mut TileEdges>) {
-        const HALF: usize = SIDE / 2;
-        const SRC_STRIDE: usize = SIDE * 4;
-        let qx_bytes = dx * HALF * 4;
-        let qy_base = dy * HALF;
-        for ty in 0..HALF {
-            let s0 = &src[ty * 2 * SRC_STRIDE..(ty * 2 + 1) * SRC_STRIDE];
-            let s1 = &src[(ty * 2 + 1) * SRC_STRIDE..(ty * 2 + 2) * SRC_STRIDE];
-            let dst_off = (qy_base + ty) * SRC_STRIDE + qx_bytes;
-            let d = &mut raw[dst_off..dst_off + HALF * 4];
-            for ((p0, p1), dst) in s0.chunks_exact(8).zip(s1.chunks_exact(8)).zip(d.chunks_exact_mut(4)) {
-                dst[0] = ((2 + u32::from(p0[0]) + u32::from(p0[4]) + u32::from(p1[0]) + u32::from(p1[4])) >> 2) as u8;
-                dst[1] = ((2 + u32::from(p0[1]) + u32::from(p0[5]) + u32::from(p1[1]) + u32::from(p1[5])) >> 2) as u8;
-                dst[2] = ((2 + u32::from(p0[2]) + u32::from(p0[6]) + u32::from(p1[2]) + u32::from(p1[6])) >> 2) as u8;
-                dst[3] = ((2 + u32::from(p0[3]) + u32::from(p0[7]) + u32::from(p1[3]) + u32::from(p1[7])) >> 2) as u8;
-            }
-        }
-        if let Some(e) = edges {
-            for x in 0..SIDE {
-                e.top[x].copy_from_slice(&src[x * 4..x * 4 + 4]);
-                let bot = (SIDE - 1) * SRC_STRIDE + x * 4;
-                e.bottom[x].copy_from_slice(&src[bot..bot + 4]);
-            }
-            for y in 0..SIDE {
-                let row = y * SRC_STRIDE;
-                e.left[y].copy_from_slice(&src[row..row + 4]);
-                e.right[y].copy_from_slice(&src[row + (SIDE - 1) * 4..row + SIDE * 4]);
             }
         }
     }
@@ -3111,7 +3121,8 @@ pub mod se2d {
         }
     }
 
-    struct WorkerScratch {
+    /// Reusable per-worker scratch buffers for 2D mip generation and BC3/LZ4 encoding.
+    pub struct WorkerScratch {
         padded: Vec<u8>,
         mip: Vec<u8>,
         bc: Vec<u8>,
@@ -3121,19 +3132,110 @@ pub mod se2d {
     }
 
     impl WorkerScratch {
-        fn new() -> Self {
+        /// Allocates reusable scratch buffers for one worker thread.
+        #[must_use]
+        pub fn new() -> Self {
             Self {
-                padded: vec![0_u8; PAD_SIDE * PAD_SIDE * 4],
-                mip: vec![0_u8; MIP_SIDE * MIP_SIDE * 4],
-                bc: vec![0_u8; BC_TILE + BC_MIP],
+                padded: Vec::new(),
+                mip: Vec::new(),
+                bc: Vec::new(),
                 decomp: Vec::with_capacity(BC_TILE + BC_MIP),
                 lz4_table: [u16::MAX; 2048],
-                lz4_out: Vec::with_capacity(BC_TILE + BC_MIP + 256),
+                lz4_out: Vec::new(),
+            }
+        }
+
+        fn ensure_encode_bufs(&mut self) {
+            if self.padded.is_empty() {
+                self.padded.resize(PAD_SIDE * PAD_SIDE * 4, 0);
+                self.mip.resize(MIP_SIDE * MIP_SIDE * 4, 0);
+                self.bc.resize(BC_TILE + BC_MIP, 0);
+                self.lz4_out.reserve(BC_TILE + BC_MIP + 256);
             }
         }
     }
 
+    impl Default for WorkerScratch {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
     const TILE_RGBA_BYTES: usize = SIDE * SIDE * 4;
+
+    /// Compact half-resolution (64x64) representation of a generated tile retained for the next mip level.
+    enum PrevTile {
+        None,
+        Uniform([u8; 4]),
+        Half { pixels: Vec<u8>, edges: Box<TileEdges> },
+    }
+
+    /// One encoded tile returned by a Pass 2 worker shard.
+    pub struct EncodedTile {
+        orig_i: usize,
+        codec: u32,
+        data: Vec<u8>,
+        prev: PrevTile,
+    }
+
+    fn extract_prev_tile(center: &[u8], mip: &[u8]) -> PrevTile {
+        const HALF: usize = SIDE / 2;
+        const HALF_ROW: usize = HALF * 4;
+        const MIP_ROW: usize = MIP_SIDE * 4;
+        const MIP_SKIP: usize = BORDER as usize / 2;
+        const SRC_STRIDE: usize = SIDE * 4;
+        let mut pixels = vec![0_u8; HALF * HALF_ROW];
+        for y in 0..HALF {
+            let src = (y + MIP_SKIP) * MIP_ROW + MIP_SKIP * 4;
+            pixels[y * HALF_ROW..(y + 1) * HALF_ROW].copy_from_slice(&mip[src..src + HALF_ROW]);
+        }
+        let mut edges = Box::new(TileEdges::new());
+        for x in 0..SIDE {
+            edges.top[x].copy_from_slice(&center[x * 4..x * 4 + 4]);
+            let bot = (SIDE - 1) * SRC_STRIDE + x * 4;
+            edges.bottom[x].copy_from_slice(&center[bot..bot + 4]);
+        }
+        for y in 0..SIDE {
+            let row = y * SRC_STRIDE;
+            edges.left[y].copy_from_slice(&center[row..row + 4]);
+            edges.right[y].copy_from_slice(&center[row + (SIDE - 1) * 4..row + SIDE * 4]);
+        }
+        PrevTile::Half { pixels, edges }
+    }
+
+    fn copy_half_quadrant(prev: &PrevTile, raw: &mut [u8], dx: usize, dy: usize, edges: Option<&mut TileEdges>) {
+        const HALF: usize = SIDE / 2;
+        const HALF_ROW: usize = HALF * 4;
+        const STRIDE: usize = SIDE * 4;
+        let qx_bytes = dx * HALF_ROW;
+        let qy_base = dy * HALF;
+        match prev {
+            PrevTile::Uniform(px) => {
+                for ty in 0..HALF {
+                    let dst_off = (qy_base + ty) * STRIDE + qx_bytes;
+                    for dst in raw[dst_off..dst_off + HALF_ROW].chunks_exact_mut(4) {
+                        dst.copy_from_slice(px);
+                    }
+                }
+                if let Some(e) = edges {
+                    e.fill_uniform(*px);
+                }
+            }
+            PrevTile::Half {
+                pixels,
+                edges: src_edges,
+            } => {
+                for ty in 0..HALF {
+                    let dst_off = (qy_base + ty) * STRIDE + qx_bytes;
+                    raw[dst_off..dst_off + HALF_ROW].copy_from_slice(&pixels[ty * HALF_ROW..(ty + 1) * HALF_ROW]);
+                }
+                if let Some(e) = edges {
+                    *e = **src_edges;
+                }
+            }
+            PrevTile::None => {}
+        }
+    }
 
     #[allow(
         clippy::too_many_arguments,
@@ -3150,13 +3252,15 @@ pub mod se2d {
         curr_tiles: &[Vec<u8>],
         raw_chunks: &RawChunkStore,
         methods: &HashMap<u32, ChunkCompression>,
+        need_prev: bool,
         scratch: &mut WorkerScratch,
-    ) -> std::result::Result<(u32, Vec<u8>), String> {
+    ) -> std::result::Result<(u32, Vec<u8>, PrevTile), String> {
         let center_slot = curr_gen_idx[(layer + (x + y * lw) * LAYERS) as usize];
         if center_slot == NO_TILE {
             return Err("generated tile has no centre".to_string());
         }
         let center = curr_tiles[center_slot as usize].as_slice();
+        scratch.ensure_encode_bufs();
         let padded = &mut scratch.padded;
         let border = BORDER as usize;
         const CENTER_ROW: usize = SIDE * 4;
@@ -3266,13 +3370,24 @@ pub mod se2d {
             .chunks_exact(4)
             .all(|pixel| u32::from_ne_bytes([pixel[0], pixel[1], pixel[2], pixel[3]]) == first_word)
         {
-            return Ok((0, padded[0..4].to_vec()));
+            let px = [padded[0], padded[1], padded[2], padded[3]];
+            let prev = if need_prev {
+                PrevTile::Uniform(px)
+            } else {
+                PrevTile::None
+            };
+            return Ok((0, px.to_vec(), prev));
         }
         encode_bc3_into(padded, PAD_SIDE, &mut scratch.bc[..BC_TILE]);
         downsample_into(padded, PAD_SIDE, PAD_SIDE, &mut scratch.mip);
+        let prev = if need_prev {
+            extract_prev_tile(center, &scratch.mip)
+        } else {
+            PrevTile::None
+        };
         encode_bc3_into(&scratch.mip, MIP_SIDE, &mut scratch.bc[BC_TILE..]);
         lz4_compress_with(&scratch.bc, &mut scratch.lz4_table, &mut scratch.lz4_out);
-        Ok((9, scratch.lz4_out.clone()))
+        Ok((9, scratch.lz4_out.clone(), prev))
     }
 
     struct CachedPage {
@@ -3519,6 +3634,16 @@ pub mod se2d {
                 }
             }
         }
+
+        fn clear_cache(&mut self) {
+            if let ChunkSource::Ranges { cache, .. } = self {
+                cache.pages.clear();
+                cache.pages.shrink_to_fit();
+                cache.io_buf = Vec::new();
+                cache.items_buf = Vec::new();
+                cache.exact_buf = Vec::new();
+            }
+        }
     }
 
     fn validate_flat_request(
@@ -3561,7 +3686,7 @@ pub mod se2d {
         prev_h: u32,
         prev_grid: &[u32],
         prev_gen_idx: &[u32],
-        prev_tiles: &[Vec<u8>],
+        prev_tiles: &[PrevTile],
         raw_chunks: &RawChunkStore,
         methods: &HashMap<u32, ChunkCompression>,
         decomp_buf: &mut Vec<u8>,
@@ -3570,7 +3695,7 @@ pub mod se2d {
         #[derive(Clone, Copy)]
         enum QuadSrc<'a> {
             Missing,
-            Generated(&'a [u8]),
+            Generated(&'a PrevTile),
             Chunk(u32, u32, &'a [u8]),
         }
         let mut quads = [QuadSrc::Missing; 4];
@@ -3587,7 +3712,7 @@ pub mod se2d {
                 let cell = (layer + (px + py * prev_w) * LAYERS) as usize;
                 let prev_slot = prev_gen_idx.get(cell).copied().unwrap_or(NO_TILE);
                 let src = if prev_slot != NO_TILE {
-                    QuadSrc::Generated(prev_tiles[prev_slot as usize].as_slice())
+                    QuadSrc::Generated(&prev_tiles[prev_slot as usize])
                 } else {
                     let prev_index = prev_grid[cell];
                     if prev_index == NO_TILE || (prev_index & OTHER_LEVEL) != 0 {
@@ -3620,8 +3745,8 @@ pub mod se2d {
                 let edges = edges_arr.as_mut().map(|arr| &mut arr[q]);
                 match quads[q] {
                     QuadSrc::Missing => {}
-                    QuadSrc::Generated(pixels) => {
-                        downsample_rgba_quadrant(pixels, raw, dx, dy, edges);
+                    QuadSrc::Generated(prev_tile) => {
+                        copy_half_quadrant(prev_tile, raw, dx, dy, edges);
                     }
                     QuadSrc::Chunk(codec, param, data) => {
                         downsample_source_chunk_quadrant(codec, param, data, methods, raw, dx, dy, edges, decomp_buf)?;
@@ -3663,220 +3788,419 @@ pub mod se2d {
         }
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "decode/write helpers take one argument per format field"
-    )]
-    fn merge_2d_with_source(
-        sources: &[Source],
-        placement: &[(usize, u32, u32)],
+    /// Read-only state for parallel Pass 1 (decode + downsample) of one mip level.
+    pub struct LevelPass1 {
+        lw: u32,
+        lh: u32,
+        prev_w: u32,
+        prev_h: u32,
+        prev_grid: Vec<u32>,
+        prev_gen_idx: Vec<u32>,
+        prev_tiles: Vec<PrevTile>,
+        raw_chunks: RawChunkStore,
+        methods: HashMap<u32, ChunkCompression>,
+        new_tiles: Vec<(u32, u32, u32)>,
+        work_order: Vec<usize>,
+        curr_gen_idx: Vec<u32>,
+        thread_count: usize,
+    }
+
+    impl LevelPass1 {
+        /// Number of tiles to generate at this level.
+        #[must_use]
+        pub fn tile_count(&self) -> usize {
+            self.new_tiles.len()
+        }
+
+        /// Recommended parallelism for this level.
+        #[must_use]
+        pub fn thread_count(&self) -> usize {
+            self.thread_count
+        }
+
+        /// Decodes and downsamples `work_order[start..end]` using `scratch`.
+        pub fn run_shard(
+            &self,
+            start: usize,
+            end: usize,
+            scratch: &mut WorkerScratch,
+        ) -> std::result::Result<Vec<Vec<u8>>, String> {
+            let order_slice = &self.work_order[start..end];
+            let mut local = Vec::with_capacity(order_slice.len());
+            for &orig_i in order_slice {
+                let (layer, x, y) = self.new_tiles[orig_i];
+                let mut raw = vec![0_u8; TILE_RGBA_BYTES];
+                generate_tile_raw_into(
+                    x,
+                    y,
+                    layer,
+                    self.prev_w,
+                    self.prev_h,
+                    &self.prev_grid,
+                    &self.prev_gen_idx,
+                    &self.prev_tiles,
+                    &self.raw_chunks,
+                    &self.methods,
+                    &mut scratch.decomp,
+                    &mut raw,
+                )?;
+                local.push(raw);
+            }
+            Ok(local)
+        }
+    }
+
+    /// Read-only state for parallel Pass 2 (pad + BC3 encode + LZ4 compress) of one mip level.
+    pub struct LevelPass2 {
+        lw: u32,
+        lh: u32,
+        curr_grid: Vec<u32>,
+        curr_gen_idx: Vec<u32>,
+        curr_tiles: Vec<Vec<u8>>,
+        raw_chunks: RawChunkStore,
+        methods: HashMap<u32, ChunkCompression>,
+        new_tiles: Vec<(u32, u32, u32)>,
+        work_order: Vec<usize>,
+        thread_count: usize,
+        need_prev: bool,
+    }
+
+    impl LevelPass2 {
+        /// Number of tiles to encode at this level.
+        #[must_use]
+        pub fn tile_count(&self) -> usize {
+            self.new_tiles.len()
+        }
+
+        /// Recommended parallelism for this level.
+        #[must_use]
+        pub fn thread_count(&self) -> usize {
+            self.thread_count
+        }
+
+        /// Pads, BC3-encodes, and LZ4-compresses `work_order[start..end]` using `scratch`.
+        pub fn run_shard(
+            &self,
+            start: usize,
+            end: usize,
+            scratch: &mut WorkerScratch,
+        ) -> std::result::Result<Vec<EncodedTile>, String> {
+            let order_slice = &self.work_order[start..end];
+            let mut local = Vec::with_capacity(order_slice.len());
+            for &orig_i in order_slice {
+                let (layer, x, y) = self.new_tiles[orig_i];
+                let (codec, data, prev) = pad_and_encode_tile(
+                    x,
+                    y,
+                    layer,
+                    self.lw,
+                    self.lh,
+                    &self.curr_grid,
+                    &self.curr_gen_idx,
+                    &self.curr_tiles,
+                    &self.raw_chunks,
+                    &self.methods,
+                    self.need_prev,
+                    scratch,
+                )?;
+                local.push(EncodedTile {
+                    orig_i,
+                    codec,
+                    data,
+                    prev,
+                });
+            }
+            Ok(local)
+        }
+    }
+
+    /// Level-stepped 2D bin merger so callers can reuse one persistent thread pool across levels and bins.
+    pub struct BinMerger<'a> {
+        first: &'a Source,
         width: u32,
         height: u32,
-        merge_id: u64,
-        chunk_source: &mut ChunkSource<'_>,
-    ) -> std::result::Result<Merged2D, String> {
-        if placement.is_empty()
-            || width < height
-            || width % height != 0
-            || width > MAX_WIDTH
-            || !height.is_power_of_two()
-            || !width.is_power_of_two()
-        {
-            return Err("invalid merged dimensions".to_string());
-        }
-        let first_index = placement
-            .first()
-            .map(|entry| entry.0)
-            .ok_or_else(|| "empty placement".to_string())?;
-        let first = sources.get(first_index).ok_or("bad source index")?;
-        let level_count = usize::try_from(height.trailing_zeros())
-            .ok()
-            .and_then(|count| count.checked_add(1))
-            .ok_or("bad level count")?;
-        if level_count > MAX_LEVELS as usize {
-            return Err("too many levels".to_string());
-        }
-        let mut levels: Vec<Vec<u32>> = Vec::with_capacity(level_count);
-        for level in 0..level_count {
-            let shift = u32::try_from(level).map_err(|_| "level overflow")?;
-            let count = (width >> shift)
-                .checked_mul(height >> shift)
-                .and_then(|tiles| tiles.checked_mul(LAYERS))
-                .and_then(|cells| usize::try_from(cells).ok())
-                .ok_or("grid too large")?;
-            levels.push(vec![NO_TILE; count]);
-        }
-        let (mut flat_capacity, mut packed_capacity, mut page_capacity, mut texture_capacity) =
-            (0_usize, 0_usize, 0_usize, 0_usize);
-        for &(source_index, _, _) in placement {
-            let source = sources.get(source_index).ok_or("bad source index")?;
-            flat_capacity = flat_capacity.saturating_add(source.flat_tiles.len());
-            packed_capacity = packed_capacity.saturating_add(source.packed_tiles.len());
-            page_capacity = page_capacity.saturating_add(source.page_files.len());
-            texture_capacity = texture_capacity
-                .saturating_add(source.textures.iter().map(|texture| texture.node.len()).sum::<usize>());
-        }
-        let mip_headroom = 2048_usize;
-        let mut flat: Vec<u8> = Vec::with_capacity(flat_capacity.saturating_add(mip_headroom * FLAT_TILE));
-        let mut packed: Vec<u32> = Vec::with_capacity(packed_capacity.saturating_add(mip_headroom));
-        let mut page_files: Vec<u8> = Vec::with_capacity(page_capacity.saturating_add(PAGE_FILE));
-        let mut codecs: Vec<Codec> = Vec::new();
-        let mut textures: Vec<u8> = Vec::with_capacity(texture_capacity);
+        level_count: usize,
+        levels: Vec<Vec<u32>>,
+        flat: Vec<u8>,
+        packed: Vec<u32>,
+        page_files: Vec<u8>,
+        codecs: Vec<Codec>,
+        textures: Vec<u8>,
+        generated_page_index: u16,
+        generated_page_name: String,
+        gtp: GtpWriter,
+        page_names: Vec<Option<String>>,
+        methods: HashMap<u32, ChunkCompression>,
+        layer_data_types: [u32; LAYERS as usize],
+        cached_uniform_param: [Option<u32>; LAYERS as usize],
+        cached_lz4_param: [Option<u32>; LAYERS as usize],
+        max_threads: usize,
+        prev_gen_idx: Vec<u32>,
+        prev_tiles: Vec<PrevTile>,
+        raw_chunks: RawChunkStore,
+        page_cache: GtpPageCache,
+        generated_tiles: usize,
+    }
 
-        for &(source_index, x, y) in placement {
-            let source = sources.get(source_index).ok_or("bad source index")?;
-            if x.checked_add(source.width).is_none_or(|end| end > width)
-                || y.checked_add(source.height).is_none_or(|end| end > height)
-                || source.height == 0
-                || x % source.height != 0
-                || y % source.height != 0
+    impl<'a> BinMerger<'a> {
+        /// Initializes a 2D bin merger from the placed sources.
+        #[allow(
+            clippy::too_many_arguments,
+            reason = "2D bin initialization takes placement geometry and thread cap"
+        )]
+        pub fn new(
+            sources: &'a [Source],
+            placement: &[(usize, u32, u32)],
+            width: u32,
+            height: u32,
+            merge_id: u64,
+            max_threads: usize,
+        ) -> std::result::Result<Self, String> {
+            if placement.is_empty()
+                || width < height
+                || width % height != 0
+                || width > MAX_WIDTH
+                || !height.is_power_of_two()
+                || !width.is_power_of_two()
             {
-                return Err("invalid placement".to_string());
+                return Err("invalid merged dimensions".to_string());
             }
-            if first.layers != source.layers {
-                return Err("layer layout mismatch".to_string());
+            let first_index = placement
+                .first()
+                .map(|entry| entry.0)
+                .ok_or_else(|| "empty placement".to_string())?;
+            let first = sources.get(first_index).ok_or("bad source index")?;
+            let level_count = usize::try_from(height.trailing_zeros())
+                .ok()
+                .and_then(|count| count.checked_add(1))
+                .ok_or("bad level count")?;
+            if level_count > MAX_LEVELS as usize {
+                return Err("too many levels".to_string());
             }
-            let page_offset = u16::try_from(page_files.len() / PAGE_FILE).map_err(|_| "too many source page files")?;
-            page_files.extend_from_slice(&source.page_files);
-            let flat_offset = u32::try_from(flat.len() / FLAT_TILE).map_err(|_| "too many flat tiles")?;
-            if flat_offset >= OTHER_LEVEL {
-                return Err("flat tile index exceeds 31 bits".to_string());
-            }
-            let packed_offset = u32::try_from(packed.len()).map_err(|_| "too many packed tiles")?;
-            let flat_start = flat.len();
-            flat.extend_from_slice(&source.flat_tiles);
-            for dst in flat[flat_start..].chunks_exact_mut(FLAT_TILE) {
-                let page_file = u16::from_le_bytes([dst[0], dst[1]])
-                    .checked_add(page_offset)
-                    .ok_or("page file index overflow")?;
-                dst[0..2].copy_from_slice(&page_file.to_le_bytes());
-                let packed_index = u32::from_le_bytes([dst[8], dst[9], dst[10], dst[11]])
-                    .checked_add(packed_offset)
-                    .ok_or("packed tile index overflow")?;
-                dst[8..12].copy_from_slice(&packed_index.to_le_bytes());
-            }
-            for &tile in &source.packed_tiles {
-                let layer = tile & 0xf;
-                let level = (tile >> 4) & 0xf;
-                let sy = (tile >> 8) & 0xfff;
-                let sx = tile >> 20;
-                let nx = sx.checked_add(x >> level).ok_or("packed tile x overflow")?;
-                let ny = sy.checked_add(y >> level).ok_or("packed tile y overflow")?;
-                if nx >= 4096 || ny >= 4096 {
-                    return Err("packed tile outside grid".to_string());
-                }
-                packed.push(layer | (level << 4) | (ny << 8) | (nx << 20));
-            }
-            let source_flat_count =
-                u32::try_from(source.flat_tiles.len() / FLAT_TILE).map_err(|_| "too many flat tiles")?;
-            if flat_offset
-                .checked_add(source_flat_count)
-                .is_none_or(|end| end >= OTHER_LEVEL)
-            {
-                return Err("flat tile index overflow".to_string());
-            }
-            for (level, source_tiles) in source.levels.iter().enumerate() {
-                if level >= level_count {
-                    return Err("source has too many levels".to_string());
-                }
+            let mut levels: Vec<Vec<u32>> = Vec::with_capacity(level_count);
+            for level in 0..level_count {
                 let shift = u32::try_from(level).map_err(|_| "level overflow")?;
-                let sw = (source.width >> shift) as usize;
-                let sh = (source.height >> shift) as usize;
-                let dx = (x >> shift) as usize;
-                let dy = (y >> shift) as usize;
-                let dw = (width >> shift) as usize;
-                let src_row_len = sw * LAYERS as usize;
-                let dst_row_len = dw * LAYERS as usize;
-                let dst_start_col = dx * LAYERS as usize;
-                let dst_grid = levels.get_mut(level).ok_or("level out of range")?;
-                if source_tiles.len() < sh * src_row_len || (dy + sh) * dst_row_len > dst_grid.len() {
-                    return Err("source tile index out of range".to_string());
+                let count = (width >> shift)
+                    .checked_mul(height >> shift)
+                    .and_then(|tiles| tiles.checked_mul(LAYERS))
+                    .and_then(|cells| usize::try_from(cells).ok())
+                    .ok_or("grid too large")?;
+                levels.push(vec![NO_TILE; count]);
+            }
+            let (mut flat_capacity, mut packed_capacity, mut page_capacity, mut texture_capacity) =
+                (0_usize, 0_usize, 0_usize, 0_usize);
+            for &(source_index, _, _) in placement {
+                let source = sources.get(source_index).ok_or("bad source index")?;
+                flat_capacity = flat_capacity.saturating_add(source.flat_tiles.len());
+                packed_capacity = packed_capacity.saturating_add(source.packed_tiles.len());
+                page_capacity = page_capacity.saturating_add(source.page_files.len());
+                texture_capacity = texture_capacity
+                    .saturating_add(source.textures.iter().map(|texture| texture.node.len()).sum::<usize>());
+            }
+            let mip_headroom = 2048_usize;
+            let mut flat: Vec<u8> = Vec::with_capacity(flat_capacity.saturating_add(mip_headroom * FLAT_TILE));
+            let mut packed: Vec<u32> = Vec::with_capacity(packed_capacity.saturating_add(mip_headroom));
+            let mut page_files: Vec<u8> = Vec::with_capacity(page_capacity.saturating_add(PAGE_FILE));
+            let mut codecs: Vec<Codec> = Vec::new();
+            let mut textures: Vec<u8> = Vec::with_capacity(texture_capacity);
+
+            for &(source_index, x, y) in placement {
+                let source = sources.get(source_index).ok_or("bad source index")?;
+                if x.checked_add(source.width).is_none_or(|end| end > width)
+                    || y.checked_add(source.height).is_none_or(|end| end > height)
+                    || source.height == 0
+                    || x % source.height != 0
+                    || y % source.height != 0
+                {
+                    return Err("invalid placement".to_string());
                 }
-                for yy in 0..sh {
-                    let src_row = &source_tiles[yy * src_row_len..(yy + 1) * src_row_len];
-                    let dst_base = (dy + yy) * dst_row_len + dst_start_col;
-                    let dst_row = &mut dst_grid[dst_base..dst_base + src_row_len];
-                    for (&from, slot) in src_row.iter().zip(dst_row.iter_mut()) {
-                        if from == NO_TILE {
-                            continue;
+                if first.layers != source.layers {
+                    return Err("layer layout mismatch".to_string());
+                }
+                let page_offset =
+                    u16::try_from(page_files.len() / PAGE_FILE).map_err(|_| "too many source page files")?;
+                page_files.extend_from_slice(&source.page_files);
+                let flat_offset = u32::try_from(flat.len() / FLAT_TILE).map_err(|_| "too many flat tiles")?;
+                if flat_offset >= OTHER_LEVEL {
+                    return Err("flat tile index exceeds 31 bits".to_string());
+                }
+                let packed_offset = u32::try_from(packed.len()).map_err(|_| "too many packed tiles")?;
+                let flat_start = flat.len();
+                flat.extend_from_slice(&source.flat_tiles);
+                for dst in flat[flat_start..].chunks_exact_mut(FLAT_TILE) {
+                    let page_file = u16::from_le_bytes([dst[0], dst[1]])
+                        .checked_add(page_offset)
+                        .ok_or("page file index overflow")?;
+                    dst[0..2].copy_from_slice(&page_file.to_le_bytes());
+                    let packed_index = u32::from_le_bytes([dst[8], dst[9], dst[10], dst[11]])
+                        .checked_add(packed_offset)
+                        .ok_or("packed tile index overflow")?;
+                    dst[8..12].copy_from_slice(&packed_index.to_le_bytes());
+                }
+                for &tile in &source.packed_tiles {
+                    let layer = tile & 0xf;
+                    let level = (tile >> 4) & 0xf;
+                    let sy = (tile >> 8) & 0xfff;
+                    let sx = tile >> 20;
+                    let nx = sx.checked_add(x >> level).ok_or("packed tile x overflow")?;
+                    let ny = sy.checked_add(y >> level).ok_or("packed tile y overflow")?;
+                    if nx >= 4096 || ny >= 4096 {
+                        return Err("packed tile outside grid".to_string());
+                    }
+                    packed.push(layer | (level << 4) | (ny << 8) | (nx << 20));
+                }
+                let source_flat_count =
+                    u32::try_from(source.flat_tiles.len() / FLAT_TILE).map_err(|_| "too many flat tiles")?;
+                if flat_offset
+                    .checked_add(source_flat_count)
+                    .is_none_or(|end| end >= OTHER_LEVEL)
+                {
+                    return Err("flat tile index overflow".to_string());
+                }
+                for (level, source_tiles) in source.levels.iter().enumerate() {
+                    if level >= level_count {
+                        return Err("source has too many levels".to_string());
+                    }
+                    let shift = u32::try_from(level).map_err(|_| "level overflow")?;
+                    let sw = (source.width >> shift) as usize;
+                    let sh = (source.height >> shift) as usize;
+                    let dx = (x >> shift) as usize;
+                    let dy = (y >> shift) as usize;
+                    let dw = (width >> shift) as usize;
+                    let src_row_len = sw * LAYERS as usize;
+                    let dst_row_len = dw * LAYERS as usize;
+                    let dst_start_col = dx * LAYERS as usize;
+                    let dst_grid = levels.get_mut(level).ok_or("level out of range")?;
+                    if source_tiles.len() < sh * src_row_len || (dy + sh) * dst_row_len > dst_grid.len() {
+                        return Err("source tile index out of range".to_string());
+                    }
+                    for yy in 0..sh {
+                        let src_row = &source_tiles[yy * src_row_len..(yy + 1) * src_row_len];
+                        let dst_base = (dy + yy) * dst_row_len + dst_start_col;
+                        let dst_row = &mut dst_grid[dst_base..dst_base + src_row_len];
+                        for (&from, slot) in src_row.iter().zip(dst_row.iter_mut()) {
+                            if from == NO_TILE {
+                                continue;
+                            }
+                            if *slot != NO_TILE {
+                                return Err("overlapping placement".to_string());
+                            }
+                            *slot = from.checked_add(flat_offset).ok_or("flat tile index overflow")?;
                         }
-                        if *slot != NO_TILE {
-                            return Err("overlapping placement".to_string());
-                        }
-                        *slot = from.checked_add(flat_offset).ok_or("flat tile index overflow")?;
                     }
                 }
-            }
-            for codec in &source.codecs {
-                if !codecs.contains(codec) {
-                    codecs.push(Codec {
-                        id: codec.id,
-                        kind: codec.kind,
-                        settings: codec.settings.clone(),
-                    });
+                for codec in &source.codecs {
+                    if !codecs.contains(codec) {
+                        codecs.push(Codec {
+                            id: codec.id,
+                            kind: codec.kind,
+                            settings: codec.settings.clone(),
+                        });
+                    }
+                }
+                for texture in &source.textures {
+                    let start = textures.len();
+                    textures.extend_from_slice(&texture.node);
+                    let col_at = start + texture.column;
+                    let old_x = u32::from_le_bytes(textures[col_at..col_at + 4].try_into().unwrap());
+                    textures[col_at..col_at + 4]
+                        .copy_from_slice(&old_x.wrapping_add(x.wrapping_mul(PIXELS)).to_le_bytes());
+                    let row_at = start + texture.row;
+                    let old_y = u32::from_le_bytes(textures[row_at..row_at + 4].try_into().unwrap());
+                    textures[row_at..row_at + 4]
+                        .copy_from_slice(&old_y.wrapping_add(y.wrapping_mul(PIXELS)).to_le_bytes());
                 }
             }
-            for texture in &source.textures {
-                let start = textures.len();
-                textures.extend_from_slice(&texture.node);
-                let col_at = start + texture.column;
-                let old_x = u32::from_le_bytes(textures[col_at..col_at + 4].try_into().unwrap());
-                textures[col_at..col_at + 4].copy_from_slice(&old_x.wrapping_add(x.wrapping_mul(PIXELS)).to_le_bytes());
-                let row_at = start + texture.row;
-                let old_y = u32::from_le_bytes(textures[row_at..row_at + 4].try_into().unwrap());
-                textures[row_at..row_at + 4].copy_from_slice(&old_y.wrapping_add(y.wrapping_mul(PIXELS)).to_le_bytes());
+
+            let num_page_files = page_files.len() / PAGE_FILE;
+            let generated_page_index = u16::try_from(num_page_files)
+                .ok()
+                .filter(|&index| index < u16::MAX)
+                .ok_or("too many source page files for a generated page")?;
+            let generated_page_name = format!("VTFL2D_{merge_id}_Mips.gtp");
+            let gtp = GtpWriter::new(merge_id);
+            let page_names = vec![None; num_page_files];
+            let methods = resolve_codec_methods(&codecs);
+            let mut layer_data_types = [0_u32; LAYERS as usize];
+            for layer in 0..LAYERS as usize {
+                layer_data_types[layer] = u32::from_le_bytes(
+                    first
+                        .layers
+                        .get(layer * 8..layer * 8 + 4)
+                        .ok_or("layer data type out of range")?
+                        .try_into()
+                        .map_err(|_| "layer data type size")?,
+                );
             }
+            Ok(Self {
+                first,
+                width,
+                height,
+                level_count,
+                levels,
+                flat,
+                packed,
+                page_files,
+                codecs,
+                textures,
+                generated_page_index,
+                generated_page_name,
+                gtp,
+                page_names,
+                methods,
+                layer_data_types,
+                cached_uniform_param: [None; LAYERS as usize],
+                cached_lz4_param: [None; LAYERS as usize],
+                max_threads: max_threads.max(1),
+                prev_gen_idx: Vec::new(),
+                prev_tiles: Vec::new(),
+                raw_chunks: RawChunkStore::new(),
+                page_cache: GtpPageCache::new(),
+                generated_tiles: 0,
+            })
         }
 
-        // Generate the missing coarse mip levels, following SE's GTSMipGenerator.
-        let num_page_files = page_files.len() / PAGE_FILE;
-        let generated_page_index = u16::try_from(num_page_files)
-            .ok()
-            .filter(|&index| index < u16::MAX)
-            .ok_or("too many source page files for a generated page")?;
-        let generated_page_name = format!("VTFL2D_{merge_id}_Mips.gtp");
-        let mut gtp = GtpWriter::new(merge_id);
-        let mut page_names: Vec<Option<String>> = vec![None; num_page_files];
-        let methods = resolve_codec_methods(&codecs);
-        let mut layer_data_types = [0_u32; LAYERS as usize];
-        for layer in 0..LAYERS as usize {
-            layer_data_types[layer] = u32::from_le_bytes(
-                first
-                    .layers
-                    .get(layer * 8..layer * 8 + 4)
-                    .ok_or("layer data type out of range")?
-                    .try_into()
-                    .map_err(|_| "layer data type size")?,
-            );
+        /// Total mip levels in the merged grid (`1..level_count` are generated).
+        #[must_use]
+        pub fn level_count(&self) -> usize {
+            self.level_count
         }
-        let mut cached_uniform_param = [None; LAYERS as usize];
-        let mut cached_lz4_param = [None; LAYERS as usize];
-        let max_threads = std::thread::available_parallelism()
-            .map(std::num::NonZeroUsize::get)
-            .unwrap_or(1)
-            .min(12);
 
-        let mut prev_gen_idx: Vec<u32> = Vec::new();
-        let mut prev_tiles: Vec<Vec<u8>> = Vec::new();
-        let mut raw_chunks = RawChunkStore::new();
-        let mut scratches: Vec<WorkerScratch> = Vec::new();
-        let mut generated_tiles = 0_usize;
+        /// Scans `level` and reads needed source chunks with coalesced range reads.
+        pub fn prepare_level(
+            &mut self,
+            level: usize,
+            read_into: &mut dyn FnMut(&str, u64, &mut [u8]) -> std::result::Result<(), String>,
+        ) -> std::result::Result<Option<LevelPass1>, String> {
+            let page_cache = std::mem::replace(&mut self.page_cache, GtpPageCache::new());
+            let mut source = ChunkSource::Ranges {
+                read_into,
+                cache: page_cache,
+            };
+            let res = self.prepare_level_with_source(level, &mut source);
+            if let ChunkSource::Ranges { cache, .. } = source {
+                self.page_cache = cache;
+            }
+            res
+        }
 
-        for level in 1..level_count {
-            let lw = width >> level;
-            let lh = height >> level;
-            let prev_w = width >> (level - 1);
-            let prev_h = height >> (level - 1);
+        fn prepare_level_with_source(
+            &mut self,
+            level: usize,
+            chunk_source: &mut ChunkSource<'_>,
+        ) -> std::result::Result<Option<LevelPass1>, String> {
+            let lw = self.width >> level;
+            let lh = self.height >> level;
+            let prev_w = self.width >> (level - 1);
+            let prev_h = self.height >> (level - 1);
             let mut new_tiles: Vec<(u32, u32, u32)> = Vec::new();
             let mut needed_seen: HashSet<usize> = HashSet::new();
             let mut needed_requests: Vec<(usize, u16, u16, u16)> = Vec::new();
 
-            // 1. Identify tiles to generate at `level` and collect unique source chunks needed
-            //    from `level - 1` (quadrants) and `level` (existing source neighbors).
             {
-                let curr_grid = &levels[level];
-                let prev_grid = &levels[level - 1];
-                let has_prev_gen = !prev_gen_idx.is_empty();
+                let curr_grid = &self.levels[level];
+                let prev_grid = &self.levels[level - 1];
+                let has_prev_gen = !self.prev_gen_idx.is_empty();
                 for y in 0..lh {
                     for x in 0..lw {
                         for layer in 0..LAYERS {
@@ -3893,7 +4217,7 @@ pub mod se2d {
                                         continue;
                                     }
                                     let pcell = (layer + (px + py * prev_w) * LAYERS) as usize;
-                                    if has_prev_gen && prev_gen_idx[pcell] != NO_TILE {
+                                    if has_prev_gen && self.prev_gen_idx[pcell] != NO_TILE {
                                         has_data = true;
                                     } else {
                                         let prev_index = prev_grid[pcell];
@@ -3903,9 +4227,9 @@ pub mod se2d {
                                             if needed_seen.insert(fi) {
                                                 needed_requests.push(validate_flat_request(
                                                     fi,
-                                                    &flat,
-                                                    &packed,
-                                                    &page_files,
+                                                    &self.flat,
+                                                    &self.packed,
+                                                    &self.page_files,
                                                 )?);
                                             }
                                         }
@@ -3934,7 +4258,12 @@ pub mod se2d {
                             if flat_idx != NO_TILE && (flat_idx & OTHER_LEVEL) == 0 {
                                 let fi = flat_idx as usize;
                                 if needed_seen.insert(fi) {
-                                    needed_requests.push(validate_flat_request(fi, &flat, &packed, &page_files)?);
+                                    needed_requests.push(validate_flat_request(
+                                        fi,
+                                        &self.flat,
+                                        &self.packed,
+                                        &self.page_files,
+                                    )?);
                                 }
                             }
                         }
@@ -3943,22 +4272,23 @@ pub mod se2d {
             }
 
             if new_tiles.is_empty() {
-                prev_gen_idx.clear();
-                continue;
+                self.prev_gen_idx.clear();
+                self.prev_tiles.clear();
+                return Ok(None);
             }
 
-            // 2. Coalesced batch read of all source chunks needed at this level into a flat arena.
-            raw_chunks.clear();
+            self.raw_chunks.clear();
             if !needed_requests.is_empty() {
-                chunk_source.read_batch(&mut needed_requests, &page_files, &mut page_names, &mut raw_chunks)?;
+                chunk_source.read_batch(
+                    &mut needed_requests,
+                    &self.page_files,
+                    &mut self.page_names,
+                    &mut self.raw_chunks,
+                )?;
             }
 
-            // 3. Build strided work order and flat `curr_gen_idx` mapping grid cell -> slab slot.
             let n = new_tiles.len();
-            let thread_count = if n < 12 { 1 } else { max_threads.min(n.div_ceil(5)) };
-            while scratches.len() < thread_count {
-                scratches.push(WorkerScratch::new());
-            }
+            let thread_count = if n < 12 { 1 } else { self.max_threads.min(n.div_ceil(5)) };
             let mut work_order: Vec<usize> = Vec::with_capacity(n);
             if thread_count == 1 {
                 work_order.extend(0..n);
@@ -3971,240 +4301,263 @@ pub mod se2d {
                     }
                 }
             }
-            let mut curr_gen_idx = vec![NO_TILE; levels[level].len()];
+            let mut curr_gen_idx = vec![NO_TILE; self.levels[level].len()];
             for (slot, &orig_i) in work_order.iter().enumerate() {
                 let (layer, x, y) = new_tiles[orig_i];
                 curr_gen_idx[(layer + (x + y * lw) * LAYERS) as usize] = slot as u32;
             }
 
-            // Pass 1: Parallel fused decode + downsample; each thread allocates its own 64 KB tiles
-            // so allocation/faulting runs in parallel instead of stalling the main thread.
-            let prev_grid = &levels[level - 1];
-            let curr_tiles: Vec<Vec<u8>> = if thread_count == 1 {
-                let decomp = &mut scratches[0].decomp;
-                let mut out = Vec::with_capacity(n);
-                for &orig_i in &work_order {
-                    let (layer, x, y) = new_tiles[orig_i];
-                    let mut raw = vec![0_u8; TILE_RGBA_BYTES];
-                    generate_tile_raw_into(
-                        x,
-                        y,
-                        layer,
-                        prev_w,
-                        prev_h,
-                        prev_grid,
-                        &prev_gen_idx,
-                        &prev_tiles,
-                        &raw_chunks,
-                        &methods,
-                        decomp,
-                        &mut raw,
-                    )?;
-                    out.push(raw);
+            Ok(Some(LevelPass1 {
+                lw,
+                lh,
+                prev_w,
+                prev_h,
+                prev_grid: std::mem::take(&mut self.levels[level - 1]),
+                prev_gen_idx: std::mem::take(&mut self.prev_gen_idx),
+                prev_tiles: std::mem::take(&mut self.prev_tiles),
+                raw_chunks: std::mem::replace(&mut self.raw_chunks, RawChunkStore::new()),
+                methods: std::mem::take(&mut self.methods),
+                new_tiles,
+                work_order,
+                curr_gen_idx,
+                thread_count,
+            }))
+        }
+
+        /// Transitions from Pass 1 to Pass 2, releasing `prev_tiles` before encoding.
+        pub fn start_pass2(&mut self, level: usize, pass1: LevelPass1, curr_tiles: Vec<Vec<u8>>) -> LevelPass2 {
+            self.levels[level - 1] = pass1.prev_grid;
+            drop(pass1.prev_tiles);
+            drop(pass1.prev_gen_idx);
+            LevelPass2 {
+                lw: pass1.lw,
+                lh: pass1.lh,
+                curr_grid: std::mem::take(&mut self.levels[level]),
+                curr_gen_idx: pass1.curr_gen_idx,
+                curr_tiles,
+                raw_chunks: pass1.raw_chunks,
+                methods: pass1.methods,
+                new_tiles: pass1.new_tiles,
+                work_order: pass1.work_order,
+                thread_count: pass1.thread_count,
+                need_prev: level + 1 < self.level_count,
+            }
+        }
+
+        /// Commits Pass 2 encoded batches in deterministic order into the generated GTP and grid.
+        pub fn commit_level(
+            &mut self,
+            level: usize,
+            pass2: LevelPass2,
+            batches: Vec<Vec<EncodedTile>>,
+        ) -> std::result::Result<(), String> {
+            self.levels[level] = pass2.curr_grid;
+            self.raw_chunks = pass2.raw_chunks;
+            self.methods = pass2.methods;
+            // Release full 128x128 tiles immediately; retain only compact 64x64 half-tiles for level + 1.
+            drop(pass2.curr_tiles);
+            let n = pass2.new_tiles.len();
+            let mut encoded_by_orig: Vec<Option<(u32, Vec<u8>)>> = vec![None; n];
+            let mut next_prev_tiles: Vec<PrevTile> = if pass2.need_prev {
+                (0..n).map(|_| PrevTile::None).collect()
+            } else {
+                Vec::new()
+            };
+            let mut next_prev_gen_idx: Vec<u32> = if pass2.need_prev {
+                vec![NO_TILE; self.levels[level].len()]
+            } else {
+                Vec::new()
+            };
+            for batch in batches {
+                for item in batch {
+                    encoded_by_orig[item.orig_i] = Some((item.codec, item.data));
+                    if pass2.need_prev {
+                        next_prev_tiles[item.orig_i] = item.prev;
+                    }
                 }
-                out
+            }
+            let lw = pass2.lw;
+            for (orig_i, ((layer, x, y), item)) in pass2.new_tiles.into_iter().zip(encoded_by_orig).enumerate() {
+                let (codec, data) = item.ok_or("missing encoded tile")?;
+                let li = layer as usize;
+                let data_type = self.layer_data_types[li];
+                let parameter = if codec == 0 {
+                    if let Some(id) = self.cached_uniform_param[li] {
+                        id
+                    } else {
+                        let id = ensure_uniform_codec(&mut self.codecs, data_type)?;
+                        self.cached_uniform_param[li] = Some(id);
+                        id
+                    }
+                } else if let Some(id) = self.cached_lz4_param[li] {
+                    id
+                } else {
+                    let id = ensure_lz4_bc_codec(&mut self.codecs, data_type)?;
+                    self.cached_lz4_param[li] = Some(id);
+                    id
+                };
+                let (page, chunk) = self.gtp.add(codec, parameter, &data)?;
+                let packed_index = u32::try_from(self.packed.len()).map_err(|_| "too many packed tiles")?;
+                self.packed
+                    .push(layer | (u32::try_from(level).map_err(|_| "level overflow")? << 4) | (y << 8) | (x << 20));
+                let flat_index = u32::try_from(self.flat.len() / FLAT_TILE).map_err(|_| "too many flat tiles")?;
+                if flat_index >= OTHER_LEVEL {
+                    return Err("flat tile index exceeds 31 bits".to_string());
+                }
+                self.flat.extend_from_slice(&self.generated_page_index.to_le_bytes());
+                self.flat.extend_from_slice(&page.to_le_bytes());
+                self.flat.extend_from_slice(&chunk.to_le_bytes());
+                self.flat.extend_from_slice(&1_u16.to_le_bytes());
+                self.flat.extend_from_slice(&packed_index.to_le_bytes());
+                let tile_index = (layer + (x + y * lw) * LAYERS) as usize;
+                self.levels[level][tile_index] = flat_index;
+                if pass2.need_prev {
+                    next_prev_gen_idx[tile_index] = orig_i as u32;
+                }
+                self.generated_tiles += 1;
+            }
+            self.prev_gen_idx = next_prev_gen_idx;
+            self.prev_tiles = next_prev_tiles;
+            Ok(())
+        }
+
+        /// Serializes the merged GTS and generated mip page file.
+        pub fn finish(self) -> std::result::Result<Output, String> {
+            let merged = self.finish_raw()?;
+            Ok(Output {
+                gts: merged.gts,
+                generated_page: merged.generated_page_name.map(|name| (name, merged.generated_pages)),
+                generated_tiles: merged.generated_tiles,
+            })
+        }
+
+        fn finish_raw(mut self) -> std::result::Result<Merged2D, String> {
+            drop(self.prev_gen_idx);
+            drop(self.prev_tiles);
+            drop(self.raw_chunks);
+            drop(self.page_cache);
+
+            let generated_page_name = if self.gtp.pages.is_empty() {
+                None
+            } else {
+                let bytes = self.gtp.write();
+                let page_count = u32::try_from(self.gtp.pages.len()).map_err(|_| "too many generated pages")?;
+                self.page_files
+                    .extend_from_slice(&page_entry(&self.generated_page_name, page_count, self.gtp.guid));
+                Some((self.generated_page_name, bytes))
+            };
+            drop(self.gtp);
+            let (generated_page_name, generated_pages) = match generated_page_name {
+                Some((name, bytes)) => (Some(name), bytes),
+                None => (None, Vec::new()),
+            };
+            let atlas =
+                parent(*b"ATLS", &parent(*b"TXTS", &self.textures).unwrap()).map_err(|error| error.to_string())?;
+            drop(self.textures);
+            let meta =
+                parent(*b"META", &[atlas, self.first.about.clone()].concat()).map_err(|error| error.to_string())?;
+            let gts = write_merged(
+                &self.first.layers,
+                self.width,
+                self.height,
+                &self.levels,
+                &self.codecs,
+                &self.page_files,
+                &meta,
+                &self.packed,
+                &self.flat,
+                &self.first.guid,
+            )?;
+            Ok(Merged2D {
+                gts,
+                generated_tiles: self.generated_tiles,
+                generated_pages,
+                generated_page_name,
+            })
+        }
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "decode/write helpers take one argument per format field"
+    )]
+    fn merge_2d_with_source(
+        sources: &[Source],
+        placement: &[(usize, u32, u32)],
+        width: u32,
+        height: u32,
+        merge_id: u64,
+        chunk_source: &mut ChunkSource<'_>,
+    ) -> std::result::Result<Merged2D, String> {
+        let max_threads = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(1)
+            .min(12);
+        let mut merger = BinMerger::new(sources, placement, width, height, merge_id, max_threads)?;
+        let mut scratches: Vec<WorkerScratch> = Vec::new();
+        for level in 1..merger.level_count() {
+            let Some(pass1) = merger.prepare_level_with_source(level, chunk_source)? else {
+                continue;
+            };
+            let n = pass1.tile_count();
+            let thread_count = pass1.thread_count();
+            while scratches.len() < thread_count {
+                scratches.push(WorkerScratch::new());
+            }
+            let curr_tiles = if thread_count == 1 {
+                pass1.run_shard(0, n, &mut scratches[0])?
             } else {
                 let chunk_tiles = n.div_ceil(thread_count);
-                let prev_gen_idx_ref = &prev_gen_idx;
-                let prev_tiles_ref = &prev_tiles;
-                let raw_chunks_ref = &raw_chunks;
-                let methods_ref = &methods;
-                let new_tiles_ref = &new_tiles;
-                let work_order_ref = &work_order;
+                let pass1_ref = &pass1;
                 std::thread::scope(|scope| {
-                    let mut handles = Vec::with_capacity(thread_count);
-                    for (tid, scratch) in scratches[..thread_count].iter_mut().enumerate() {
-                        let start = tid * chunk_tiles;
+                    let (first_scratch, rest_scratches) = scratches[..thread_count].split_first_mut().unwrap();
+                    let mut handles = Vec::with_capacity(rest_scratches.len());
+                    for (idx, scratch) in rest_scratches.iter_mut().enumerate() {
+                        let start = (idx + 1) * chunk_tiles;
                         if start >= n {
                             break;
                         }
                         let end = (start + chunk_tiles).min(n);
-                        let order_slice = &work_order_ref[start..end];
-                        handles.push(scope.spawn(move || -> std::result::Result<Vec<Vec<u8>>, String> {
-                            let mut local = Vec::with_capacity(order_slice.len());
-                            for &orig_i in order_slice {
-                                let (layer, x, y) = new_tiles_ref[orig_i];
-                                let mut raw = vec![0_u8; TILE_RGBA_BYTES];
-                                generate_tile_raw_into(
-                                    x,
-                                    y,
-                                    layer,
-                                    prev_w,
-                                    prev_h,
-                                    prev_grid,
-                                    prev_gen_idx_ref,
-                                    prev_tiles_ref,
-                                    raw_chunks_ref,
-                                    methods_ref,
-                                    &mut scratch.decomp,
-                                    &mut raw,
-                                )?;
-                                local.push(raw);
-                            }
-                            Ok(local)
-                        }));
+                        handles.push(scope.spawn(move || pass1_ref.run_shard(start, end, scratch)));
                     }
                     let mut all = Vec::with_capacity(n);
+                    all.extend(pass1_ref.run_shard(0, chunk_tiles.min(n), first_scratch)?);
                     for handle in handles {
                         all.extend(handle.join().expect("tile generator panicked")?);
                     }
                     Ok::<_, String>(all)
                 })?
             };
-            prev_tiles.clear();
-            prev_gen_idx.clear();
-
-            // 4. Pass 2: Parallel zero-alloc padding + BC3 encode + LZ4 compress.
-            let curr_grid = &levels[level];
-            let mut encoded_by_orig: Vec<Option<(u32, Vec<u8>)>> = vec![None; n];
-            if thread_count == 1 {
-                let scratch = &mut scratches[0];
-                for &orig_i in &work_order {
-                    let (layer, x, y) = new_tiles[orig_i];
-                    let res = pad_and_encode_tile(
-                        x,
-                        y,
-                        layer,
-                        lw,
-                        lh,
-                        curr_grid,
-                        &curr_gen_idx,
-                        &curr_tiles,
-                        &raw_chunks,
-                        &methods,
-                        scratch,
-                    )?;
-                    encoded_by_orig[orig_i] = Some(res);
-                }
+            let pass2 = merger.start_pass2(level, pass1, curr_tiles);
+            let batches = if thread_count == 1 {
+                vec![pass2.run_shard(0, n, &mut scratches[0])?]
             } else {
                 let chunk_tiles = n.div_ceil(thread_count);
-                let curr_gen_idx_ref = &curr_gen_idx;
-                let curr_tiles_ref = &curr_tiles;
-                let raw_chunks_ref = &raw_chunks;
-                let methods_ref = &methods;
-                let new_tiles_ref = &new_tiles;
-                let work_order_ref = &work_order;
-                let batches = std::thread::scope(|scope| {
-                    let mut handles = Vec::with_capacity(thread_count);
-                    for (tid, scratch) in scratches[..thread_count].iter_mut().enumerate() {
-                        let start = tid * chunk_tiles;
+                let pass2_ref = &pass2;
+                std::thread::scope(|scope| {
+                    let (first_scratch, rest_scratches) = scratches[..thread_count].split_first_mut().unwrap();
+                    let mut handles = Vec::with_capacity(rest_scratches.len());
+                    for (idx, scratch) in rest_scratches.iter_mut().enumerate() {
+                        let start = (idx + 1) * chunk_tiles;
                         if start >= n {
                             break;
                         }
                         let end = (start + chunk_tiles).min(n);
-                        let order_slice = &work_order_ref[start..end];
-                        handles.push(scope.spawn(move || -> std::result::Result<Vec<_>, String> {
-                            let mut local = Vec::with_capacity(order_slice.len());
-                            for &orig_i in order_slice {
-                                let (layer, x, y) = new_tiles_ref[orig_i];
-                                let res = pad_and_encode_tile(
-                                    x,
-                                    y,
-                                    layer,
-                                    lw,
-                                    lh,
-                                    curr_grid,
-                                    curr_gen_idx_ref,
-                                    curr_tiles_ref,
-                                    raw_chunks_ref,
-                                    methods_ref,
-                                    scratch,
-                                )?;
-                                local.push((orig_i, res));
-                            }
-                            Ok(local)
-                        }));
+                        handles.push(scope.spawn(move || pass2_ref.run_shard(start, end, scratch)));
                     }
-                    let mut all = Vec::with_capacity(handles.len());
+                    let mut all = Vec::with_capacity(handles.len() + 1);
+                    all.push(pass2_ref.run_shard(0, chunk_tiles.min(n), first_scratch)?);
                     for handle in handles {
                         all.push(handle.join().expect("tile encoder panicked")?);
                     }
                     Ok::<_, String>(all)
-                })?;
-                for batch in batches {
-                    for (orig_i, res) in batch {
-                        encoded_by_orig[orig_i] = Some(res);
-                    }
-                }
-            }
-            // 5. Commit encoded tiles in deterministic order.
-            for ((layer, x, y), item) in new_tiles.into_iter().zip(encoded_by_orig) {
-                let (codec, data) = item.ok_or("missing encoded tile")?;
-                let li = layer as usize;
-                let data_type = layer_data_types[li];
-                let parameter = if codec == 0 {
-                    if let Some(id) = cached_uniform_param[li] {
-                        id
-                    } else {
-                        let id = ensure_uniform_codec(&mut codecs, data_type)?;
-                        cached_uniform_param[li] = Some(id);
-                        id
-                    }
-                } else if let Some(id) = cached_lz4_param[li] {
-                    id
-                } else {
-                    let id = ensure_lz4_bc_codec(&mut codecs, data_type)?;
-                    cached_lz4_param[li] = Some(id);
-                    id
-                };
-                let (page, chunk) = gtp.add(codec, parameter, &data)?;
-                let packed_index = u32::try_from(packed.len()).map_err(|_| "too many packed tiles")?;
-                packed.push(layer | (u32::try_from(level).map_err(|_| "level overflow")? << 4) | (y << 8) | (x << 20));
-                let flat_index = u32::try_from(flat.len() / FLAT_TILE).map_err(|_| "too many flat tiles")?;
-                if flat_index >= OTHER_LEVEL {
-                    return Err("flat tile index exceeds 31 bits".to_string());
-                }
-                flat.extend_from_slice(&generated_page_index.to_le_bytes());
-                flat.extend_from_slice(&page.to_le_bytes());
-                flat.extend_from_slice(&chunk.to_le_bytes());
-                flat.extend_from_slice(&1_u16.to_le_bytes());
-                flat.extend_from_slice(&packed_index.to_le_bytes());
-                let tile_index = (layer + (x + y * lw) * LAYERS) as usize;
-                levels[level][tile_index] = flat_index;
-                generated_tiles += 1;
-            }
-            prev_gen_idx = curr_gen_idx;
-            prev_tiles = curr_tiles;
+                })?
+            };
+            merger.commit_level(level, pass2, batches)?;
         }
-        drop(prev_gen_idx);
-        drop(prev_tiles);
-        drop(raw_chunks);
         drop(scratches);
-
-        let generated_page_name = if gtp.pages.is_empty() {
-            None
-        } else {
-            let bytes = gtp.write();
-            let page_count = u32::try_from(gtp.pages.len()).map_err(|_| "too many generated pages")?;
-            page_files.extend_from_slice(&page_entry(&generated_page_name, page_count, gtp.guid));
-            Some((generated_page_name, bytes))
-        };
-        drop(gtp);
-        let (generated_page_name, generated_pages) = match generated_page_name {
-            Some((name, bytes)) => (Some(name), bytes),
-            None => (None, Vec::new()),
-        };
-        let atlas = parent(*b"ATLS", &parent(*b"TXTS", &textures).unwrap()).map_err(|error| error.to_string())?;
-        drop(textures);
-        let meta = parent(*b"META", &[atlas, first.about.clone()].concat()).map_err(|error| error.to_string())?;
-        let gts = write_merged(
-            &first.layers,
-            width,
-            height,
-            &levels,
-            &codecs,
-            &page_files,
-            &meta,
-            &packed,
-            &flat,
-            &first.guid,
-        )?;
-        Ok(Merged2D {
-            gts,
-            generated_tiles,
-            generated_pages,
-            generated_page_name,
-        })
+        chunk_source.clear_cache();
+        merger.finish_raw()
     }
 
     #[allow(
