@@ -17,16 +17,12 @@ What was tried or considered, and what came of it. [REPORT.md](REPORT.md) has th
 
 A slot holds one file, not one mod. A file can have 2,048 x 2,048 tiles, and most mods use 64 x 64 or fewer. So one merged file can serve many mods.
 
-- **Pixels are not touched.** Only the index (`.gts`) is rebuilt. It points to the original `.gtp` files, also inside PAKs.
-- **Nothing is written to disk.** The game reads the merged index through the mod.
-- **No new pixels are needed.** The game wants as many levels as the smaller side of a file allows. Files of equal height go side by side, so the number of levels stays the same. Script Extender merges into a rectangle instead, and must create the missing levels.
-- **Files stay apart** if they have a different height, use the same texture name, or use the same codec number for different settings.
+- **2D compact merging (default, opt-out via `compact_merging = false`).** Inspired by BG3 Script Extender, files of different heights are shelf-packed into 2D grids up to 2,048 × 1,024 tiles and only the missing coarser mip levels are generated in memory into a virtual `.gtp` page file. Mods with missing `.gtp` pages or unsupported codecs fall back to 1D merging.
+- **1D row merging (fallback / opt-out).** Pixels are not touched; only the index (`.gts`) is rebuilt for files of equal height side by side, pointing directly to the original `.gtp` files.
+- **Nothing is written to disk.** The game reads the merged `.gts` and generated mip `.gtp` files through the mod's file-system hooks.
+- **Files stay apart** if they use the same texture name, use the same codec number for different settings, or have incompatible layer layouts.
 
-Offline results: 73 files of installed mods become 13. The 21 files of one real load order become 7, so 24 slots in total instead of 38. The game showed the same number.
-
-**Limit that remains:** slots, but by kinds and sizes of files. Copies of the real files need 21 slots for 324 mods if one in 27 is huge (2,048 x 512 tiles), and 29 slots for 1,560 mods without huge files. For 47 slots, that gives about 800 and 2,700 mods. In the game, 834 files filled all 47 (one in 25 huge). A file that cannot be merged takes a slot of its own, as without the mod.
-
-**Room to raise it:** a merged file uses only one row of files, often 64 of the 2,048 tiles in height. Several rows would hold many times more, but need new coarse levels, as Script Extender makes them. That costs time and memory, so it should wait until somebody reaches the limit.
+Offline results (1D): 73 files of installed mods become 13. The 21 files of one real load order become 7, so 24 slots in total instead of 38. On a 97-mod load order (95 complete `.gts`+`.gtp` sets), 1D used 8 slots and 2D compact merging reduced it to 4 slots (2 merged 2D bins + 2 fallback slots for mods with missing `.gtp` pages) in ~31 ms / ~18 MB peak heap offline (627 ms in-game load).
 
 ## 5. Patch the shaders
 

@@ -14,6 +14,7 @@ pub(crate) const EXPECTED: &[(&str, usize)] = &[
     ("string", 0x040f_7ea0),
     ("files", 0x05ef_1a70),
     ("file_read", 0x020a_8f10),
+    ("file_read_async", 0x020a_8560),
     ("file_open", 0x020a_90c0),
     ("file_close", 0x020a_9230),
 ];
@@ -35,6 +36,7 @@ pub(crate) const PATTERNS: &[(&str, crate::locate::Pattern)] = &[
     ("files", crate::locate::Pattern { address: crate::locate::Address::Data(3, 0, 8, 8), code: "48 8d 05 ?? ?? ?? ?? 48 89 45 b0 48 8d 05 ?? ?? ?? ?? 48 89 45 a8 49 8d 97 b0 00 00 00" }),
     ("files", crate::locate::Pattern { address: crate::locate::Address::Data(30, 0, 8, 8), code: "48 89 05 ?? ?? ?? ?? 48 8d 4d a0 e8 ?? ?? ?? ?? 49 8b 87 b8 00 00 00 48 89 45 a0 48 8d 05 ?? ?? ?? ??" }),
     ("file_read", crate::locate::Pattern { address: crate::locate::Address::At(0), code: "40 55 53 56 57 41 56 48 8d 6c 24 c9 48 81 ec d0 00 00 00 48 8b fa" }),
+    ("file_read_async", crate::locate::Pattern { address: crate::locate::Address::At(0), code: "48 89 54 24 10 55 53 56 57 41 54 41 55 41 56 41 57 48 8d 6c 24 e1 48 81 ec f8 00 00 00 48 8b da" }),
     ("file_open", crate::locate::Pattern { address: crate::locate::Address::At(0), code: "48 89 5c 24 10 48 89 74 24 20 57 48 81 ec a0 00 00 00 48 8b 05 ?? ?? ?? ?? 48 33 c4 48 89 84 24 98 00 00 00" }),
     ("file_close", crate::locate::Pattern { address: crate::locate::Address::At(0), code: "40 53 48 83 ec 60 0f 57 c0 48 c7 44 24 20 00 00 00 00 33 c0" }),
 ];

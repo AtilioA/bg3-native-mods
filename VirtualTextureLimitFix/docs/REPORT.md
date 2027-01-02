@@ -8,7 +8,8 @@
 - **The limit counts files, not mods.** This mod merges the files of all mods in memory, so many mods share a slot. The game's limit stays as it is.
 - **Users and authors do nothing.** The mod changes no PAK and writes no game file.
 - **State:** the offline tests pass on both executables. The merge also frees the slots in the running game, in DX11 and Vulkan. It needs Script Extender v34 or newer, see "Black arms". The normal mod loader starts it in both.
-- **How many mods fit:** 834 mod files filled all 64 slots in the game, when one in 25 has a huge file. The unmodified game fits 47, so this is about 18 times as many. Without huge files, about 2,760 should fit (59 times, calculated).
+- **How many mods fit (2D, default):** about 4,300 mod files when one in 50 has a huge file (2,048 x 512 tiles), 91 times as many as the unmodified game. With one in 25, about 2,250 (48 times). Without huge files, 8,000 files need 5 or 6 of the 47 slots. All are calculated with the real planner on renamed copies of 97 and 41 real files. They are not tested in the game.
+- **How many mods fit (1D, `compact_merging = false`):** 834 mod files filled all 64 slots in the game, when one in 25 has a huge file. The unmodified game fits 47, so this is about 18 times as many. With one in 50, about 1,100 should fit (23 times, calculated). Without huge files, about 2,760 should fit (59 times, calculated).
 
 [RESEARCH.md](RESEARCH.md) compares the other approaches.
 
@@ -47,7 +48,7 @@ A slot is never freed while the game runs. `CloseVirtualTextureFile` (`0x20a0320
 
 ## The patch
 
-Six `call rel32` instructions and three entries of one function table are redirected. No game function is overwritten.
+Six `call rel32` instructions and four entries of one function table are redirected. No game function is overwritten.
 
 | Call | DX11 | Vulkan | New behaviour |
 |---|---|---|---|
@@ -60,7 +61,7 @@ Six `call rel32` instructions and three entries of one function table are redire
 
 The game function that opens a file is `0x3d281e0` (Vulkan `0x3d28630`), and the one that closes it is `0x3d282c0` (`0x3d28710`).
 
-**Files in memory.** Granite reads files through an object of the game at `0x5ef1a70` (Vulkan `0x617ad10`). Its table has the functions to read (`+0`, `0x20a8f10`), open (`+0x18`, `0x20a90c0`) and close (`+0x20`, `0x20a9230`). The mod answers for its own files and passes on all other calls. It also uses the original functions to read the mods' files, so PAKs work.
+**Files in memory.** Granite reads files through an object of the game at `0x5ef1a70` (Vulkan `0x617ad10`). Its table has the functions to read (`+0`, `0x20a8f10`), async-read (`+0x08`, `0x20a8560`, Vulkan `0x20a9450`), open (`+0x18`, `0x20a90c0`) and close (`+0x20`, `0x20a9230`). The mod answers for its own virtual `.gts` and generated mip `.gtp` files and passes on all other calls. It also uses the original functions to read the mods' files, so PAKs work.
 
 **Finding a texture.** The game looks up the path of a texture's file, opens it, and searches the texture by name in it. So only the path has to change. Texture resources stay as they are.
 

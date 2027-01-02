@@ -179,6 +179,7 @@ fn install(folder: &Path) -> Result<String, String> {
     if !cfg.enabled {
         return Ok("nothing, disabled in the configuration".into());
     }
+    slots::set_compact_merging(cfg.compact_merging);
     // SAFETY: null requests the host executable, which stays mapped for the DLL lifetime.
     let base = unsafe { GetModuleHandleW(ptr::null()) } as usize;
     // SAFETY: as above. A reload undoes or hides earlier edits before this scan.

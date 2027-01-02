@@ -9,6 +9,8 @@ use std::path::Path;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Config {
     pub(crate) enabled: bool,
+    /// Packs mod textures in 2D by default; set to false to use 1D merging only.
+    pub(crate) compact_merging: bool,
     /// Names of hook groups to leave out.
     pub(crate) off: Vec<String>,
 }
@@ -17,6 +19,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             enabled: true,
+            compact_merging: true,
             off: Vec::new(),
         }
     }
@@ -41,6 +44,8 @@ impl Config {
             match (name, value) {
                 ("enabled", "true" | "1") => cfg.enabled = true,
                 ("enabled", "false" | "0") => cfg.enabled = false,
+                ("compact_merging", "true" | "1") => cfg.compact_merging = true,
+                ("compact_merging", "false" | "0") => cfg.compact_merging = false,
                 ("off", names) => {
                     cfg.off = names
                         .split(',')
@@ -65,10 +70,11 @@ mod tests {
     fn parses_valid_and_reports_invalid_lines() {
         let mut report = String::new();
         let cfg = Config::parse(
-            "\u{feff}[general]\r\nenabled = false\r\noff = a, b\r\nbogus = 1\r\n",
+            "\u{feff}[general]\r\nenabled = false\r\ncompact_merging = false\r\noff = a, b\r\nbogus = 1\r\n",
             &mut report,
         );
         assert!(!cfg.enabled);
+        assert!(!cfg.compact_merging);
         assert_eq!(cfg.off, ["a", "b"]);
         assert_eq!(report, "unknown line: bogus = 1\n");
     }
@@ -80,5 +86,6 @@ mod tests {
         assert_eq!(Config::parse(text, &mut report), Config::default());
         assert_eq!(report, "");
         assert_eq!(text.lines().filter(|l| l.starts_with("enabled = ")).count(), 1);
+        assert_eq!(text.lines().filter(|l| l.starts_with("compact_merging = ")).count(), 1);
     }
 }

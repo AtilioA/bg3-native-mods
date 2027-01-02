@@ -130,6 +130,8 @@ struct Texture {
     node: Vec<u8>,
     /// Where `node` has the column of the texture's first pixel.
     column: usize,
+    /// Where `node` has the row of the texture's first pixel.
+    row: usize,
 }
 
 impl Texture {
@@ -140,7 +142,7 @@ impl Texture {
         }
         let mut copy = node.whole.to_vec();
         let place = |part: &[u8]| (part.as_ptr() as usize).wrapping_sub(node.whole.as_ptr() as usize);
-        let (mut name, mut column) = (None, None);
+        let (mut name, mut column, mut row) = (None, None, None);
         for part in nodes(node.value)? {
             match &part.tag {
                 b"NAME" => {
@@ -150,6 +152,7 @@ impl Texture {
                     name = Some(String::from_utf16_lossy(&units));
                 }
                 b"XXXX" if part.value.len() == 4 => column = Some(place(part.value)),
+                b"YYYY" if part.value.len() == 4 => row = Some(place(part.value)),
                 // The merged file has no thumbnails.
                 b"THMB" => {
                     let at = place(part.value);
@@ -171,6 +174,7 @@ impl Texture {
             name: name.ok_or(DAMAGED)?,
             node: copy,
             column: column.ok_or(DAMAGED)?,
+            row: row.ok_or(DAMAGED)?,
         })
     }
 }
@@ -817,7 +821,7 @@ mod tests {
     /// The DLL's tests need a file too.
     #[test]
     fn small_file_is_current() {
-        assert_eq!(sample("a", 1, 1, 1), include_bytes!("../tests/small.gts"));
+        assert_eq!(sample("a", 1, 1, 1), include_bytes!("../../tests/small.gts"));
     }
 
     /// Merges every `.gts` file in the folder `GTS_FILES` and compares the result with the originals.
@@ -857,3 +861,6 @@ mod tests {
         }
     }
 }
+
+/// SE-style 2D merge: places files in a power-of-two grid and generates missing mip levels.
+pub mod se2d;

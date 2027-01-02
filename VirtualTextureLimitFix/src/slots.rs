@@ -10,7 +10,11 @@ use core::slice;
 use std::{
     collections::{HashMap, HashSet},
     mem, ptr,
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::Instant,
 };
 
@@ -23,6 +27,12 @@ const NO_SLOT: i8 = -1;
 /// The arguments of the postponed call, the same for every mod.
 const LAYERS: u32 = 3;
 const CHUNKED: u8 = 0;
+static COMPACT_MERGING: AtomicBool = AtomicBool::new(true);
+
+/// Enables or disables 2D compact merging (defaults to enabled; false falls back to 1D only).
+pub(crate) fn set_compact_merging(enabled: bool) {
+    COMPACT_MERGING.store(enabled, Ordering::Relaxed);
+}
 
 /// The game's string: up to 15 bytes in place, otherwise a pointer.
 #[repr(C)]
@@ -149,6 +159,48 @@ fn open(game: &Functions, manager: usize, path: &str) -> bool {
     slot != NO_SLOT
 }
 
+fn next_merged(files: &mut Files) -> (u64, String) {
+    files.count = files.count.wrapping_add(1);
+    let merge_id = u64::try_from(files.count).unwrap_or(u64::MAX);
+    (merge_id, format!("VirtualTextureLimitFix_{}.gts", files.count))
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "registration needs the game hooks, file table, source group, path, contents and page"
+)]
+fn open_merged_contents(
+    game: &Functions,
+    manager: usize,
+    files: &mut Files,
+    group: &[(&String, &gts::Source)],
+    root: &str,
+    name: &str,
+    contents: Vec<u8>,
+    generated_page: Option<(String, Vec<u8>)>,
+) -> bool {
+    if let Some((page_name, page_bytes)) = generated_page {
+        files::add(page_name, page_bytes);
+    }
+    let path = format!("{root}{name}");
+    files::add(name.to_owned(), contents);
+    if !open(game, manager, &path) {
+        return false;
+    }
+    let names = group.iter().flat_map(|(_, source)| source.names());
+    let names = Arc::new(names.map(str::to_owned).collect::<HashSet<_>>());
+    let mut originals = ORIGINALS.lock().unwrap_or_else(PoisonError::into_inner);
+    let originals = originals.get_or_insert_default();
+    for (path_of_mod, source) in group {
+        files.merged.insert(key(path_of_mod), path.clone());
+        if let Some(first) = source.names().next() {
+            let (first, names) = (format!("{first}\0"), Arc::clone(&names));
+            originals.insert(stem(path_of_mod), Box::leak(Box::new(Original { first, names })));
+        }
+    }
+    true
+}
+
 /// Merges and opens the files of one group. Returns false if they must be opened one by one.
 fn open_merged(game: &Functions, manager: usize, files: &mut Files, group: &[(&String, &gts::Source)]) -> bool {
     // A single file gains nothing.
@@ -161,25 +213,401 @@ fn open_merged(game: &Functions, manager: usize, files: &mut Files, group: &[(&S
         log::line(format_args!("could not merge {} files", group.len()));
         return false;
     };
-    files.count = files.count.wrapping_add(1);
-    let name = format!("VirtualTextureLimitFix_{}.gts", files.count);
-    let path = format!("{root}{name}");
-    files::add(name, contents);
-    if !open(game, manager, &path) {
+    let (_, name) = next_merged(files);
+    open_merged_contents(game, manager, files, group, root, &name, contents, None)
+}
+
+fn source_pages_available(path: &str, source: &gts::Source, checked: &mut HashMap<String, bool>) -> bool {
+    let Some((root, _)) = split(path) else {
+        return false;
+    };
+    let mut header = [0_u8; 4];
+    gts::se2d::page_files(source).iter().all(|name| {
+        let full_path = format!("{root}{name}");
+        if let Some(&ok) = checked.get(&full_path) {
+            return ok;
+        }
+        let ok = files::FileHandle::open(&full_path).is_some_and(|mut handle| handle.read_into(0, &mut header));
+        checked.insert(full_path, ok);
+        ok
+    })
+}
+
+enum PoolJob {
+    Pass1 {
+        work: Arc<gts::se2d::LevelPass1>,
+        start: usize,
+        end: usize,
+    },
+    Pass2 {
+        work: Arc<gts::se2d::LevelPass2>,
+        start: usize,
+        end: usize,
+    },
+}
+
+type EncodedBatch = Vec<gts::se2d::EncodedTile>;
+
+enum PoolResult {
+    Pass1(usize, Result<Vec<Vec<u8>>, String>),
+    Pass2(Result<EncodedBatch, String>),
+}
+
+/// Persistent worker pool living inside one `std::thread::scope` across all 2D levels and bins.
+pub(crate) struct MergePool {
+    max_threads: usize,
+    workers: Vec<mpsc::Sender<PoolJob>>,
+    results: mpsc::Receiver<PoolResult>,
+    main_scratch: gts::se2d::WorkerScratch,
+}
+
+impl MergePool {
+    /// Merges one 2D bin using the pool's persistent worker threads and cached range reads.
+    pub(crate) fn merge_bin_ranges(
+        &mut self,
+        sources: &[gts::Source],
+        members: &[(usize, u32, u32)],
+        width: u32,
+        height: u32,
+        merge_id: u64,
+        mut read_into: impl FnMut(&str, u64, &mut [u8]) -> Result<(), String>,
+    ) -> Result<gts::se2d::Output, String> {
+        let mut merger = gts::se2d::BinMerger::new(sources, members, width, height, merge_id, self.max_threads)?;
+        for level in 1..merger.level_count() {
+            let Some(pass1) = merger.prepare_level(level, &mut read_into)? else {
+                continue;
+            };
+            let n = pass1.tile_count();
+            let thread_count = pass1.thread_count().min(self.max_threads);
+            let (pass1, curr_tiles) = self.run_pass1(pass1, n, thread_count)?;
+            let pass2 = merger.start_pass2(level, pass1, curr_tiles);
+            let (pass2, batches) = self.run_pass2(pass2, n, thread_count)?;
+            merger.commit_level(level, pass2, batches)?;
+        }
+        merger.finish()
+    }
+
+    fn run_pass1(
+        &mut self,
+        pass1: gts::se2d::LevelPass1,
+        n: usize,
+        thread_count: usize,
+    ) -> Result<(gts::se2d::LevelPass1, Vec<Vec<u8>>), String> {
+        if thread_count <= 1 || self.workers.is_empty() {
+            let tiles = pass1.run_shard(0, n, &mut self.main_scratch)?;
+            return Ok((pass1, tiles));
+        }
+        let chunk_tiles = n.div_ceil(thread_count);
+        let work = Arc::new(pass1);
+        let mut dispatched = 0_usize;
+        for (idx, tx) in self.workers.iter().take(thread_count.saturating_sub(1)).enumerate() {
+            let tid = idx.saturating_add(1);
+            let start = tid.saturating_mul(chunk_tiles);
+            if start >= n {
+                break;
+            }
+            let end = start.saturating_add(chunk_tiles).min(n);
+            if tx
+                .send(PoolJob::Pass1 {
+                    work: Arc::clone(&work),
+                    start,
+                    end,
+                })
+                .is_err()
+            {
+                for _ in 0..dispatched {
+                    let _ = self.results.recv();
+                }
+                return Err("merge worker disconnected".to_owned());
+            }
+            dispatched = dispatched.saturating_add(1);
+        }
+        let first_res = work.run_shard(0, chunk_tiles.min(n), &mut self.main_scratch);
+        let mut ordered: Vec<Option<Vec<Vec<u8>>>> = vec![None; dispatched.saturating_add(1)];
+        let mut first_err: Option<String> = None;
+        match first_res {
+            Ok(tiles) => {
+                if let Some(slot) = ordered.first_mut() {
+                    *slot = Some(tiles);
+                }
+            }
+            Err(error) => first_err = Some(error),
+        }
+        for _ in 0..dispatched {
+            match self.results.recv() {
+                Ok(PoolResult::Pass1(tid, Ok(tiles))) => {
+                    if let Some(slot) = ordered.get_mut(tid) {
+                        *slot = Some(tiles);
+                    }
+                }
+                Ok(PoolResult::Pass1(_, Err(error))) => {
+                    if first_err.is_none() {
+                        first_err = Some(error);
+                    }
+                }
+                Ok(PoolResult::Pass2(_)) | Err(_) => {
+                    if first_err.is_none() {
+                        first_err = Some("merge worker failed".to_owned());
+                    }
+                }
+            }
+        }
+        if let Some(error) = first_err {
+            return Err(error);
+        }
+        let pass1 = Arc::into_inner(work).ok_or_else(|| "pass1 worker reference leaked".to_owned())?;
+        let mut all = Vec::with_capacity(n);
+        for chunk in ordered {
+            all.extend(chunk.ok_or_else(|| "missing pass1 shard".to_owned())?);
+        }
+        Ok((pass1, all))
+    }
+
+    fn run_pass2(
+        &mut self,
+        pass2: gts::se2d::LevelPass2,
+        n: usize,
+        thread_count: usize,
+    ) -> Result<(gts::se2d::LevelPass2, Vec<EncodedBatch>), String> {
+        if thread_count <= 1 || self.workers.is_empty() {
+            let batch = pass2.run_shard(0, n, &mut self.main_scratch)?;
+            return Ok((pass2, vec![batch]));
+        }
+        let chunk_tiles = n.div_ceil(thread_count);
+        let work = Arc::new(pass2);
+        let mut dispatched = 0_usize;
+        for (idx, tx) in self.workers.iter().take(thread_count.saturating_sub(1)).enumerate() {
+            let tid = idx.saturating_add(1);
+            let start = tid.saturating_mul(chunk_tiles);
+            if start >= n {
+                break;
+            }
+            let end = start.saturating_add(chunk_tiles).min(n);
+            if tx
+                .send(PoolJob::Pass2 {
+                    work: Arc::clone(&work),
+                    start,
+                    end,
+                })
+                .is_err()
+            {
+                for _ in 0..dispatched {
+                    let _ = self.results.recv();
+                }
+                return Err("merge worker disconnected".to_owned());
+            }
+            dispatched = dispatched.saturating_add(1);
+        }
+        let first_res = work.run_shard(0, chunk_tiles.min(n), &mut self.main_scratch);
+        let mut batches = Vec::with_capacity(dispatched.saturating_add(1));
+        let mut first_err: Option<String> = None;
+        match first_res {
+            Ok(batch) => batches.push(batch),
+            Err(error) => first_err = Some(error),
+        }
+        for _ in 0..dispatched {
+            match self.results.recv() {
+                Ok(PoolResult::Pass2(Ok(batch))) => batches.push(batch),
+                Ok(PoolResult::Pass2(Err(error))) => {
+                    if first_err.is_none() {
+                        first_err = Some(error);
+                    }
+                }
+                Ok(PoolResult::Pass1(..)) | Err(_) => {
+                    if first_err.is_none() {
+                        first_err = Some("merge worker failed".to_owned());
+                    }
+                }
+            }
+        }
+        if let Some(error) = first_err {
+            return Err(error);
+        }
+        let pass2 = Arc::into_inner(work).ok_or_else(|| "pass2 worker reference leaked".to_owned())?;
+        Ok((pass2, batches))
+    }
+}
+
+/// Default worker count for 2D mip generation.
+pub(crate) fn default_merge_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(12)
+}
+
+/// Runs `f` with a persistent scoped worker pool reused across all 2D bins and mip levels.
+pub(crate) fn with_merge_pool<R>(max_threads: usize, f: impl FnOnce(&mut MergePool) -> R) -> R {
+    let max_threads = max_threads.max(1);
+    let worker_count = max_threads.saturating_sub(1);
+    std::thread::scope(|scope| {
+        let (res_tx, res_rx) = mpsc::channel();
+        let mut workers = Vec::with_capacity(worker_count);
+        for tid in 1..=worker_count {
+            let (job_tx, job_rx) = mpsc::channel::<PoolJob>();
+            let tx = res_tx.clone();
+            scope.spawn(move || {
+                let mut scratch = gts::se2d::WorkerScratch::new();
+                while let Ok(job) = job_rx.recv() {
+                    let result = match job {
+                        PoolJob::Pass1 { work, start, end } => {
+                            let res = work.run_shard(start, end, &mut scratch);
+                            drop(work);
+                            PoolResult::Pass1(tid, res)
+                        }
+                        PoolJob::Pass2 { work, start, end } => {
+                            let res = work.run_shard(start, end, &mut scratch);
+                            drop(work);
+                            PoolResult::Pass2(res)
+                        }
+                    };
+                    if tx.send(result).is_err() {
+                        break;
+                    }
+                }
+            });
+            workers.push(job_tx);
+        }
+        drop(res_tx);
+        let mut pool = MergePool {
+            max_threads,
+            workers,
+            results: res_rx,
+            main_scratch: gts::se2d::WorkerScratch::new(),
+        };
+        let out = f(&mut pool);
+        drop(pool);
+        out
+    })
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "2D bin opener updates shared slot state and merge pool"
+)]
+fn open_2d_bin(
+    game: &Functions,
+    manager: usize,
+    files: &mut Files,
+    paths: &[String],
+    sources: &[gts::Source],
+    bin: &gts::se2d::Bin,
+    pool: &mut MergePool,
+    merged_2d: &mut [bool],
+) -> bool {
+    if bin.members.len() < 2 {
         return false;
     }
-    let names = sources.iter().flat_map(|source| source.names());
-    let names = Arc::new(names.map(str::to_owned).collect::<HashSet<_>>());
-    let mut originals = ORIGINALS.lock().unwrap_or_else(PoisonError::into_inner);
-    let originals = originals.get_or_insert_default();
-    for (path_of_mod, source) in group {
-        files.merged.insert(key(path_of_mod), path.clone());
-        if let Some(first) = source.names().next() {
-            let (first, names) = (format!("{first}\0"), Arc::clone(&names));
-            originals.insert(stem(path_of_mod), Box::leak(Box::new(Original { first, names })));
+    let Some(&(first_index, _, _)) = bin.members.first() else {
+        return false;
+    };
+    let Some(first_path) = paths.get(first_index) else {
+        return false;
+    };
+    let Some((root, _)) = split(first_path) else {
+        return false;
+    };
+    let mut group = Vec::with_capacity(bin.members.len());
+    for &(index, _, _) in &bin.members {
+        let (Some(path), Some(source)) = (paths.get(index), sources.get(index)) else {
+            return false;
+        };
+        group.push((path, source));
+    }
+    let (merge_id, name) = next_merged(files);
+    // Keep page handles scoped to this bin and closed before Granite opens the merged file.
+    let result = {
+        let mut page_handles: HashMap<String, files::FileHandle> = HashMap::new();
+        pool.merge_bin_ranges(
+            sources,
+            &bin.members,
+            bin.width,
+            bin.height,
+            merge_id,
+            |page_name, offset, buf| {
+                let full_path = format!("{root}{page_name}");
+                if !page_handles.contains_key(&full_path) {
+                    let handle = files::FileHandle::open(&full_path)
+                        .ok_or_else(|| format!("missing page file '{page_name}'"))?;
+                    page_handles.insert(full_path.clone(), handle);
+                }
+                let handle = page_handles
+                    .get_mut(&full_path)
+                    .ok_or("page handle missing after insert")?;
+                if handle.read_into(offset, buf) {
+                    Ok(())
+                } else {
+                    Err(format!("short read on page file '{page_name}'"))
+                }
+            },
+        )
+    };
+    let (opened, generated_tiles) = match result {
+        Ok(output) => (
+            open_merged_contents(
+                game,
+                manager,
+                files,
+                &group,
+                root,
+                &name,
+                output.gts,
+                output.generated_page,
+            ),
+            output.generated_tiles,
+        ),
+        Err(error) => {
+            log::line(format_args!(
+                "2D merge failed, using 1D for {} files: {error}",
+                group.len()
+            ));
+            (false, 0)
+        }
+    };
+    if !opened {
+        return false;
+    }
+    for &(index, _, _) in &bin.members {
+        if let Some(flag) = merged_2d.get_mut(index) {
+            *flag = true;
         }
     }
+    log::line(format_args!(
+        "2D bin: {} files, {generated_tiles} generated mips, {}x{}",
+        group.len(),
+        bin.width,
+        bin.height
+    ));
     true
+}
+
+fn open_2d(
+    game: &Functions,
+    manager: usize,
+    files: &mut Files,
+    paths: &[String],
+    sources: &[gts::Source],
+    merged_2d: &mut [bool],
+) -> usize {
+    let mut checked: HashMap<String, bool> = HashMap::new();
+    let usable: Vec<bool> = paths
+        .iter()
+        .zip(sources)
+        .map(|(path, source)| source_pages_available(path, source, &mut checked))
+        .collect();
+    let bins = gts::se2d::plan(sources, &usable);
+    log::line(format_args!(
+        "2D plan: {} bins for {} usable files",
+        bins.len(),
+        usable.iter().filter(|&&usable| usable).count()
+    ));
+    if !bins.iter().any(|bin| bin.members.len() >= 2) {
+        return 0;
+    }
+    with_merge_pool(default_merge_threads(), |pool| {
+        bins.iter()
+            .filter(|bin| open_2d_bin(game, manager, files, paths, sources, bin, pool, merged_2d))
+            .count()
+    })
 }
 
 fn open_waiting(game: &Functions, manager: usize, files: &mut Files) {
@@ -199,10 +627,22 @@ fn open_waiting(game: &Functions, manager: usize, files: &mut Files) {
             }
         }
     }
-    for group in gts::groups(&sources) {
+    let mut merged_2d = vec![false; sources.len()];
+    if COMPACT_MERGING.load(Ordering::Relaxed) {
+        slots = slots.wrapping_add(open_2d(game, manager, files, &paths, &sources, &mut merged_2d));
+    }
+    let mut leftover_paths = Vec::new();
+    let mut leftover_sources = Vec::new();
+    for ((path, source), was_merged) in paths.into_iter().zip(sources).zip(merged_2d) {
+        if !was_merged {
+            leftover_paths.push(path);
+            leftover_sources.push(source);
+        }
+    }
+    for group in gts::groups(&leftover_sources) {
         let group: Vec<_> = group
             .iter()
-            .filter_map(|&i| Some((paths.get(i)?, sources.get(i)?)))
+            .filter_map(|&i| Some((leftover_paths.get(i)?, leftover_sources.get(i)?)))
             .collect();
         if open_merged(game, manager, files, &group) {
             slots = slots.wrapping_add(1);
@@ -417,6 +857,33 @@ mod tests {
         let mut file = include_bytes!("../core/tests/small.gts").to_vec();
         let at = file.windows(4).position(|part| part == b"NAME").unwrap();
         file[at + 8] = name;
+        let pages = usize::try_from(u64::from_le_bytes(file[136..144].try_into().unwrap())).unwrap();
+        file[pages + 512..pages + 516].copy_from_slice(&1_u32.to_le_bytes());
+        file
+    }
+
+    /// A valid GTS with `width x height` empty levels so 1D keeps different heights apart while 2D packs them.
+    fn small_sized(name: u8, width: u32, height: u32) -> Vec<u8> {
+        let mut file = small(name);
+        let levels = height.trailing_zeros() + 1;
+        let mut table = Vec::new();
+        for level in 0..levels {
+            let (lw, lh) = (width >> level, height >> level);
+            let off = u64::try_from(file.len()).unwrap();
+            for _ in 0..(lw * lh * 3) {
+                file.extend_from_slice(&u32::MAX.to_le_bytes());
+            }
+            table.extend_from_slice(&lw.to_le_bytes());
+            table.extend_from_slice(&lh.to_le_bytes());
+            table.extend_from_slice(&off.to_le_bytes());
+        }
+        let table_off = u64::try_from(file.len()).unwrap();
+        file.extend_from_slice(&table);
+        // at::LEVELS = 40 (u32 count + u64 offset); zero out flat/packed tables (68, 88).
+        file[40..44].copy_from_slice(&levels.to_le_bytes());
+        file[44..52].copy_from_slice(&table_off.to_le_bytes());
+        file[68..72].copy_from_slice(&0_u32.to_le_bytes());
+        file[88..92].copy_from_slice(&0_u32.to_le_bytes());
         file
     }
 
@@ -433,6 +900,7 @@ mod tests {
 
     /// One test, because the hooks share the list of files.
     #[test]
+    #[allow(clippy::too_many_lines, reason = "one test owns the shared hook state")]
     fn files_of_mods_share_a_slot() {
         const A: &str = "C:/Game/Data/Generated/Public/ModA/VirtualTextures/A.gts";
         const B: &str = "C:/Game/Data/Generated/Public/ModB/VirtualTextures/B.gts";
@@ -442,6 +910,12 @@ mod tests {
             "C:/Game/Data/Generated/Public/ModE/VirtualTextures/E.gts",
             "C:/Game/Data/Generated/Public/ModF/VirtualTextures/F.gts",
         ];
+        const G: &str = "C:/Game/Data/Generated/Public/ModG/VirtualTextures/G.gts";
+        const H: &str = "C:/Game/Data/Generated/Public/ModH/VirtualTextures/H.gts";
+        const I: &str = "C:/Game/Data/Generated/Public/ModI/VirtualTextures/I.gts";
+        const J: &str = "C:/Game/Data/Generated/Public/ModJ/VirtualTextures/J.gts";
+        const K: &str = "C:/Game/Data/Generated/Public/ModK/VirtualTextures/K.gts";
+        const L: &str = "C:/Game/Data/Generated/Public/ModL/VirtualTextures/L.gts";
         const GAME: &str = "Game.gts";
         const MERGED: &str = "C:/Game/Data/VirtualTextureLimitFix_1.gts";
         fake::install(vec![
@@ -527,5 +1001,107 @@ mod tests {
         }
         expect(&open);
         assert_eq!(call(texture, A), 1);
+
+        // Production 2D path loads original page files and registers one merged file.
+        OPEN.lock().unwrap().clear();
+        fake::install(vec![
+            ("G.gts", small(b'g')),
+            ("H.gts", small(b'h')),
+            ("a.gtp", vec![0; 1024 * 1024]),
+        ]);
+        let paths = [G.to_owned(), H.to_owned()];
+        let sources = [read(G).unwrap(), read(H).unwrap()];
+        let mut merged = [false; 2];
+        let mut files_guard = FILES.lock().unwrap_or_else(PoisonError::into_inner);
+        let opened = open_2d(
+            FUNCTIONS.get().unwrap(),
+            0,
+            files_guard.get_or_insert_default(),
+            &paths,
+            &sources,
+            &mut merged,
+        );
+        assert_eq!(opened, 1);
+        assert_eq!(merged, [true, true]);
+        let open_now = OPEN.lock().unwrap().clone();
+        assert_eq!(open_now.len(), 1);
+        assert!(open_now[0].0.contains("VirtualTextureLimitFix_"));
+        let files = files_guard.as_ref().unwrap();
+        assert_eq!(files.merged.get(&key(G)), Some(&open_now[0].0));
+        assert_eq!(files.merged.get(&key(H)), Some(&open_now[0].0));
+        drop(files_guard);
+
+        // A mod with missing pages is skipped by 2D and falls back to the 1D grouping.
+        OPEN.lock().unwrap().clear();
+        fake::install(vec![("I.gts", small(b'i')), ("J.gts", small(b'j'))]);
+        for path in [I, J] {
+            assert_eq!(call(preload, path), NO_SLOT);
+        }
+        set_compact_merging(true);
+        let mut files_guard = FILES.lock().unwrap_or_else(PoisonError::into_inner);
+        let files = files_guard.get_or_insert_default();
+        open_waiting(FUNCTIONS.get().unwrap(), 0, files);
+        let open_now = OPEN.lock().unwrap().clone();
+        assert_eq!(open_now.len(), 1);
+        assert_eq!(files.merged.get(&key(I)), Some(&open_now[0].0));
+        assert_eq!(files.merged.get(&key(J)), Some(&open_now[0].0));
+        drop(files_guard);
+
+        // Opting out of compact_merging bypasses 2D even when pages are present: different heights stay separate in 1D.
+        OPEN.lock().unwrap().clear();
+        set_compact_merging(false);
+        fake::install(vec![
+            ("K.gts", small_sized(b'k', 1, 1)),
+            ("L.gts", small_sized(b'l', 2, 2)),
+            ("a.gtp", vec![0; 1024 * 1024]),
+        ]);
+        for path in [K, L] {
+            assert_eq!(call(preload, path), NO_SLOT);
+        }
+        let mut files_guard = FILES.lock().unwrap_or_else(PoisonError::into_inner);
+        let files = files_guard.get_or_insert_default();
+        open_waiting(FUNCTIONS.get().unwrap(), 0, files);
+        let open_1d = OPEN.lock().unwrap().clone();
+        assert_eq!(open_1d.len(), 2);
+        assert!(!files.merged.contains_key(&key(K)));
+        assert!(!files.merged.contains_key(&key(L)));
+        drop(files_guard);
+
+        // With compact_merging enabled, the same 1x1 + 2x2 pair merges into one 2D slot.
+        OPEN.lock().unwrap().clear();
+        set_compact_merging(true);
+        for path in [K, L] {
+            assert_eq!(call(preload, path), NO_SLOT);
+        }
+        let mut files_guard = FILES.lock().unwrap_or_else(PoisonError::into_inner);
+        let files = files_guard.get_or_insert_default();
+        open_waiting(FUNCTIONS.get().unwrap(), 0, files);
+        let open_2d_now = OPEN.lock().unwrap().clone();
+        assert_eq!(open_2d_now.len(), 1);
+        assert_eq!(files.merged.get(&key(K)), Some(&open_2d_now[0].0));
+        assert_eq!(files.merged.get(&key(L)), Some(&open_2d_now[0].0));
+        drop(files_guard);
+
+        // Async reads of virtual files copy bytes, zero the operation and set status.
+        files::add("VTFL2D_async.gtp".to_owned(), vec![1, 2, 3, 4, 5, 6, 7, 8]);
+        let (bytes, status, zeroed) = fake::library_async_read("C:/Game/Data/VTFL2D_async.gtp", 2, 4).unwrap();
+        assert_eq!(bytes, [3, 4, 5, 6]);
+        assert_eq!(status, 0);
+        assert!(zeroed);
+        let (bytes, status, zeroed) = fake::library_async_read("C:/Game/Data/VTFL2D_async.gtp", 6, 4).unwrap();
+        assert_eq!(bytes, [0; 4]);
+        assert_eq!(status, 3);
+        assert!(zeroed);
+        fake::install(vec![("Async.gtp", vec![1, 2, 3, 4])]);
+        let (calls, same) = fake::library_async_original("Async.gtp").unwrap();
+        assert_eq!(calls, 1);
+        assert!(same);
+        let mut handle = files::FileHandle::open("Async.gtp").unwrap();
+        let mut buf = [0_u8; 4];
+        assert!(handle.read_into(0, &mut buf));
+        assert_eq!(buf, [1, 2, 3, 4]);
+        assert!(!handle.read_into(2, &mut buf));
+        drop(handle);
+        assert_eq!(fake::open_files(), 0);
     }
 }

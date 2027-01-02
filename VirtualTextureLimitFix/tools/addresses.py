@@ -29,8 +29,9 @@ ADDRESSES = {
         "at": 0x209EAFA, "target": True, "expected": 0x5EF1A70, "cover": (0x209EAFA, 0x209EB1E),
         "older": {"bg3/4633309267933971141/bin/bg3.exe": 0x209FEA2},
     },
-    # Its functions, at 0, 0x18 and 0x20 of its table.
+    # Its functions, at 0, 0x08, 0x18 and 0x20 of its table.
     "file_read": {"at": 0x20A8F10},
+    "file_read_async": {"at": 0x20A8560},
     "file_open": {"at": 0x20A90C0},
     "file_close": {"at": 0x20A9230},
 }
