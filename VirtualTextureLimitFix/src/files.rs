@@ -1,6 +1,6 @@
 //! Adds files that exist only in memory to the file system of the game's virtual textures.
 //!
-//! The game reads a `.gts` file through a small object with functions to open, read and close it.
+//! The game reads `.gts` and `.gtp` files through a small object with functions to open, read, async-read and close.
 
 use core::{ffi::c_void, ptr};
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -11,7 +11,7 @@ use crate::{Game, function, patch};
 type Handle = *const c_void;
 type Open = unsafe extern "system" fn(system: usize, path: *const u16, handle: *mut Handle) -> bool;
 type Read = unsafe extern "system" fn(system: usize, request: *const Request) -> bool;
-type AsyncRead = unsafe extern "system" fn(system: usize, request: *const AsyncRequest) -> bool;
+type AsyncRead = unsafe extern "system" fn(system: usize, request: *mut AsyncRequest) -> bool;
 type Close = unsafe extern "system" fn(system: usize, handle: Handle);
 
 #[repr(C)]
@@ -108,12 +108,17 @@ unsafe extern "system" fn read(system: usize, request: *const Request) -> bool {
     let Some(part) = rest.and_then(|rest| rest.get(..wanted.size as usize)) else {
         return false;
     };
-    // SAFETY: the game has room for `size` bytes at `target`.
-    unsafe { ptr::copy_nonoverlapping(part.as_ptr(), wanted.target, part.len()) };
+    if !part.is_empty() {
+        if wanted.target.is_null() {
+            return false;
+        }
+        // SAFETY: the game has room for `size` bytes at `target`.
+        unsafe { ptr::copy_nonoverlapping(part.as_ptr(), wanted.target, part.len()) };
+    }
     true
 }
 
-unsafe extern "system" fn read_async(system: usize, request: *const AsyncRequest) -> bool {
+unsafe extern "system" fn read_async(system: usize, request: *mut AsyncRequest) -> bool {
     // SAFETY: the game's own request.
     let wanted = unsafe { request.read_unaligned() };
     let Some(file) = find(|file| ptr::from_ref(file).cast() == wanted.handle) else {
@@ -126,20 +131,22 @@ unsafe extern "system" fn read_async(system: usize, request: *const AsyncRequest
     let part = start
         .and_then(|start| file.contents.get(start..))
         .and_then(|rest| rest.get(..wanted.size as usize));
-    let copied = part.is_some();
-    if let Some(part) = part
-        && !part.is_empty()
-    {
-        // SAFETY: the game has room for `size` bytes at `target`.
-        unsafe { ptr::copy_nonoverlapping(part.as_ptr(), wanted.target, part.len()) };
-    }
+    let copied = match part {
+        Some([]) => true,
+        Some(part) if !wanted.target.is_null() => {
+            // SAFETY: the game has room for `size` bytes at `target`.
+            unsafe { ptr::copy_nonoverlapping(part.as_ptr(), wanted.target, part.len()) };
+            true
+        }
+        _ => false,
+    };
     if !wanted.operation.is_null() {
         // SAFETY: the game provides a 0x40-byte operation at `operation`.
         unsafe { ptr::write_bytes(wanted.operation, 0, 0x40) };
     }
     let status = if copied { 0_u32 } else { 3_u32 };
-    // SAFETY: `request` is the game's writable request; only status changes here.
-    unsafe { (*request.cast_mut()).status = status };
+    // SAFETY: `request` is the game's writable request; write_unaligned avoids alignment requirements.
+    unsafe { (&raw mut (*request).status).write_unaligned(status) };
     true
 }
 
@@ -302,7 +309,7 @@ pub(crate) mod fake {
         true
     }
 
-    unsafe extern "system" fn game_read_async(_: usize, request: *const AsyncRequest) -> bool {
+    unsafe extern "system" fn game_read_async(_: usize, request: *mut AsyncRequest) -> bool {
         *ASYNC_CALLS.lock().unwrap() += 1;
         *ASYNC_REQUEST.lock().unwrap() = request.addr();
         true
@@ -360,7 +367,7 @@ pub(crate) mod fake {
             if !open(0, wide.as_ptr(), &raw mut handle) {
                 return None;
             }
-            let request = AsyncRequest {
+            let mut request = AsyncRequest {
                 handle,
                 offset,
                 size: u32::try_from(size).unwrap(),
@@ -369,7 +376,7 @@ pub(crate) mod fake {
                 operation: operation.as_mut_ptr(),
                 priority: 0,
             };
-            let done = read_async(0, &raw const request);
+            let done = read_async(0, &raw mut request);
             close(0, handle);
             done.then_some((bytes, request.status, operation.iter().all(|&byte| byte == 0)))
         }
@@ -384,7 +391,7 @@ pub(crate) mod fake {
             if !open(0, wide.as_ptr(), &raw mut handle) {
                 return None;
             }
-            let request = AsyncRequest {
+            let mut request = AsyncRequest {
                 handle,
                 offset: 0,
                 size: 4,
@@ -393,7 +400,7 @@ pub(crate) mod fake {
                 operation: ptr::null_mut(),
                 priority: 0,
             };
-            let pointer = &raw const request;
+            let pointer = &raw mut request;
             let before = *ASYNC_CALLS.lock().unwrap();
             let done = read_async(0, pointer);
             let after = *ASYNC_CALLS.lock().unwrap();

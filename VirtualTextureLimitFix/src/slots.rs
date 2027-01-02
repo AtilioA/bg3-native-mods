@@ -217,31 +217,22 @@ fn open_merged(game: &Functions, manager: usize, files: &mut Files, group: &[(&S
     open_merged_contents(game, manager, files, group, root, &name, contents, None)
 }
 
-fn source_pages_available(path: &str, source: &gts::Source, handles: &mut HashMap<String, files::FileHandle>) -> bool {
+fn source_pages_available(path: &str, source: &gts::Source, checked: &mut HashMap<String, bool>) -> bool {
     let Some((root, _)) = split(path) else {
         return false;
     };
     let mut header = [0_u8; 4];
-    gts::se2d::page_files(source).iter().all(|(name, _)| {
-        if let Some(handle) = handles.get_mut(name) {
-            return handle.read_into(0, &mut header);
-        }
+    gts::se2d::page_files(source).iter().all(|name| {
         let full_path = format!("{root}{name}");
-        let Some(mut handle) = files::FileHandle::open(&full_path) else {
-            return false;
-        };
-        if !handle.read_into(0, &mut header) {
-            return false;
+        if let Some(&ok) = checked.get(&full_path) {
+            return ok;
         }
-        handles.insert(name.clone(), handle);
-        true
+        let ok = files::FileHandle::open(&full_path).is_some_and(|mut handle| handle.read_into(0, &mut header));
+        checked.insert(full_path, ok);
+        ok
     })
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "2D bin opening passes shared game hooks, file table, source metadata and open handles"
-)]
 enum PoolJob {
     Pass1 {
         work: Arc<gts::se2d::LevelPass1>,
@@ -324,6 +315,9 @@ impl MergePool {
                 })
                 .is_err()
             {
+                for _ in 0..dispatched {
+                    let _ = self.results.recv();
+                }
                 return Err("merge worker disconnected".to_owned());
             }
             dispatched = dispatched.saturating_add(1);
@@ -397,6 +391,9 @@ impl MergePool {
                 })
                 .is_err()
             {
+                for _ in 0..dispatched {
+                    let _ = self.results.recv();
+                }
                 return Err("merge worker disconnected".to_owned());
             }
             dispatched = dispatched.saturating_add(1);
@@ -485,7 +482,7 @@ pub(crate) fn with_merge_pool<R>(max_threads: usize, f: impl FnOnce(&mut MergePo
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "2D bin opener updates shared slot state and page handle cache"
+    reason = "2D bin opener updates shared slot state and merge pool"
 )]
 fn open_2d_bin(
     game: &Functions,
@@ -494,7 +491,6 @@ fn open_2d_bin(
     paths: &[String],
     sources: &[gts::Source],
     bin: &gts::se2d::Bin,
-    page_handles: &mut HashMap<String, files::FileHandle>,
     pool: &mut MergePool,
     merged_2d: &mut [bool],
 ) -> bool {
@@ -518,29 +514,33 @@ fn open_2d_bin(
         group.push((path, source));
     }
     let (merge_id, name) = next_merged(files);
-    let result = pool.merge_bin_ranges(
-        sources,
-        &bin.members,
-        bin.width,
-        bin.height,
-        merge_id,
-        |page_name, offset, buf| {
-            if !page_handles.contains_key(page_name) {
+    // Keep page handles scoped to this bin and closed before Granite opens the merged file.
+    let result = {
+        let mut page_handles: HashMap<String, files::FileHandle> = HashMap::new();
+        pool.merge_bin_ranges(
+            sources,
+            &bin.members,
+            bin.width,
+            bin.height,
+            merge_id,
+            |page_name, offset, buf| {
                 let full_path = format!("{root}{page_name}");
-                let handle =
-                    files::FileHandle::open(&full_path).ok_or_else(|| format!("missing page file '{page_name}'"))?;
-                page_handles.insert(page_name.to_owned(), handle);
-            }
-            let handle = page_handles
-                .get_mut(page_name)
-                .ok_or("page handle missing after insert")?;
-            if handle.read_into(offset, buf) {
-                Ok(())
-            } else {
-                Err(format!("short read on page file '{page_name}'"))
-            }
-        },
-    );
+                if !page_handles.contains_key(&full_path) {
+                    let handle = files::FileHandle::open(&full_path)
+                        .ok_or_else(|| format!("missing page file '{page_name}'"))?;
+                    page_handles.insert(full_path.clone(), handle);
+                }
+                let handle = page_handles
+                    .get_mut(&full_path)
+                    .ok_or("page handle missing after insert")?;
+                if handle.read_into(offset, buf) {
+                    Ok(())
+                } else {
+                    Err(format!("short read on page file '{page_name}'"))
+                }
+            },
+        )
+    };
     let (opened, generated_tiles) = match result {
         Ok(output) => (
             open_merged_contents(
@@ -588,11 +588,11 @@ fn open_2d(
     sources: &[gts::Source],
     merged_2d: &mut [bool],
 ) -> usize {
-    let mut page_handles: HashMap<String, files::FileHandle> = HashMap::new();
+    let mut checked: HashMap<String, bool> = HashMap::new();
     let usable: Vec<bool> = paths
         .iter()
         .zip(sources)
-        .map(|(path, source)| source_pages_available(path, source, &mut page_handles))
+        .map(|(path, source)| source_pages_available(path, source, &mut checked))
         .collect();
     let bins = gts::se2d::plan(sources, &usable);
     log::line(format_args!(
@@ -605,19 +605,7 @@ fn open_2d(
     }
     with_merge_pool(default_merge_threads(), |pool| {
         bins.iter()
-            .filter(|bin| {
-                open_2d_bin(
-                    game,
-                    manager,
-                    files,
-                    paths,
-                    sources,
-                    bin,
-                    &mut page_handles,
-                    pool,
-                    merged_2d,
-                )
-            })
+            .filter(|bin| open_2d_bin(game, manager, files, paths, sources, bin, pool, merged_2d))
             .count()
     })
 }
@@ -874,6 +862,31 @@ mod tests {
         file
     }
 
+    /// A valid GTS with `width x height` empty levels so 1D keeps different heights apart while 2D packs them.
+    fn small_sized(name: u8, width: u32, height: u32) -> Vec<u8> {
+        let mut file = small(name);
+        let levels = height.trailing_zeros() + 1;
+        let mut table = Vec::new();
+        for level in 0..levels {
+            let (lw, lh) = (width >> level, height >> level);
+            let off = u64::try_from(file.len()).unwrap();
+            for _ in 0..(lw * lh * 3) {
+                file.extend_from_slice(&u32::MAX.to_le_bytes());
+            }
+            table.extend_from_slice(&lw.to_le_bytes());
+            table.extend_from_slice(&lh.to_le_bytes());
+            table.extend_from_slice(&off.to_le_bytes());
+        }
+        let table_off = u64::try_from(file.len()).unwrap();
+        file.extend_from_slice(&table);
+        // at::LEVELS = 40 (u32 count + u64 offset); zero out flat/packed tables (68, 88).
+        file[40..44].copy_from_slice(&levels.to_le_bytes());
+        file[44..52].copy_from_slice(&table_off.to_le_bytes());
+        file[68..72].copy_from_slice(&0_u32.to_le_bytes());
+        file[88..92].copy_from_slice(&0_u32.to_le_bytes());
+        file
+    }
+
     /// The game keeps up to 15 bytes in the string itself, and longer text elsewhere.
     #[test]
     fn strings_have_the_layout_of_the_game() {
@@ -901,6 +914,8 @@ mod tests {
         const H: &str = "C:/Game/Data/Generated/Public/ModH/VirtualTextures/H.gts";
         const I: &str = "C:/Game/Data/Generated/Public/ModI/VirtualTextures/I.gts";
         const J: &str = "C:/Game/Data/Generated/Public/ModJ/VirtualTextures/J.gts";
+        const K: &str = "C:/Game/Data/Generated/Public/ModK/VirtualTextures/K.gts";
+        const L: &str = "C:/Game/Data/Generated/Public/ModL/VirtualTextures/L.gts";
         const GAME: &str = "Game.gts";
         const MERGED: &str = "C:/Game/Data/VirtualTextureLimitFix_1.gts";
         fake::install(vec![
@@ -1032,25 +1047,39 @@ mod tests {
         assert_eq!(files.merged.get(&key(J)), Some(&open_now[0].0));
         drop(files_guard);
 
-        // Opting out of compact_merging uses 1D merging even when pages are present.
+        // Opting out of compact_merging bypasses 2D even when pages are present: different heights stay separate in 1D.
         OPEN.lock().unwrap().clear();
         set_compact_merging(false);
-        let mut files_guard = FILES.lock().unwrap_or_else(PoisonError::into_inner);
-        let files = files_guard.get_or_insert_default();
-        files.merged.clear();
-        drop(files_guard);
-        fake::install(vec![("I.gts", small(b'i')), ("J.gts", small(b'j'))]);
-        for path in [I, J] {
+        fake::install(vec![
+            ("K.gts", small_sized(b'k', 1, 1)),
+            ("L.gts", small_sized(b'l', 2, 2)),
+            ("a.gtp", vec![0; 1024 * 1024]),
+        ]);
+        for path in [K, L] {
             assert_eq!(call(preload, path), NO_SLOT);
         }
         let mut files_guard = FILES.lock().unwrap_or_else(PoisonError::into_inner);
         let files = files_guard.get_or_insert_default();
         open_waiting(FUNCTIONS.get().unwrap(), 0, files);
+        let open_1d = OPEN.lock().unwrap().clone();
+        assert_eq!(open_1d.len(), 2);
+        assert!(!files.merged.contains_key(&key(K)));
+        assert!(!files.merged.contains_key(&key(L)));
+        drop(files_guard);
+
+        // With compact_merging enabled, the same 1x1 + 2x2 pair merges into one 2D slot.
+        OPEN.lock().unwrap().clear();
         set_compact_merging(true);
-        let open_now = OPEN.lock().unwrap().clone();
-        assert_eq!(open_now.len(), 1);
-        assert_eq!(files.merged.get(&key(I)), Some(&open_now[0].0));
-        assert_eq!(files.merged.get(&key(J)), Some(&open_now[0].0));
+        for path in [K, L] {
+            assert_eq!(call(preload, path), NO_SLOT);
+        }
+        let mut files_guard = FILES.lock().unwrap_or_else(PoisonError::into_inner);
+        let files = files_guard.get_or_insert_default();
+        open_waiting(FUNCTIONS.get().unwrap(), 0, files);
+        let open_2d_now = OPEN.lock().unwrap().clone();
+        assert_eq!(open_2d_now.len(), 1);
+        assert_eq!(files.merged.get(&key(K)), Some(&open_2d_now[0].0));
+        assert_eq!(files.merged.get(&key(L)), Some(&open_2d_now[0].0));
         drop(files_guard);
 
         // Async reads of virtual files copy bytes, zero the operation and set status.
