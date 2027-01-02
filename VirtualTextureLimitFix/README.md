@@ -15,6 +15,8 @@ By default, mod textures are packed in 2D with generated coarse mipmaps (`compac
 1. Install [Native Mod Loader](https://www.nexusmods.com/baldursgate3/mods/944).
 2. Install the ZIP with your mod manager, or extract it into your Baldur's Gate 3 folder. The files go in `bin\NativeMods`.
 
+**Mod Organizer 2:** install [Ch4nKyy's Mod Loader](https://www.nexusmods.com/baldursgate3/mods/25474) through MO2 and disable Native Mod Loader there. Or extract Native Mod Loader directly into the game folder. Native Mod Loader does not work when installed through MO2.
+
 To uninstall, remove `VirtualTextureLimitFix.dll`, `VirtualTextureLimitFix.ini` and the `VirtualTextureLimitFix` folder from `bin\NativeMods`.
 
 `VirtualTextureLimitFix.log`, next to the DLL, shows how many slots the files of your mods use, and which files could not be merged.

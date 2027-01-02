@@ -33,6 +33,8 @@ The mod does not edit your save files. In tests, the loaded game data and saves 
 1. Install [Native Mod Loader](https://www.nexusmods.com/baldursgate3/mods/944).
 2. Install the zip with your mod manager, or extract it into the game folder. The mod ends up at `bin\NativeMods\FasterStartupAndLoading.dll` with `FasterStartupAndLoading.toml` next to it.
 
+**Mod Organizer 2:** install [Ch4nKyy's Mod Loader](https://www.nexusmods.com/baldursgate3/mods/25474) through MO2 and disable Native Mod Loader there. Or extract Native Mod Loader directly into the game folder. Native Mod Loader does not work when installed through MO2.
+
 To uninstall, delete `FasterStartupAndLoading.dll`, `FasterStartupAndLoading.toml`, `FasterStartupAndLoading.log`, the `bin\NativeMods\FasterStartupAndLoading` folder, and `%LOCALAPPDATA%\FasterStartupAndLoading`.
 
 ## Options

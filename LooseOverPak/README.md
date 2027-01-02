@@ -9,6 +9,8 @@ Native BG3 patch. Loose `Data\Mods\<X>` files override a pak that contains the s
 3. Copy `LooseOverPak.dll` to `<BG3>\bin\NativeMods`.
 4. Check `bin\NativeMods\LooseOverPak.log`: `patched at exe+0x...`. Any other text means the patch was not applied.
 
+**Mod Organizer 2:** install [Ch4nKyy's Mod Loader](https://www.nexusmods.com/baldursgate3/mods/25474) through MO2 and disable Native Mod Loader there. Or extract Native Mod Loader directly into the game folder. Native Mod Loader does not work when installed through MO2.
+
 ## Engine behavior (build: bg3_dx11.exe SHA-256 6fa3cd43…, 2026-10-11)
 
 - File open (`0x14415b070`): when a loose file exists on disk, it is opened before the pak search, unless the path's module folder is masked (`0x1440e8ab0` checks folder names after `Mods/`, `Public/`, `Editor/Mods/`, `Generated/Public/` against a set at `0x14604abc0`).

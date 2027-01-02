@@ -24,6 +24,8 @@ It also fixes a crash of the vanilla game: switching again while the previous sw
 1. Install [Native Mod Loader](https://www.nexusmods.com/baldursgate3/mods/944).
 2. Install the zip with your mod manager, or extract it into the game folder. The mod ends up at `bin\NativeMods\FasterKeyboardAndControllerUISwitching.dll`.
 
+**Mod Organizer 2:** install [Ch4nKyy's Mod Loader](https://www.nexusmods.com/baldursgate3/mods/25474) through MO2 and disable Native Mod Loader there. Or extract Native Mod Loader directly into the game folder. Native Mod Loader does not work when installed through MO2.
+
 To uninstall, delete that file.
 
 ## Options

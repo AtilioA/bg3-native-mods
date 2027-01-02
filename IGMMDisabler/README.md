@@ -7,6 +7,8 @@ Stops Baldur's Gate 3 from automatically downloading mods you removed but still 
 Use a native mod loader that calls `Init()`, such as [Ch4nKyy's Mod Loader](https://github.com/Ch4nKyy/Ch4nKyys_Mod_Loader).
 Copy `IGMMDisabler.dll` to the game's `bin\NativeMods` folder. Remove any old `bin\IGMMDisabler.asi` first.
 
+**Mod Organizer 2:** install [Ch4nKyy's Mod Loader](https://www.nexusmods.com/baldursgate3/mods/25474) through MO2 and disable Native Mod Loader there. Or extract Native Mod Loader directly into the game folder. Native Mod Loader does not work when installed through MO2.
+
 ## Verify
 
 After launching the game, check `IGMMDisabler.log` next to the DLL. A successful run shows:

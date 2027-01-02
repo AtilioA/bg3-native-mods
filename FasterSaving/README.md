@@ -10,6 +10,8 @@ Use a native mod loader that calls `Init()`. Copy `FasterSaving.dll` and `Faster
 to `Baldurs Gate 3/bin/NativeMods`. Restart the game after you change a setting. Remove both
 files to uninstall.
 
+**Mod Organizer 2:** install [Ch4nKyy's Mod Loader](https://www.nexusmods.com/baldursgate3/mods/25474) through MO2 and disable Native Mod Loader there. Or extract Native Mod Loader directly into the game folder. Native Mod Loader does not work when installed through MO2.
+
 - **Shorter freeze:** the story and level data are prepared on other threads, and repeated checks run once.
   FasterStartupAndLoading shortens it further because it reuses the large memory blocks a save needs.
 - **Shorter wait:** new saves use fast LZ4 and multithreaded Zstd.
