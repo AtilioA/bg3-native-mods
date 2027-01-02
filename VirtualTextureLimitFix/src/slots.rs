@@ -27,14 +27,11 @@ const NO_SLOT: i8 = -1;
 /// The arguments of the postponed call, the same for every mod.
 const LAYERS: u32 = 3;
 const CHUNKED: u8 = 0;
-/// Mod slots left after the 16 files of the base game and one for Script Extender.
-const FREE_MOD_SLOTS: usize = 47;
+static COMPACT_MERGING: AtomicBool = AtomicBool::new(true);
 
-static FORCE_2D: AtomicBool = AtomicBool::new(false);
-
-/// Forces the 2D merge path for validation even when 1D slots fit.
-pub(crate) fn set_force_2d(force: bool) {
-    FORCE_2D.store(force, Ordering::Relaxed);
+/// Enables or disables 2D compact merging (defaults to enabled; false falls back to 1D only).
+pub(crate) fn set_compact_merging(enabled: bool) {
+    COMPACT_MERGING.store(enabled, Ordering::Relaxed);
 }
 
 /// The game's string: up to 15 bytes in place, otherwise a pointer.
@@ -642,11 +639,8 @@ fn open_waiting(game: &Functions, manager: usize, files: &mut Files) {
             }
         }
     }
-    let groups = gts::groups(&sources);
-    let free = FREE_MOD_SLOTS.saturating_sub(slots);
-    let use_2d = FORCE_2D.load(Ordering::Relaxed) || gts::se2d::should_merge_2d(groups.len(), free);
     let mut merged_2d = vec![false; sources.len()];
-    if use_2d {
+    if COMPACT_MERGING.load(Ordering::Relaxed) {
         slots = slots.wrapping_add(open_2d(game, manager, files, &paths, &sources, &mut merged_2d));
     }
     let mut leftover_paths = Vec::new();
@@ -1028,11 +1022,31 @@ mod tests {
         for path in [I, J] {
             assert_eq!(call(preload, path), NO_SLOT);
         }
-        set_force_2d(true);
+        set_compact_merging(true);
         let mut files_guard = FILES.lock().unwrap_or_else(PoisonError::into_inner);
         let files = files_guard.get_or_insert_default();
         open_waiting(FUNCTIONS.get().unwrap(), 0, files);
-        set_force_2d(false);
+        let open_now = OPEN.lock().unwrap().clone();
+        assert_eq!(open_now.len(), 1);
+        assert_eq!(files.merged.get(&key(I)), Some(&open_now[0].0));
+        assert_eq!(files.merged.get(&key(J)), Some(&open_now[0].0));
+        drop(files_guard);
+
+        // Opting out of compact_merging uses 1D merging even when pages are present.
+        OPEN.lock().unwrap().clear();
+        set_compact_merging(false);
+        let mut files_guard = FILES.lock().unwrap_or_else(PoisonError::into_inner);
+        let files = files_guard.get_or_insert_default();
+        files.merged.clear();
+        drop(files_guard);
+        fake::install(vec![("I.gts", small(b'i')), ("J.gts", small(b'j'))]);
+        for path in [I, J] {
+            assert_eq!(call(preload, path), NO_SLOT);
+        }
+        let mut files_guard = FILES.lock().unwrap_or_else(PoisonError::into_inner);
+        let files = files_guard.get_or_insert_default();
+        open_waiting(FUNCTIONS.get().unwrap(), 0, files);
+        set_compact_merging(true);
         let open_now = OPEN.lock().unwrap().clone();
         assert_eq!(open_now.len(), 1);
         assert_eq!(files.merged.get(&key(I)), Some(&open_now[0].0));

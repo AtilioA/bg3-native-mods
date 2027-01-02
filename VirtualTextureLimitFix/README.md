@@ -6,6 +6,8 @@ This mod merges the files of all mods in memory while the game starts. Many mods
 
 The mod does not change PAKs, game files or saves. A file that it cannot merge gets a slot of its own, as without the mod.
 
+By default, mod textures are packed in 2D with generated coarse mipmaps (`compact_merging = true` in `VirtualTextureLimitFix.ini`) to use fewer slots, lower VRAM, and load faster. Set `compact_merging = false` to fall back to simpler 1D merging. The 2D virtual texture merging design was inspired by Norbyte's [BG3 Script Extender](https://github.com/Norbyte/bg3se).
+
 **If you use Script Extender, try to use v34 or newer.** With v33, skin from body texture mods can be black from a distance.
 
 ## Install

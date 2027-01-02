@@ -1192,11 +1192,6 @@ pub mod se2d {
             .collect()
     }
 
-    /// Returns true when the 1D grouping needs more slots than are free for mod files.
-    pub fn should_merge_2d(one_d_slots: usize, free_mod_slots: usize) -> bool {
-        one_d_slots > free_mod_slots
-    }
-
     #[cfg(test)]
     #[test]
     #[ignore = "SE-style 2D packing experiment; run with --ignored --nocapture"]
@@ -5202,15 +5197,6 @@ pub mod se2d {
         let members: Vec<_> = fallback[0].iter().map(|&i| &sources[i]).collect();
         let merged = merge(&members).unwrap();
         assert!(open_bytes(&merged).is_ok());
-    }
-
-    #[test]
-    fn se2d_adaptive_trigger_skips_lists_that_fit() {
-        assert!(!should_merge_2d(8, 47));
-        assert!(!should_merge_2d(11, 47));
-        assert!(!should_merge_2d(47, 47));
-        assert!(should_merge_2d(48, 47));
-        assert!(should_merge_2d(77, 47));
     }
 
     #[test]
